@@ -3,9 +3,11 @@ package registry
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -714,20 +716,50 @@ func (s *Store) GetActivityCount(ctx context.Context) (int, error) {
 	return count, nil
 }
 
-func (s *Store) PruneActivity(ctx context.Context, keep int) (int64, error) {
-	if keep <= 0 {
-		keep = 1000
+// ActivityHighWatermark bounds retention to rows present before a verified backup.
+func (s *Store) ActivityHighWatermark(ctx context.Context) (int64, error) {
+	var id int64
+	err := s.db.QueryRowContext(ctx, "SELECT COALESCE(MAX(id),0) FROM activity").Scan(&id)
+	return id, err
+}
+
+// PruneBackedUpActivity applies the current retention setting to the verified
+// prefix. The caller must establish the backup evidence before invoking this.
+func (s *Store) PruneBackedUpActivity(ctx context.Context, cutoff int64, actor, backupHash string) (int64, error) {
+	if _, err := hex.DecodeString(backupHash); cutoff < 0 || len(backupHash) != 64 || err != nil {
+		return 0, fmt.Errorf("invalid backup evidence")
 	}
-	res, err := s.db.ExecContext(ctx, `
-DELETE FROM activity
-WHERE id NOT IN (
-    SELECT id FROM activity ORDER BY id DESC LIMIT ?
-)
-`, keep)
+	var count int64
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		var raw string
+		if err := tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='activity_retention'").Scan(&raw); err != nil {
+			return err
+		}
+		keep, err := strconv.Atoi(raw)
+		if err != nil || keep < 100 || keep > 50000 {
+			return fmt.Errorf("invalid activity retention")
+		}
+		result, err := tx.ExecContext(ctx, `
+DELETE FROM activity WHERE id <= ? AND id < (
+ SELECT id FROM activity ORDER BY id DESC LIMIT 1 OFFSET ?
+)`, cutoff, keep-1)
+		if err != nil {
+			return err
+		}
+		count, err = result.RowsAffected()
+		if err != nil || count == 0 {
+			return err
+		}
+		detail, err := json.Marshal(map[string]any{"deleted": count, "retention": keep, "backup_sha256": backupHash, "cutoff": cutoff})
+		if err != nil {
+			return err
+		}
+		return recordActivityExec(ctx, tx, Activity{Actor: actor, Action: "ACTIVITY_PRUNE", Success: true, Detail: string(detail)})
+	})
 	if err != nil {
-		return 0, fmt.Errorf("prune activity: %w", err)
+		return 0, err
 	}
-	return res.RowsAffected()
+	return count, nil
 }
 
 type ActivityEvent struct {

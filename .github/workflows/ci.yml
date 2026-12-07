@@ -27,6 +27,14 @@ jobs:
         working-directory: mcp-adapter
         run: go test -count=1 ./...
 
+      - name: Go race detector
+        working-directory: mcp-adapter
+        run: go test -race -count=1 ./...
+
+      - name: Bounded service-state fuzzing
+        working-directory: mcp-adapter
+        run: go test -run '^$' -fuzz '^FuzzParseServiceStates$' -fuzztime=10s -parallel=2 ./internal/core
+
       - name: Go vet
         working-directory: mcp-adapter
         run: go vet ./...

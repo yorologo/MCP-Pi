@@ -4,6 +4,15 @@ All notable user-visible changes are documented here. Immutable Git tags/GitHub 
 
 ## Unreleased
 
+## 1.6.15
+
+- Apply Activity retention during maintenance only after verified backup, preserving newer events and recording deletions atomically; serialize concurrent maintenance across processes.
+- Reduce Registry diagnostic and Target inventory queries and allocation overhead without caching policy state.
+- Batch systemd diagnostics with bounded execution and explicit unknown states.
+- Isolate OpenSSH client diagnostics from remote stderr to prevent ambiguous command replay.
+- Bound Admin form bodies, reject unsupported form encodings and revalidate the public Mini asset without creating a session.
+- Add Registry concurrency, retention, SSH, Admin and systemd regressions, performance benchmarks, and CI race detection and bounded fuzzing.
+
 ## 1.6.14
 
 - Unify the official MCP-Pi identity around Mini across Pages, Admin, MCP server metadata and distributed documentation; retire the former shield and pi badge.

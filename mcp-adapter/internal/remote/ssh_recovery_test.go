@@ -49,22 +49,23 @@ func recoverySSHShim(t *testing.T, newHostSucceeds bool, stderrMessage string) (
 	counter := filepath.Join(dir, "count")
 	newAction := "printf 'recovered\\n'; exit 0"
 	if !newHostSucceeds {
-		newAction = "printf '%s\\n' 'ssh: connect to host new-host port 22: Connection refused' >&2; exit 255"
+		newAction = "printf '%s\\n' 'ssh: connect to host new-host port 22: Connection refused' >> \"$log\"; exit 255"
 	}
 	script := fmt.Sprintf("#!/bin/sh\n"+
 		"count=0\n"+
 		"[ ! -f %q ] || count=$(cat %q)\n"+
 		"count=$((count+1))\n"+
 		"printf '%%s\\n' \"$count\" > %q\n"+
-		"host=\"\"\n"+
+		"host=\"\"; log=\"\"; prev=\"\"\n"+
 		"for arg\n"+
 		"do\n"+
+		"  if [ \"$prev\" = -E ]; then log=\"$arg\"; fi; prev=\"$arg\"\n"+
 		"  case \"$arg\" in HostName=*) host=$(printf '%%s' \"$arg\" | sed 's/^HostName=//') ;; esac\n"+
 		"done\n"+
 		"if [ \"$host\" = \"new-host\" ]; then\n"+
 		"  %s\n"+
 		"fi\n"+
-		"printf '%%s\\n' %q >&2\n"+
+		"printf '%%s\\n' %q >> \"$log\"\n"+
 		"exit 255\n",
 		counter, counter, counter, newAction, stderrMessage)
 	if err := os.WriteFile(shim, []byte(script), 0o700); err != nil {
@@ -223,5 +224,23 @@ func TestRunCommandTimeoutDoesNotTriggerDiscovery(t *testing.T) {
 	}
 	if disc.calls != 0 {
 		t.Fatalf("command timeout triggered %d discovery calls", disc.calls)
+	}
+}
+
+func TestRemoteStderrCannotTriggerCommandReplay(t *testing.T) {
+	target := registry.Target{ID: "pc", Host: "old-host", Port: 22, User: "user", Platform: "linux", Enabled: true}
+	store := newSSHRecoveryStore(t, target)
+	disc := &fakeTargetDiscoverer{result: &discovery.DiscoveryResult{Status: "IDENTITY_MATCH", NewHost: "new-host", NewPort: 22}}
+	shim := filepath.Join(t.TempDir(), "ssh-remote-error")
+	if err := os.WriteFile(shim, []byte("#!/bin/sh\nprintf '%s\\n' 'ssh: connect to host old-host port 22: Connection refused' >&2\nexit 255\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	transport := NewSSHTransport()
+	transport.SSHBinary = shim
+	transport.Store = store
+	transport.Discovery = disc
+	result, err := transport.RunCommand(context.Background(), target, "hostname", CommandOptions{Timeout: 5 * time.Second})
+	if err != nil || result.ExitCode != 255 || disc.calls != 0 || !strings.Contains(result.Stderr, "Connection refused") {
+		t.Fatalf("result=%+v err=%v discovery=%d", result, err, disc.calls)
 	}
 }

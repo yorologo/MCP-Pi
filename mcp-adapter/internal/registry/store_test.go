@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -537,8 +538,15 @@ func TestStoreCRUD(t *testing.T) {
 	if count < 0 {
 		t.Fatalf("invalid activity count: %d", count)
 	}
-	if _, err := store.PruneActivity(ctx, 100); err != nil {
-		t.Fatalf("PruneActivity: %v", err)
+	if err := store.SetSetting(ctx, "activity_retention", "100"); err != nil {
+		t.Fatal(err)
+	}
+	cutoff, err := store.ActivityHighWatermark(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PruneBackedUpActivity(ctx, cutoff, "test", strings.Repeat("a", 64)); err != nil {
+		t.Fatal(err)
 	}
 }
 

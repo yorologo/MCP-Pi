@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -64,35 +65,26 @@ func NewSSHTransportWithRecovery(store *registry.Store, targetDiscovery *discove
 
 func classifySSHFailure(stderr string) (bool, string) {
 	message := strings.ToLower(stderr)
-	for _, pattern := range []string{
-		"permission denied",
-		"authentication failed",
-		"too many authentication failures",
-	} {
+	for _, pattern := range []string{"permission denied", "authentication failed", "too many authentication failures"} {
 		if strings.Contains(message, pattern) {
 			return false, "AUTH_FAILURE"
 		}
 	}
-	for _, pattern := range []string{
-		"host key verification failed",
-		"remote host identification has changed",
-		"offending ",
-	} {
-		if strings.Contains(message, pattern) {
+	for _, line := range strings.Split(message, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "host key verification failed." || line == "warning: remote host identification has changed!" {
 			return true, "ENDPOINT_IDENTITY_MISMATCH"
 		}
-	}
-	for _, pattern := range []string{
-		"connection refused",
-		"connection timed out",
-		"no route to host",
-		"network is unreachable",
-		"host is down",
-		"operation timed out",
-		"could not resolve hostname",
-	} {
-		if strings.Contains(message, pattern) {
+		if strings.HasPrefix(line, "ssh: could not resolve hostname ") {
 			return true, "NETWORK_CONNECTIVITY_ERROR"
+		}
+		if !strings.HasPrefix(line, "ssh: connect to host ") {
+			continue
+		}
+		for _, suffix := range []string{": connection refused", ": connection timed out", ": no route to host", ": network is unreachable", ": host is down", ": operation timed out"} {
+			if strings.HasSuffix(line, suffix) {
+				return true, "NETWORK_CONNECTIVITY_ERROR"
+			}
 		}
 	}
 	return false, "OTHER_ERROR"
@@ -178,6 +170,18 @@ func (s *SSHTransport) runCommand(
 	if err != nil {
 		return CommandResult{}, err
 	}
+	// OpenSSH -E directs client diagnostics to a private file, not remote
+	// stderr. Never infer that a command did not execute from remote text.
+	var clientLog *os.File
+	if s.Store != nil && s.Discovery != nil {
+		clientLog, err = os.CreateTemp("", "mcp-ssh-client-*")
+		if err != nil {
+			return CommandResult{}, NewError("SSH_FAILED", "Unable to isolate SSH client diagnostics", -1)
+		}
+		defer os.Remove(clientLog.Name())
+		defer clientLog.Close()
+		args = append([]string{"-E", clientLog.Name(), "-o", "LogLevel=ERROR"}, args...)
+	}
 	args = append(args, fullCommand)
 
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -206,6 +210,25 @@ func (s *SSHTransport) runCommand(
 		)
 	}
 
+	remoteOutput := len(stdout.Bytes()) != 0 || len(stderr.Bytes()) != 0
+	var clientDiagnostic string
+	if clientLog != nil {
+		const maxClientLog = 64 * 1024
+		data, readErr := io.ReadAll(io.LimitReader(clientLog, maxClientLog+1))
+		if readErr == nil && len(data) <= maxClientLog {
+			clientDiagnostic = validUTF8(data)
+		}
+		// Preserve the existing bounded diagnostic envelope even on errors.
+		if len(data) > maxClientLog {
+			data = data[:maxClientLog]
+		}
+		if len(data) > 0 {
+			if len(stderr.Bytes()) > 0 {
+				_, _ = stderr.Write([]byte("\n"))
+			}
+			_, _ = stderr.Write(data)
+		}
+	}
 	result := CommandResult{
 		ExitCode:   0,
 		Stdout:     validUTF8(stdout.Bytes()),
@@ -219,8 +242,8 @@ func (s *SSHTransport) runCommand(
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		result.ExitCode = exitErr.ExitCode()
-		if allowRecovery && result.ExitCode == 255 {
-			if shouldRecover, reason := classifySSHFailure(result.Stderr); shouldRecover {
+		if allowRecovery && result.ExitCode == 255 && !remoteOutput && runCtx.Err() == nil {
+			if shouldRecover, reason := classifySSHFailure(clientDiagnostic); shouldRecover {
 				if recovered, recoveryErr, handled := s.attemptRecovery(
 					ctx, target, command, options, reason,
 				); handled {

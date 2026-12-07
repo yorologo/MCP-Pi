@@ -176,56 +176,70 @@ func (s *Store) Path() string {
 
 func (s *Store) ListTargets(ctx context.Context) ([]TargetSummary, error) {
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, display_name, platform, privilege_policy, enabled
-FROM targets
-ORDER BY id
+SELECT t.id, t.display_name, t.platform, t.privilege_policy, t.enabled,
+ (SELECT json_group_array(id) FROM (SELECT id FROM projects WHERE target_id = t.id ORDER BY id))
+FROM targets t ORDER BY t.id
 `)
 	if err != nil {
 		return nil, fmt.Errorf("list targets: %w", err)
 	}
-
+	defer rows.Close()
 	var out []TargetSummary
 	for rows.Next() {
 		var item TargetSummary
 		var enabled int
-		if err := rows.Scan(&item.ID, &item.DisplayName, &item.Platform, &item.PrivilegePolicy, &enabled); err != nil {
-			rows.Close()
+		var projects string
+		if err := rows.Scan(&item.ID, &item.DisplayName, &item.Platform, &item.PrivilegePolicy, &enabled, &projects); err != nil {
 			return nil, fmt.Errorf("scan target: %w", err)
 		}
 		item.Enabled = enabled != 0
+		if err := json.Unmarshal([]byte(projects), &item.Projects); err != nil {
+			return nil, fmt.Errorf("decode target projects: %w", err)
+		}
+		item.ProjectCount = len(item.Projects)
+		if item.ProjectCount == 0 {
+			item.Projects = nil
+		}
 		out = append(out, item)
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
 		return nil, fmt.Errorf("iterate targets: %w", err)
 	}
-	if err := rows.Close(); err != nil {
-		return nil, fmt.Errorf("close target rows: %w", err)
-	}
-
-	for i := range out {
-		projectRows, err := s.db.QueryContext(ctx, "SELECT id FROM projects WHERE target_id = ? ORDER BY id", out[i].ID)
-		if err != nil {
-			return nil, fmt.Errorf("list target projects %q: %w", out[i].ID, err)
-		}
-		for projectRows.Next() {
-			var id string
-			if err := projectRows.Scan(&id); err != nil {
-				projectRows.Close()
-				return nil, fmt.Errorf("scan target project %q: %w", out[i].ID, err)
-			}
-			out[i].Projects = append(out[i].Projects, id)
-		}
-		if err := projectRows.Err(); err != nil {
-			projectRows.Close()
-			return nil, fmt.Errorf("iterate target projects %q: %w", out[i].ID, err)
-		}
-		if err := projectRows.Close(); err != nil {
-			return nil, fmt.Errorf("close target project rows %q: %w", out[i].ID, err)
-		}
-		out[i].ProjectCount = len(out[i].Projects)
-	}
 	return out, nil
+}
+
+// HealthSnapshot reads live diagnostic settings and the target count in one
+// SQLite statement. It never caches authorization state.
+func (s *Store) HealthSnapshot(ctx context.Context) (gateway, writes, shell bool, count int, err error) {
+	var required sql.NullString
+	var w, sh string
+	err = s.db.QueryRowContext(ctx, `
+SELECT (SELECT value FROM settings WHERE key='gateway_enabled'),
+ COALESCE((SELECT value FROM settings WHERE key='writes_enabled'), 'false'),
+ COALESCE((SELECT value FROM settings WHERE key='shell_enabled'), 'false'),
+ (SELECT COUNT(*) FROM targets)
+`).Scan(&required, &w, &sh, &count)
+	if err != nil {
+		err = fmt.Errorf("read health snapshot: %w", err)
+		return
+	}
+	if !required.Valid {
+		err = fmt.Errorf("required boolean setting %q is missing", "gateway_enabled")
+		return
+	}
+	gateway, err = parseRequiredBool("gateway_enabled", required.String)
+	writes = isTrueSetting(w)
+	shell = isTrueSetting(sh)
+	return
+}
+
+func isTrueSetting(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "true", "1", "yes", "on":
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Store) GetTarget(ctx context.Context, targetID string, includeDisabled bool) (Target, error) {
@@ -591,6 +605,10 @@ func (s *Store) GetRequiredBoolSetting(ctx context.Context, key string) (bool, e
 		return false, fmt.Errorf("get required boolean setting %q: %w", key, err)
 	}
 
+	return parseRequiredBool(key, value)
+}
+
+func parseRequiredBool(key, value string) (bool, error) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "true", "1", "yes", "on":
 		return true, nil

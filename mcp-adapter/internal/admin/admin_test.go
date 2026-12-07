@@ -762,3 +762,51 @@ func TestMiniAdminBrand(t *testing.T) {
 		t.Fatalf("login Mini branding missing: %d", rec.Code)
 	}
 }
+
+func TestAdminFormBoundedAndMiniRevalidation(t *testing.T) {
+	srv, store := setupTestAdminServer(t)
+	defer store.Close()
+	handler := srv.Handler()
+	for _, length := range []int64{(1 << 20) + 1, -1} {
+		req := httptest.NewRequest(http.MethodPost, "http://localhost/login", strings.NewReader("x="+strings.Repeat("a", 1<<20)))
+		req.ContentLength = length
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("length=%d status=%d", length, rec.Code)
+		}
+	}
+	req := httptest.NewRequest(http.MethodPost, "http://localhost/login", strings.NewReader("x=1"))
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=x")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("multipart=%d", rec.Code)
+	}
+	req = httptest.NewRequest(http.MethodGet, "http://localhost/static/mini-web.svg", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	etag := rec.Header().Get("ETag")
+	if rec.Code != 200 || etag == "" || rec.Header().Get("Set-Cookie") != "" {
+		t.Fatalf("mini: %d %v", rec.Code, rec.Header())
+	}
+	req.Header.Set("If-None-Match", etag)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != 304 || rec.Body.Len() != 0 || rec.Header().Get("Set-Cookie") != "" {
+		t.Fatalf("revalidation: %d", rec.Code)
+	}
+	req.Host = "untrusted.invalid"
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != 403 {
+		t.Fatalf("host guard: %d", rec.Code)
+	}
+	req = httptest.NewRequest(http.MethodGet, "http://localhost/login", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if !strings.Contains(rec.Header().Get("Cache-Control"), "no-store") {
+		t.Fatal("sensitive page cache weakened")
+	}
+}

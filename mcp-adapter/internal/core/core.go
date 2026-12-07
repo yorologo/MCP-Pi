@@ -90,19 +90,7 @@ func CatalogTools() []string {
 func (c *Core) Health(ctx context.Context, requestID string) Response {
 	started := time.Now()
 
-	gatewayEnabled, err := c.store.GetRequiredBoolSetting(ctx, "gateway_enabled")
-	if err != nil {
-		return errorResponse("health", "INTERNAL_ERROR", err.Error(), requestID, "", "", started)
-	}
-	writesEnabled, err := c.boolSetting(ctx, "writes_enabled", false)
-	if err != nil {
-		return errorResponse("health", "INTERNAL_ERROR", err.Error(), requestID, "", "", started)
-	}
-	shellEnabled, err := c.boolSetting(ctx, "shell_enabled", false)
-	if err != nil {
-		return errorResponse("health", "INTERNAL_ERROR", err.Error(), requestID, "", "", started)
-	}
-	targetCount, err := c.store.TargetCount(ctx)
+	gatewayEnabled, writesEnabled, shellEnabled, targetCount, err := c.store.HealthSnapshot(ctx)
 	if err != nil {
 		return errorResponse("health", "INTERNAL_ERROR", err.Error(), requestID, "", "", started)
 	}

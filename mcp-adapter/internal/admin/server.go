@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -158,6 +160,12 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
 		w.Header().Set("Pragma", "no-cache")
 
+		// Public, immutable branding never creates or refreshes a session.
+		if r.URL.Path == "/static/mini-web.svg" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			next.ServeHTTP(w, r)
+			return
+		}
+
 		// 3. Load Session from Cookie
 		sess := s.sessionMgr.GetSession(r)
 		if sess == nil {
@@ -184,7 +192,27 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 		// 4. CSRF Check on mutating methods (POST, PUT, DELETE, PATCH)
 		if r.Method == "POST" || r.Method == "PUT" || r.Method == "DELETE" || r.Method == "PATCH" {
 			if !strings.HasPrefix(r.URL.Path, "/static/") {
+				const maxAdminFormBytes = 1 << 20
+				if r.ContentLength > maxAdminFormBytes {
+					http.Error(w, "Form too large", http.StatusRequestEntityTooLarge)
+					return
+				}
+				if r.Body != nil {
+					r.Body = http.MaxBytesReader(w, r.Body, maxAdminFormBytes)
+				}
+				if r.ContentLength != 0 {
+					media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+					if err != nil || media != "application/x-www-form-urlencoded" {
+						http.Error(w, "Unsupported form content type", http.StatusUnsupportedMediaType)
+						return
+					}
+				}
 				if err := r.ParseForm(); err != nil {
+					var tooLarge *http.MaxBytesError
+					if errors.As(err, &tooLarge) {
+						http.Error(w, "Form too large", http.StatusRequestEntityTooLarge)
+						return
+					}
 					http.Error(w, "Invalid form data", http.StatusBadRequest)
 					return
 				}

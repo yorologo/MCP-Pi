@@ -106,7 +106,7 @@ func (c *Core) GatewayStatus(ctx context.Context, requestID string) Response {
 	storage := getDiskInfo("/")
 	tempC := getTemperature()
 	throttled := getThrottled()
-	services := getServiceStates(ApplianceObservedServiceUnits())
+	services := getServiceStates(ctx, ApplianceObservedServiceUnits())
 	writesEnabled, err := c.boolSetting(ctx, "writes_enabled", false)
 	if err != nil {
 		return errorResponse("gateway_status", "INTERNAL_ERROR", "Failed to read writes_enabled setting: "+err.Error(), requestID, "", "", started)
@@ -701,10 +701,19 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 	if blocked := c.operationalGate(ctx, "gateway_maintenance", requestID, "", ""); blocked != nil {
 		return responseFromMap(blocked)
 	}
+	unlock, err := lockMaintenance(c.backupDir())
+	if err != nil {
+		return errorResponse("gateway_maintenance", "MAINTENANCE_LOCK_FAILED", err.Error(), requestID, "", "", started)
+	}
+	defer unlock()
 	if err := c.recordAuditRequired(ctx, actor, "MAINTENANCE_ATTEMPT", "", "", map[string]any{}, started); err != nil {
 		return errorResponse("gateway_maintenance", "AUDIT_UNAVAILABLE", "Audit sink is unavailable for a critical operation", requestID, "", "", started)
 	}
 
+	cutoff, err := c.store.ActivityHighWatermark(ctx)
+	if err != nil {
+		return errorResponse("gateway_maintenance", "ACTIVITY_RETENTION_FAILED", err.Error(), requestID, "", "", started)
+	}
 	bakResp := c.GatewayBackup(ctx, requestID, actor, "")
 	if !bakResp.OK {
 		return errorResponse("gateway_maintenance", "BACKUP_FAILED", "Maintenance backup failed: "+bakResp.Error.Message, requestID, "", "", started)
@@ -712,6 +721,16 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 	bakResult, _ := bakResp.Result.(map[string]any)
 	bakPath, _ := bakResult["backup_path"].(string)
 	bakSize, _ := bakResult["size_bytes"].(int64)
+	bakHash, _ := bakResult["sha256"].(string)
+	snapshot, err := registry.OpenReadOnlyStore(ctx, bakPath)
+	if err != nil {
+		return errorResponse("gateway_maintenance", "ACTIVITY_RETENTION_FAILED", "Cannot open verified backup", requestID, "", "", started)
+	}
+	backedUp, err := snapshot.ActivityHighWatermark(ctx)
+	closeErr := snapshot.Close()
+	if err != nil || closeErr != nil || backedUp < cutoff {
+		return errorResponse("gateway_maintenance", "ACTIVITY_RETENTION_FAILED", "Backup does not cover retention cutoff", requestID, "", "", started)
+	}
 
 	backupsDir := c.backupDir()
 	protectedRollbackBackup := currentRollbackBackup(backupsDir, filepath.Dir(c.dbPath()))
@@ -741,7 +760,7 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 		if prefix == "gateway_backup_" {
 			keep = 5
 		}
-		pruned, err := pruneManagedBackups(files, keep, protectedRollbackBackup)
+		pruned, err := pruneManagedBackups(files, keep, protectedRollbackBackup, bakPath)
 		if err != nil {
 			return errorResponse("gateway_maintenance", "BACKUP_PRUNE_FAILED", "Failed to prune old backup: "+err.Error(), requestID, "", "", started)
 		}
@@ -769,17 +788,23 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 		return errorResponse("gateway_maintenance", "DOCTOR_FAILED", "Doctor reported "+nonEmpty(docStatus, "UNKNOWN"), requestID, "", "", started)
 	}
 
+	activityPruned, err := c.store.PruneBackedUpActivity(ctx, cutoff, nonEmpty(actor, "mcp-local"), bakHash)
+	if err != nil {
+		return errorResponse("gateway_maintenance", "ACTIVITY_RETENTION_FAILED", err.Error(), requestID, "", "", started)
+	}
+
 	disk := getDiskInfo("/")
 	mem := getMemoryInfo()
 	secStatus := getSecurityUpdatesStatus()
 	res := map[string]any{
-		"message":              "Appliance maintenance executed successfully",
-		"backup_created":       bakPath,
-		"backup_size_bytes":    bakSize,
-		"pruned_backups_count": prunedCount,
-		"database_integrity":   integrity,
-		"doctor_status":        docStatus,
-		"security_updates":     secStatus,
+		"message":               "Appliance maintenance executed successfully",
+		"backup_created":        bakPath,
+		"backup_size_bytes":     bakSize,
+		"pruned_backups_count":  prunedCount,
+		"pruned_activity_count": activityPruned,
+		"database_integrity":    integrity,
+		"doctor_status":         docStatus,
+		"security_updates":      secStatus,
 		"resources": map[string]any{
 			"disk_free_gb":        disk["root_free_gb"],
 			"memory_available_mb": mem["available_mb"],
@@ -796,6 +821,24 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 	return successResponse("gateway_maintenance", res, requestID, "", "", started)
 }
 
+// A filesystem lock serializes maintenance across the Admin, MCP and CLI
+// processes. The persistent file is never removed while another process may
+// hold its inode. The kernel releases the lock on process exit.
+func lockMaintenance(dir string) (func(), error) {
+	if err := os.MkdirAll(dir, 0750); err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(filepath.Join(dir, ".maintenance.lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		file.Close()
+		return nil, fmt.Errorf("maintenance already running or lock unavailable: %w", err)
+	}
+	return func() { _ = file.Close() }, nil
+}
+
 func currentRollbackBackup(backupsDir, dataDir string) string {
 	pointer := filepath.Join(dataDir, "install-unit-backup", "registry-backup.path")
 	data, err := os.ReadFile(pointer)
@@ -809,7 +852,7 @@ func currentRollbackBackup(backupsDir, dataDir string) string {
 	return candidate
 }
 
-func pruneManagedBackups(files []string, keep int, protected string) (int, error) {
+func pruneManagedBackups(files []string, keep int, protected string, extraProtected ...string) (int, error) {
 	if keep < 0 {
 		keep = 0
 	}
@@ -830,6 +873,16 @@ func pruneManagedBackups(files []string, keep int, protected string) (int, error
 		}
 		if kept < keep {
 			kept++
+			continue
+		}
+		preserve := false
+		for _, extra := range extraProtected {
+			if filepath.Clean(path) == extra {
+				preserve = true
+				break
+			}
+		}
+		if preserve {
 			continue
 		}
 		if err := os.Remove(path); err != nil {
@@ -1027,22 +1080,66 @@ func getThrottled() string {
 	return "unknown"
 }
 
-func getServiceStates(services []string) map[string]string {
-	states := make(map[string]string, len(services))
-	if !systemdAvailable() {
-		for _, service := range services {
-			states[service] = "unknown"
-		}
+func getServiceStates(ctx context.Context, services []string) map[string]string {
+	states := unknownServiceStates(services)
+	if len(services) == 0 || !systemdAvailable() {
 		return states
 	}
+	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	args := append([]string{"show", "--no-pager", "--property=Id", "--property=ActiveState", "--property=LoadState", "--"}, services...)
+	output, err := exec.CommandContext(probe, "systemctl", args...).Output()
+	if err != nil {
+		return states
+	}
+	return parseServiceStates(string(output), services)
+}
+
+func unknownServiceStates(services []string) map[string]string {
+	states := make(map[string]string, len(services))
 	for _, service := range services {
-		switch {
-		case serviceIsActive(service):
-			states[service] = "active"
-		case serviceIsFailed(service):
-			states[service] = "failed"
-		default:
-			states[service] = "inactive"
+		states[service] = "unknown"
+	}
+	return states
+}
+
+func parseServiceStates(output string, services []string) map[string]string {
+	states := unknownServiceStates(services)
+	seen := map[string]bool{}
+	for _, block := range strings.Split(strings.TrimSpace(output), "\n\n") {
+		fields := map[string]string{}
+		valid := true
+		for _, line := range strings.Split(block, "\n") {
+			key, value, ok := strings.Cut(line, "=")
+			if !ok || key == "" {
+				valid = false
+				break
+			}
+			if _, exists := fields[key]; exists {
+				valid = false
+				break
+			}
+			fields[key] = value
+		}
+		id := fields["Id"]
+		if _, wanted := states[id]; !wanted {
+			continue
+		}
+		if seen[id] {
+			states[id] = "unknown"
+			continue
+		}
+		seen[id] = true
+		if !valid || fields["LoadState"] != "loaded" {
+			continue
+		}
+		switch fields["ActiveState"] {
+		case "active", "reloading":
+			states[id] = "active"
+		case "failed":
+			states[id] = "failed"
+		case "inactive":
+			states[id] = "inactive"
 		}
 	}
 	return states

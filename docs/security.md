@@ -72,11 +72,11 @@ On Android/Termux devices with Magisk, a detectable /debug_ramdisk/su is an inde
 
 Disabled gateway/write/shell state denies the operation; it never routes elsewhere.
 
-Strict host-key checking remains enabled. Endpoint rediscovery may find a new address only for the already pinned Target identity; it cannot replace trust in a changed key.
+Strict host-key checking remains enabled. Endpoint rediscovery may find a new address only for the already pinned Target identity; it cannot replace trust in a changed key. Automatic endpoint recovery uses isolated OpenSSH client diagnostics and requires no remote output; ambiguous command failures never trigger automatic replay.
 
 ## Admin and MCP HTTP
 
-Admin defaults to loopback and enforces Host validation, CSRF protection, signed HttpOnly/SameSite cookies, safe response headers and login rate limiting.
+Admin defaults to loopback and enforces Host validation, CSRF protection, signed HttpOnly/SameSite cookies, safe response headers and login rate limiting. Mutating Admin forms accept URL-encoded bodies up to 1 MiB; unsupported encodings and oversized forms are rejected before dispatch. Mini's fixed public SVG uses a content ETag without creating or refreshing a session; sensitive pages retain no-store.
 
 MCP bearer material remains outside Git. Invalid supplied credentials or an unauthenticated asserted Client ID are rejected. An anonymous/NONE principal receives no delegated authority.
 

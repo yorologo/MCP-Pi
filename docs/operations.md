@@ -60,7 +60,7 @@ This uses SQLite online backup and records verification evidence. MCP-Pi does no
 
     sudo -u mcp-gateway mcp-gateway maintenance
 
-Maintenance creates a verified Registry backup, rotates only MCP-Pi-managed backup classes, protects the snapshot referenced by the active installer rollback set, checks SQLite integrity, runs Doctor and requires its final audit record before reporting success. Unknown/manual backup names are not pruned.
+Maintenance creates a verified Registry backup, rotates only MCP-Pi-managed backup classes, protects the snapshot referenced by the active installer rollback set, checks SQLite integrity, runs Doctor and requires its final audit record before reporting success. Unknown/manual backup names are not pruned. Concurrent maintenance is rejected by a process-independent lock. Activity retention is applied only during maintenance, after a verified SQLite backup covers the pre-backup activity cutoff. The current configured retention is validated and the deletion and its audit event commit atomically. New activity beyond the cutoff is preserved; the retention count is a target, not a hard cap between maintenance runs. Backups remain subject to the documented rotation; export required long-term evidence separately. No automatic VACUUM is performed.
 
 The maintenance timer is part of the appliance lifecycle; the maintenance oneshot itself is not restart-coupled to `mcp-gateway.target`.
 
@@ -109,6 +109,8 @@ Measure before optimizing:
 The command reports measurements from the current execution. Development-host results are useful for regression detection but are not ARMv6 production evidence.
 
 When performance matters, separate in-process Core latency from MCP HTTP overhead and SSH/network/Target execution, and record the exact deployed commit/hardware/configuration with the result.
+
+Development Registry microbenchmarks: from `mcp-adapter`, run `go test -run '^$' -bench 'Benchmark(HealthSnapshot|ListTargets)$' -benchmem -count=3 ./internal/registry`. Use the same fixture, hardware and settings for comparisons. A race detector or active fuzz campaign unsupported by a development host must run on a supported CI host; seed-case tests alone are not active fuzzing.
 
 ## Update
 

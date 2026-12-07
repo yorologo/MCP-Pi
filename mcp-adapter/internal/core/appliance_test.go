@@ -500,3 +500,80 @@ func TestGatewayReboot(t *testing.T) {
 		t.Fatalf("expected REBOOT_SCHEDULE_FAILED, got: %+v", resp)
 	}
 }
+
+func TestParseServiceStatesFailClosed(t *testing.T) {
+	units := []string{"a.service", "b.service", "c.service", "d.service", "e.service"}
+	out := parseServiceStates("Id=a.service\nLoadState=loaded\nActiveState=active\n\nId=b.service\nLoadState=loaded\nActiveState=inactive\n\nId=c.service\nLoadState=not-found\nActiveState=inactive\n\nId=d.service\nLoadState=loaded\nActiveState=failed\n\nId=d.service\nLoadState=loaded\nActiveState=active", units)
+	for id, want := range map[string]string{"a.service": "active", "b.service": "inactive", "c.service": "unknown", "d.service": "unknown", "e.service": "unknown"} {
+		if out[id] != want {
+			t.Fatalf("%s=%s want %s", id, out[id], want)
+		}
+	}
+}
+
+func TestMaintenanceRetentionWithBackup(t *testing.T) {
+	c, ctx, _, _ := seededApplianceCore(t)
+	if err := c.store.SetSetting(ctx, "activity_retention", "100"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.store.DB().ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<150) INSERT INTO activity(action) SELECT 'seed' FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	resp := c.GatewayMaintenance(ctx, "retention-test", "test")
+	if !resp.OK {
+		t.Fatalf("maintenance: %+v", resp.Error)
+	}
+	result := resp.Result.(map[string]any)
+	if result["pruned_activity_count"].(int64) <= 0 {
+		t.Fatal("no prune")
+	}
+	snapshot, err := registry.OpenReadOnlyStore(ctx, result["backup_created"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snapshot.Close()
+	var count int
+	if err := snapshot.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM activity WHERE action='seed'").Scan(&count); err != nil || count != 150 {
+		t.Fatalf("backup count=%d err=%v", count, err)
+	}
+	if count, err := c.store.GetActivityCount(ctx); err != nil || count > 105 {
+		t.Fatalf("live count=%d err=%v", count, err)
+	}
+}
+
+func TestMaintenanceExclusiveLock(t *testing.T) {
+	dir := t.TempDir()
+	unlock, err := lockMaintenance(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other, err := lockMaintenance(dir); err == nil {
+		other()
+		unlock()
+		t.Fatal("concurrent maintenance accepted")
+	}
+	unlock()
+	again, err := lockMaintenance(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again()
+}
+
+func FuzzParseServiceStates(f *testing.F) {
+	f.Add("Id=a.service\nLoadState=loaded\nActiveState=active")
+	f.Add("Id=a.service\nLoadState=not-found\nActiveState=failed")
+	f.Fuzz(func(t *testing.T, input string) {
+		out := parseServiceStates(input, []string{"a.service", "b.service"})
+		if len(out) != 2 {
+			t.Fatal("unexpected inventory")
+		}
+		for _, v := range out {
+			switch v {
+			case "active", "inactive", "failed", "unknown":
+			default:
+				t.Fatal("invalid state")
+			}
+		}
+	})
+}
