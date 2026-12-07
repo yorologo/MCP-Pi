@@ -49,7 +49,7 @@ Tailwind writes directly to the embedded static directory. Do not create a secon
 
 `site/` is a static presentation and educational demo, separate from Go Admin and
 the appliance release bundle. Its small vanilla-JavaScript preferences and local
-Tailwind 3.4.17 styles derive from `yorologo/Me` at commit
+Tailwind styles derive from `yorologo/Me` at commit
 `1d4b98c80e5ee150071db3ee8b099845ba228dbc`; product copy and scenarios are MCP-Pi-specific.
 No project license has been declared; do not advertise MIT licensing.
 
@@ -60,12 +60,13 @@ not MCP responses, execution results or real Activity records. A passing
 `target_admin` grant check is only one gate of privileged execution.
 
     node site/scripts/build-demo.mjs
+    (cd tailwind && npm ci)
     node site/scripts/build-css.mjs
     node --test site/tests/*.test.mjs
     node site/scripts/build-demo.mjs --check
     npx --yes --package=vnu-jar@26.8.30 vnu --errors-only site/index.html site/demo/index.html site/guide/index.html site/404.html
 
-The Pages workflow also runs the relevant Go policy tests and compares rebuilt
+The site uses the same locked Tailwind development dependencies as Admin. The shared validation gates audit this lockfile and reject known moderate or higher vulnerabilities. The Pages workflow also runs the relevant Go policy tests and compares rebuilt
 CSS with committed CSS. It stages only the explicit public file allowlist;
 tests, source tooling, private files and symlinks are excluded. Only a push to
 `main` can deploy the validated artifact. Before enabling Pages, restrict the
@@ -119,7 +120,7 @@ Policy, grants, filesystem confinement, trusted shell, Target privilege, SSH ide
 
 A release tag is created only after the exact pushed candidate commit has passed all required gates. Use GitHub Actions when available or the same shared gates on trusted, authorized local hosts. Neither path weakens the required checks.
 
-Before certification, complete local gates and diff review, commit and push the exact integration SHA. Use a clean checkout of that SHA on each host. Do not copy credentials, production databases, or private configuration into test environments.
+Before certification, complete local gates and diff review, commit and push the exact integration SHA. Use a clean checkout of that SHA on each host; run profiles sequentially if they share a checkout because dependency installation and CSS generation write local files. Do not copy credentials, production databases, or private configuration into test environments.
 
 ```sh
 SHA=$(git rev-parse HEAD)

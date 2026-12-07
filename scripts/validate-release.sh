@@ -39,7 +39,7 @@ run_profile(){
       sh -n config/systemd/mcp-gateway-network-recovery
       for f in scripts/*.sh; do bash -n "$f"; done
       scripts/test-release-evidence.sh
-      (cd tailwind && npm ci)
+      (cd tailwind && npm ci --no-audit && npm audit --audit-level=moderate)
       node mcp-adapter/internal/admin/app_js_test.mjs
       (cd tailwind && npm run build)
       git diff --check
@@ -91,6 +91,7 @@ run_profile(){
     web-static)
       go_native
       node_version
+      (cd tailwind && npm ci --no-audit && npm audit --audit-level=moderate)
       npx --yes --package=vnu-jar@26.8.30 vnu --errors-only site/index.html site/demo/index.html site/guide/index.html site/404.html
       (cd mcp-adapter && go test -count=1 ./internal/policy -run 'Test(Authorization|PrivilegeAuthorization)MatchesFrozenPythonPolicy')
       node site/scripts/build-demo.mjs --check
@@ -108,7 +109,7 @@ run_profile(){
       pid=$!
       trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
       ready=0
-      for attempt in $(seq 1 150); do
+      for ((attempt=0; attempt<150; attempt++)); do
         kill -0 "$pid" 2>/dev/null || break
         if [ -s "$dir/chrome/DevToolsActivePort" ]; then
           port="$(head -n 1 "$dir/chrome/DevToolsActivePort")"

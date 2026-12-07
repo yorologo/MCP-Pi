@@ -4,43 +4,30 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const siteDir = fileURLToPath(new URL("..", import.meta.url));
+const toolDir = path.join(siteDir, "..", "tailwind");
+const moduleDir = path.join(toolDir, "node_modules", "tailwindcss");
+const cli = path.join(moduleDir, "lib", "cli.js");
 
-const candidates = [
-  path.join(siteDir, "node_modules", "tailwindcss", "lib", "cli.js"),
-  path.join(siteDir, "..", "tailwind", "node_modules", "tailwindcss", "lib", "cli.js"),
-  path.join(process.env.HOME || "", ".npm", "_npx", "a040215083095e7d", "node_modules", "tailwindcss", "lib", "cli.js"),
-];
-
-// Match the Pages CI pin; the Admin build may use a different version.
-const pinnedVersion = "3.4.17";
-const cliPath = candidates.find((p) => {
-  try {
-    return fs.statSync(p).isFile() &&
-      JSON.parse(fs.readFileSync(path.join(path.dirname(p), "..", "package.json"), "utf8"))?.version === pinnedVersion;
-  } catch {
-    // Missing or unreadable metadata cannot prove compatibility.
-    return false;
+// The Admin and public site share the same audited, locked development tools.
+// Never fall back to an unpinned install or to a user's npm cache.
+try {
+  const lock = JSON.parse(fs.readFileSync(path.join(toolDir, "package-lock.json"), "utf8"));
+  const version = lock.packages?.["node_modules/tailwindcss"]?.version;
+  const installed = JSON.parse(fs.readFileSync(path.join(moduleDir, "package.json"), "utf8"));
+  if (typeof version !== "string" || installed?.version !== version || !fs.statSync(cli).isFile()) {
+    throw new Error("Tailwind installation does not match the lockfile");
   }
-});
-
-let result;
-if (cliPath) {
-  result = spawnSync(process.execPath, [
-    cliPath,
-    "-c", "tailwind.config.js",
-    "-i", "assets/css/tailwind-input.css",
-    "-o", "assets/css/site.css",
-    "--minify",
-  ], { cwd: siteDir, stdio: "inherit" });
-} else {
-  result = spawnSync("npx", [
-    "--yes", "tailwindcss@" + pinnedVersion,
-    "-c", "tailwind.config.js",
-    "-i", "assets/css/tailwind-input.css",
-    "-o", "assets/css/site.css",
-    "--minify",
-  ], { cwd: siteDir, stdio: "inherit", shell: true });
+} catch (error) {
+  console.error("Run npm ci in tailwind before building site CSS:", error.message);
+  process.exit(1);
 }
 
+const result = spawnSync(process.execPath, [
+  cli,
+  "-c", "tailwind.config.js",
+  "-i", "assets/css/tailwind-input.css",
+  "-o", "assets/css/site.css",
+  "--minify",
+], { cwd: siteDir, stdio: "inherit" });
 if (result.error) console.error(result.error.message);
 process.exit(result.status ?? 1);
