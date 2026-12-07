@@ -257,6 +257,15 @@ func TestRetentionWaitsForReservedWriter(t *testing.T) {
 
 // Match the observed backlog without copying or modifying production data.
 func TestLargeBackedUpRetention(t *testing.T) {
+	testBackedUpRetentionAtScale(t, 50440, 5000)
+}
+
+func TestModerateBackedUpRetention(t *testing.T) {
+	testBackedUpRetentionAtScale(t, 10000, 5000)
+}
+
+func testBackedUpRetentionAtScale(t *testing.T, rows, keep int) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 	setupStarted := time.Now()
@@ -269,10 +278,10 @@ func TestLargeBackedUpRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	if err := store.SetSetting(ctx, "activity_retention", "5000"); err != nil {
+	if err := store.SetSetting(ctx, "activity_retention", fmt.Sprint(keep)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.DB().ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<50440) INSERT INTO activity(action,detail) SELECT 'seed', hex(zeroblob(200)) FROM n`); err != nil {
+	if _, err := store.DB().ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) INSERT INTO activity(action,detail) SELECT 'seed', hex(zeroblob(200)) FROM n`, rows); err != nil {
 		t.Fatal(err)
 	}
 	cutoff, err := store.ActivityHighWatermark(ctx)
@@ -297,7 +306,7 @@ func TestLargeBackedUpRetention(t *testing.T) {
 	}
 	defer snapshot.Close()
 	var preserved int
-	if err := snapshot.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM activity WHERE action='seed'").Scan(&preserved); err != nil || preserved != 50440 {
+	if err := snapshot.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM activity WHERE action='seed'").Scan(&preserved); err != nil || preserved != rows {
 		t.Fatalf("backup rows=%d err=%v", preserved, err)
 	}
 	if _, err := snapshot.DB().ExecContext(ctx, "DELETE FROM activity"); err == nil {
@@ -307,7 +316,7 @@ func TestLargeBackedUpRetention(t *testing.T) {
 	pruneAt := time.Now()
 	n, err := store.PruneBackedUpActivity(ctx, cutoff, "lab", info.SHA256)
 	t.Logf("prune_ms=%d", time.Since(pruneAt).Milliseconds())
-	if err != nil || n < 45440 || n > 45500 {
+	if err != nil || n < int64(rows-keep) {
 		t.Fatalf("pruned=%d err=%v", n, err)
 	}
 	live, err := store.GetActivityCount(ctx)
@@ -315,7 +324,7 @@ func TestLargeBackedUpRetention(t *testing.T) {
 	if err := store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM activity WHERE action='ACTIVITY_PRUNE'").Scan(&audits); err != nil || audits < 2 {
 		t.Fatalf("batch audits=%d err=%v", audits, err)
 	}
-	if err != nil || int64(live) != 50440-n+int64(audits) || live > 5001 {
+	if err != nil || int64(live) != int64(rows)-n+int64(audits) || live != keep+1 {
 		t.Fatalf("live=%d err=%v", live, err)
 	}
 	var free int

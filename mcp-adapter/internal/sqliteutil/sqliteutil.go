@@ -158,13 +158,33 @@ func Backup(ctx context.Context, db *sql.DB, destination string) (FileInfo, erro
 	if err := ctx.Err(); err != nil {
 		return FileInfo{}, err
 	}
+	if err := syncPath(temporary); err != nil {
+		return FileInfo{}, fmt.Errorf("sync verified backup: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return FileInfo{}, err
+	}
 	if err := unix.Renameat2(unix.AT_FDCWD, temporary, unix.AT_FDCWD, destination, unix.RENAME_NOREPLACE); err != nil {
 		if os.IsExist(err) {
 			return FileInfo{}, fmt.Errorf("backup destination already exists: %s", destination)
 		}
 		return FileInfo{}, fmt.Errorf("publish verified backup: %w", err)
 	}
+	// fsync of the file alone does not make the renamed directory entry
+	// durable. Fail closed if synchronization fails; preserve the file for
+	// investigation, but do not let callers use it as successful evidence.
+	if err := syncPath(filepath.Dir(destination)); err != nil {
+		return FileInfo{}, fmt.Errorf("verified backup published but directory sync failed: %w", err)
+	}
 	return info, nil
+}
+
+func syncPath(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close())
 }
 
 func Restore(ctx context.Context, db *sql.DB, source string) error {
