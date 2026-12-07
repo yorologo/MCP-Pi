@@ -699,6 +699,7 @@ func summarizeDoctorChecks(checks []DoctorCheck) (passed, failed, warnings int) 
 
 func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) Response {
 	started := time.Now()
+	phases := map[string]int64{}
 	if blocked := c.operationalGate(ctx, "gateway_maintenance", requestID, "", ""); blocked != nil {
 		return responseFromMap(blocked)
 	}
@@ -715,7 +716,9 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 	if err != nil {
 		return errorResponse("gateway_maintenance", "ACTIVITY_RETENTION_FAILED", err.Error(), requestID, "", "", started)
 	}
+	phaseStarted := time.Now()
 	bakResp := c.GatewayBackup(ctx, requestID, actor, "")
+	phases["backup"] = durationMS(phaseStarted)
 	if !bakResp.OK {
 		return errorResponse("gateway_maintenance", "BACKUP_FAILED", "Maintenance backup failed: "+bakResp.Error.Message, requestID, "", "", started)
 	}
@@ -723,6 +726,7 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 	bakPath, _ := bakResult["backup_path"].(string)
 	bakSize, _ := bakResult["size_bytes"].(int64)
 	bakHash, _ := bakResult["sha256"].(string)
+	phaseStarted = time.Now()
 	snapshot, err := registry.OpenReadOnlyStore(ctx, bakPath)
 	if err != nil {
 		return errorResponse("gateway_maintenance", "ACTIVITY_RETENTION_FAILED", "Cannot open verified backup", requestID, "", "", started)
@@ -733,6 +737,8 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 		return errorResponse("gateway_maintenance", "ACTIVITY_RETENTION_FAILED", "Backup does not cover retention cutoff", requestID, "", "", started)
 	}
 
+	phases["snapshot_validation"] = durationMS(phaseStarted)
+	phaseStarted = time.Now()
 	backupsDir := c.backupDir()
 	protectedRollbackBackup := currentRollbackBackup(backupsDir, filepath.Dir(c.dbPath()))
 	entries, err := os.ReadDir(backupsDir)
@@ -770,7 +776,10 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 
 	// Doctor already performs the required live Registry integrity check.
 	// Reuse its explicit evidence instead of scanning the same database twice.
+	phases["backup_rotation"] = durationMS(phaseStarted)
+	phaseStarted = time.Now()
 	docResp := c.GatewayDoctor(ctx, requestID, DoctorOptions{})
+	phases["doctor"] = durationMS(phaseStarted)
 	docResult, ok := docResp.Result.(map[string]any)
 	if !ok {
 		return errorResponse("gateway_maintenance", "DOCTOR_FAILED", "Doctor returned an invalid result", requestID, "", "", started)
@@ -787,12 +796,22 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 		return errorResponse("gateway_maintenance", "DOCTOR_FAILED", "Doctor reported "+nonEmpty(docStatus, "UNKNOWN"), requestID, "", "", started)
 	}
 
-	activityPruned, err := c.store.PruneBackedUpActivity(ctx, cutoff, nonEmpty(actor, "mcp-local"), bakHash)
+	// Reserve the existing SQLite busy timeout for final audit/response.
+	// A canceled batch rolls back; previously committed batches stay audited.
+	pruneCtx := ctx
+	if deadline, ok := ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		pruneCtx, cancel = context.WithDeadline(ctx, deadline.Add(-5*time.Second))
+		defer cancel()
+	}
+	phaseStarted = time.Now()
+	activityPruned, err := c.store.PruneBackedUpActivity(pruneCtx, cutoff, nonEmpty(actor, "mcp-local"), bakHash)
+	phases["retention"] = durationMS(phaseStarted)
 	if err != nil {
 		// Each committed batch already contains its required audit event.
 		// Preserve its progress and backup identity without claiming completion.
 		return errorResponseWithResult("gateway_maintenance", "ACTIVITY_RETENTION_FAILED", err.Error(), map[string]any{
-			"backup_created": bakPath, "backup_sha256": bakHash, "pruned_activity_count": activityPruned, "maintenance_complete": false,
+			"backup_created": bakPath, "backup_sha256": bakHash, "pruned_activity_count": activityPruned, "maintenance_complete": false, "phase_timings_ms": phases,
 		}, requestID, "", "", started)
 	}
 
@@ -805,6 +824,7 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 		"backup_created":        bakPath,
 		"backup_size_bytes":     bakSize,
 		"backup_sha256":         bakHash,
+		"phase_timings_ms":      phases,
 		"pruned_backups_count":  prunedCount,
 		"pruned_activity_count": activityPruned,
 		"database_integrity":    integrity,
@@ -821,6 +841,7 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 		"doctor_status":         docStatus,
 		"pruned":                prunedCount,
 		"pruned_activity_count": activityPruned,
+		"phase_timings_ms":      phases,
 	}, started); err != nil {
 		res["maintenance_complete"] = false
 		res["message"] = "Maintenance operations executed but final audit evidence is missing"

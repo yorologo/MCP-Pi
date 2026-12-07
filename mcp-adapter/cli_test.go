@@ -338,3 +338,16 @@ func TestCLISetupRequiresCurrentRegistry(t *testing.T) {
 		t.Fatalf("setup mutated missing Registry path; stat err=%v", err)
 	}
 }
+
+func TestCLIMaintenanceRejectsInvalidBudgetBeforeDatabaseAccess(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.db")
+	for _, args := range [][]string{{"-timeout", "0s"}, {"-timeout", "-1s"}, {"-timeout", "181s"}, {"-timeout", "invalid"}, {"unexpected"}} {
+		args = append([]string{"-db", missing}, args...)
+		if rc := cmdMaintenance(args); rc != 2 {
+			t.Fatalf("args=%v rc=%d", args, rc)
+		}
+		if _, err := os.Stat(missing); !os.IsNotExist(err) {
+			t.Fatalf("unexpected database access: %v", err)
+		}
+	}
+}

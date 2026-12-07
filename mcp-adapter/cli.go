@@ -311,7 +311,12 @@ func cmdDoctor(args []string) int {
 func cmdMaintenance(args []string) int {
 	fs := flag.NewFlagSet("maintenance", flag.ContinueOnError)
 	dbFlag := fs.String("db", "", "Path to SQLite database")
+	timeoutFlag := fs.Duration("timeout", 60*time.Second, "Operation budget (positive, maximum 3m)")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *timeoutFlag <= 0 || *timeoutFlag > 3*time.Minute || fs.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "[ERROR] maintenance timeout must be positive and at most 3m; no positional arguments")
 		return 2
 	}
 
@@ -326,13 +331,16 @@ func cmdMaintenance(args []string) int {
 		return 1
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), *timeoutFlag)
 	defer cancel()
 
 	resp := c.Invoke(ctx, core.Invocation{ClientID: "local"}, "gateway_maintenance", map[string]any{})
 	if ok, _ := resp["ok"].(bool); !ok {
 		fmt.Fprintf(os.Stderr, "[ERROR] Maintenance failed: %v\n", resp["error"])
 		if progress, ok := resp["result"].(map[string]any); ok {
+			if phases, ok := progress["phase_timings_ms"]; ok {
+				fmt.Fprintf(os.Stderr, "[INFO] Maintenance phase timings (ms): %v\n", phases)
+			}
 			if count, ok := progress["pruned_activity_count"].(int64); ok {
 				fmt.Fprintf(os.Stderr, "[INFO] Committed audit rows pruned: %d; backup: %v; maintenance incomplete\n", count, progress["backup_created"])
 			}
@@ -346,6 +354,7 @@ func cmdMaintenance(args []string) int {
 	fmt.Printf("[OK] Pruned Audit Rows    : %v backed-up row(s) pruned\n", r["pruned_activity_count"])
 	fmt.Printf("[OK] SQLite Integrity     : %v\n", r["database_integrity"])
 	fmt.Printf("[OK] Doctor Overall       : %v\n", r["doctor_status"])
+	fmt.Printf("[INFO] Phase timings (ms) : %v\n", r["phase_timings_ms"])
 	fmt.Printf("[INFO] Security Updates   : %v\n", r["security_updates"])
 	if resInfo, ok := r["resources"].(map[string]any); ok {
 		fmt.Printf("[OK] Rootfs Free Space    : %v GB\n", resInfo["disk_free_gb"])
@@ -829,7 +838,7 @@ Commands:
   status         Inspect Registry/runtime compatibility without changing schema
   migrate        Explicitly create/migrate the Registry to the current schema
   doctor         Run comprehensive system diagnostics
-  maintenance    Run safe automated maintenance (backup, rotation, integrity)
+  maintenance    Run safe automated maintenance (-timeout 60s, max 3m)
   backup [path]  Create an online database backup
   restore <file> Restore a database backup exactly, without schema migration
   setup          Configure initial Admin user password and verify system health

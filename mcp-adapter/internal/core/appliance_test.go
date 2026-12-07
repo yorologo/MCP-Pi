@@ -414,6 +414,15 @@ func TestGatewayMaintenance(t *testing.T) {
 	if resMap["database_integrity"] != "ok" {
 		t.Fatalf("unexpected integrity: %+v", resMap["database_integrity"])
 	}
+	phases, ok := resMap["phase_timings_ms"].(map[string]int64)
+	if !ok || len(phases) != 5 {
+		t.Fatalf("missing maintenance phases: %+v", resMap)
+	}
+	for _, name := range []string{"backup", "snapshot_validation", "backup_rotation", "doctor", "retention"} {
+		if value, ok := phases[name]; !ok || value < 0 {
+			t.Fatalf("invalid phase %s: %v", name, phases)
+		}
+	}
 
 	// Verify backup was created
 	entries, err := os.ReadDir(backupDir)
@@ -649,5 +658,32 @@ func TestMaintenanceReturnsAuditedPartialProgress(t *testing.T) {
 	}
 	if err := c.store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM activity WHERE action='MAINTENANCE_RUN'").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("unexpected final success=%d err=%v", count, err)
+	}
+}
+
+func TestMaintenanceReservesTimeForFinalAudit(t *testing.T) {
+	c, ctx, _, _ := seededApplianceCore(t)
+	if err := c.store.SetSetting(ctx, "activity_retention", "100"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.store.DB().ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<150) INSERT INTO activity(action) SELECT 'seed' FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	resp := c.GatewayMaintenance(bounded, "reserve-test", "test")
+	if resp.OK || resp.Error == nil || resp.Error.Code != "ACTIVITY_RETENTION_FAILED" {
+		t.Fatalf("unexpected result %+v", resp)
+	}
+	result, ok := resp.Result.(map[string]any)
+	if !ok || result["maintenance_complete"] != false || result["pruned_activity_count"] != int64(0) {
+		t.Fatalf("missing zero-progress evidence: %+v", result)
+	}
+	if err := ctx.Err(); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := c.store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM activity WHERE action='seed'").Scan(&count); err != nil || count != 150 {
+		t.Fatalf("seed count=%d err=%v", count, err)
 	}
 }

@@ -4,6 +4,8 @@ After=network.target mcp-gateway-mcp.service
 
 [Service]
 Type=oneshot
+Nice=5
+TimeoutStartSec=210s
 User=mcp-gateway
 Group=mcp-gateway
 NoNewPrivileges=yes
@@ -24,4 +26,4 @@ AmbientCapabilities=
 WorkingDirectory=/home/mcp-gateway/mcp-gateway
 Environment=MCP_GATEWAY_REGISTRY=sqlite
 Environment=MCP_GATEWAY_DB=/home/mcp-gateway/.local/share/mcp-gateway/gateway.db
-ExecStart=/home/mcp-gateway/mcp-gateway/bin/mcp-gateway maintenance
+ExecStart=/home/mcp-gateway/mcp-gateway/bin/mcp-gateway maintenance -timeout 3m

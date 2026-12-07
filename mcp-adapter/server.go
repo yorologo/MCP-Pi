@@ -424,6 +424,13 @@ func makeToolHandler(toolName string, bridge *BridgeConfig, state *AdapterState)
 		rawArgs := req.Params.Arguments
 		reqID := generateRequestID()
 
+		// Interactive lifecycle tools must leave response time within the
+		// transport's 60-second write deadline. The scheduled CLI is separate.
+		if toolName == "gateway_backup" || toolName == "gateway_maintenance" {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, 55*time.Second)
+			defer cancel()
+		}
 		outBytes, isErr, err := bridge.CallBridge(ctx, toolName, rawArgs, reqID)
 		if err != nil {
 			return nil, err

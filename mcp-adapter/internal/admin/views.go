@@ -2779,7 +2779,7 @@ func (s *Server) handleMaintenanceBackup(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	sess := getSession(r)
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
 
 	res := s.cfg.Core.GatewayBackup(ctx, "", sess.Username, "")
@@ -2797,7 +2797,7 @@ func (s *Server) handleMaintenanceRepair(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	sess := getSession(r)
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
 
 	res := s.cfg.Core.GatewayMaintenance(ctx, "", sess.Username)
