@@ -338,6 +338,7 @@ func cmdMaintenance(args []string) int {
 	r, _ := resp["result"].(map[string]any)
 	fmt.Printf("[OK] Database Backup      : %v (%v bytes)\n", r["backup_created"], r["backup_size_bytes"])
 	fmt.Printf("[OK] Pruned Old Backups   : %v managed backup(s) pruned\n", r["pruned_backups_count"])
+	fmt.Printf("[OK] Pruned Audit Rows    : %v backed-up row(s) pruned\n", r["pruned_activity_count"])
 	fmt.Printf("[OK] SQLite Integrity     : %v\n", r["database_integrity"])
 	fmt.Printf("[OK] Doctor Overall       : %v\n", r["doctor_status"])
 	fmt.Printf("[INFO] Security Updates   : %v\n", r["security_updates"])

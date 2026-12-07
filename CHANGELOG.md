@@ -4,6 +4,8 @@ All notable user-visible changes are documented here. Immutable Git tags/GitHub 
 
 ## Unreleased
 
+- Avoid SQLite read-to-write lock upgrade failures in Registry transactions; report backed-up audit rows pruned in maintenance CLI and final audit evidence.
+
 ## 1.6.15
 
 - Apply Activity retention during maintenance only after verified backup, preserving newer events and recording deletions atomically; serialize concurrent maintenance across processes.

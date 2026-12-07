@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"mcp-gateway-adapter/internal/sqliteutil"
 )
 
 func TestRetentionCutoffAndAuditAtomicity(t *testing.T) {
@@ -191,4 +193,120 @@ func TestConcurrentRegistryConnections(t *testing.T) {
 	if n, err := store.GetActivityCount(ctx); err != nil || n != 2*operations {
 		t.Fatalf("audit count=%d err=%v", n, err)
 	}
+}
+
+// A reserved writer can coexist with readers in DELETE journal mode.
+// Retention must wait before taking its own read snapshot, not deadlock
+// while upgrading a shared read lock to a reserved write lock.
+func TestRetentionWaitsForReservedWriter(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	path := filepath.Join(t.TempDir(), "retention.db")
+	if err := MigratePath(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenStore(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	other, err := OpenStore(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if err := store.SetSetting(ctx, "activity_retention", "100"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<150) INSERT INTO activity(action) SELECT 'seed' FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	cutoff, err := store.ActivityHighWatermark(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := other.DB().Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.ExecContext(context.Background(), "ROLLBACK")
+	if _, err := conn.ExecContext(ctx, "INSERT INTO activity(action) VALUES ('concurrent')"); err != nil {
+		t.Fatal(err)
+	}
+	released := make(chan error, 1)
+	go func() { time.Sleep(200 * time.Millisecond); _, err := conn.ExecContext(ctx, "COMMIT"); released <- err }()
+	n, pruneErr := store.PruneBackedUpActivity(ctx, cutoff, "test", strings.Repeat("a", 64))
+	if err := <-released; err != nil {
+		t.Fatal(err)
+	}
+	if pruneErr != nil || n != 51 {
+		t.Fatalf("prune=%d err=%v; expected wait and 51 backed-up rows removed", n, pruneErr)
+	}
+	var fresh, audits int
+	if err := store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM activity WHERE action='concurrent'").Scan(&fresh); err != nil || fresh != 1 {
+		t.Fatalf("fresh=%d err=%v", fresh, err)
+	}
+	if err := store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM activity WHERE action='ACTIVITY_PRUNE'").Scan(&audits); err != nil || audits != 1 {
+		t.Fatalf("audit=%d err=%v", audits, err)
+	}
+}
+
+// Match the observed backlog without copying or modifying production data.
+func TestLargeBackedUpRetention(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	path := filepath.Join(t.TempDir(), "registry.db")
+	if err := MigratePath(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenStore(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.SetSetting(ctx, "activity_retention", "5000"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<50440) INSERT INTO activity(action,detail) SELECT 'seed', hex(zeroblob(200)) FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	cutoff, err := store.ActivityHighWatermark(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	backupPath := filepath.Join(t.TempDir(), "verified.db")
+	info, err := sqliteutil.Backup(ctx, store.DB(), backupPath)
+	if err != nil || info.Integrity != "ok" {
+		t.Fatalf("backup integrity=%s err=%v", info.Integrity, err)
+	}
+	snapshot, err := OpenReadOnlyStore(ctx, backupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snapshot.Close()
+	var preserved int
+	if err := snapshot.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM activity WHERE action='seed'").Scan(&preserved); err != nil || preserved != 50440 {
+		t.Fatalf("backup rows=%d err=%v", preserved, err)
+	}
+	if _, err := snapshot.DB().ExecContext(ctx, "DELETE FROM activity"); err == nil {
+		t.Fatal("read-only backup permitted write")
+	}
+	n, err := store.PruneBackedUpActivity(ctx, cutoff, "lab", info.SHA256)
+	if err != nil || n != 45440 {
+		t.Fatalf("pruned=%d err=%v", n, err)
+	}
+	live, err := store.GetActivityCount(ctx)
+	if err != nil || live != 5001 {
+		t.Fatalf("live=%d err=%v", live, err)
+	}
+	var free int
+	if err := store.DB().QueryRowContext(ctx, "PRAGMA freelist_count").Scan(&free); err != nil || free == 0 {
+		t.Fatalf("reusable pages=%d err=%v", free, err)
+	}
+	t.Logf("backup_seed=%d pruned=%d live=%d reusable_pages=%d elapsed_ms=%d", preserved, n, live, free, time.Since(started).Milliseconds())
 }

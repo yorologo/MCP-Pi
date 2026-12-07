@@ -166,6 +166,10 @@ func TestMigratePathCreatesSchemaV6WithConservativeSettings(t *testing.T) {
 		t.Fatalf("foreign_keys=%d want=1", fk)
 	}
 
+	var busyTimeout int
+	if err := db.QueryRow("PRAGMA busy_timeout").Scan(&busyTimeout); err != nil || busyTimeout != 5000 {
+		t.Fatalf("busy_timeout=%d err=%v want=5000", busyTimeout, err)
+	}
 	var journal string
 	if err := db.QueryRow("PRAGMA journal_mode").Scan(&journal); err != nil {
 		t.Fatal(err)

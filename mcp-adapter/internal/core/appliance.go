@@ -813,8 +813,9 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 	}
 
 	if err := c.recordAuditRequired(ctx, actor, "MAINTENANCE_RUN", "", "", map[string]any{
-		"doctor_status": docStatus,
-		"pruned":        prunedCount,
+		"doctor_status":         docStatus,
+		"pruned":                prunedCount,
+		"pruned_activity_count": activityPruned,
 	}, started); err != nil {
 		return errorResponse("gateway_maintenance", "AUDIT_UNAVAILABLE", "Maintenance completed but final audit evidence could not be persisted", requestID, "", "", started)
 	}

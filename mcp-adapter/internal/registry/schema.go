@@ -253,6 +253,12 @@ func openSQLite(ctx context.Context, path, mode string, createDir bool) (*sql.DB
 	q.Set("mode", mode)
 	q.Set("_foreign_keys", "on")
 	q.Set("_busy_timeout", "5000")
+	// Explicit Registry transactions mutate state (and often read first).
+	// Reserve the writer before reading to avoid SQLITE_BUSY on lock upgrade.
+	// Preserve read-only connections and the existing journal mode.
+	if mode != "ro" {
+		q.Set("_txlock", "immediate")
+	}
 	u.RawQuery = q.Encode()
 
 	db, err := sql.Open("sqlite", u.String())
