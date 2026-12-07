@@ -739,10 +739,18 @@ func (s *Store) PruneBackedUpActivity(ctx context.Context, cutoff int64, actor, 
 		if err != nil || keep < 100 || keep > 50000 {
 			return fmt.Errorf("invalid activity retention")
 		}
-		result, err := tx.ExecContext(ctx, `
-DELETE FROM activity WHERE id <= ? AND id < (
- SELECT id FROM activity ORDER BY id DESC LIMIT 1 OFFSET ?
-)`, cutoff, keep-1)
+		// Resolve the retention boundary before deleting. Both statements run
+		// inside the same reserved write transaction; the direct rowid range
+		// avoids SQLite materializing a deletion set from a self-subquery.
+		var boundary int64
+		err = tx.QueryRowContext(ctx, "SELECT id FROM activity ORDER BY id DESC LIMIT 1 OFFSET ?", keep-1).Scan(&boundary)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, "DELETE FROM activity WHERE id <= ? AND id < ?", cutoff, boundary)
 		if err != nil {
 			return err
 		}

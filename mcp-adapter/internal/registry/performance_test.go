@@ -320,3 +320,30 @@ func TestLargeBackedUpRetention(t *testing.T) {
 	}
 	t.Logf("backup_seed=%d pruned=%d live=%d reusable_pages=%d elapsed_ms=%d", preserved, n, live, free, time.Since(started).Milliseconds())
 }
+
+func TestRetentionUsesRowCountNotConsecutiveIDs(t *testing.T) {
+	store, ctx := seededStore(t)
+	if err := store.SetSetting(ctx, "activity_retention", "100"); err != nil {
+		t.Fatal(err)
+	}
+	hash := strings.Repeat("a", 64)
+	if _, err := store.DB().ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<99) INSERT INTO activity(id,action) SELECT i*10,'seed' FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := store.PruneBackedUpActivity(ctx, 990, "test", hash); err != nil || n != 0 {
+		t.Fatalf("below retention pruned=%d err=%v", n, err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `INSERT INTO activity(id,action) VALUES (1000,'seed'),(2000,'new'),(3000,'new')`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := store.PruneBackedUpActivity(ctx, 1000, "test", hash); err != nil || n != 2 {
+		t.Fatalf("sparse IDs pruned=%d err=%v", n, err)
+	}
+	var low, fresh int
+	if err := store.DB().QueryRowContext(ctx, "SELECT MIN(id) FROM activity").Scan(&low); err != nil || low != 30 {
+		t.Fatalf("oldest kept=%d err=%v", low, err)
+	}
+	if err := store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM activity WHERE action='new'").Scan(&fresh); err != nil || fresh != 2 {
+		t.Fatalf("new rows=%d err=%v", fresh, err)
+	}
+}

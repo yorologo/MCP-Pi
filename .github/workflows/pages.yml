@@ -65,7 +65,7 @@ jobs:
           browser_pid=$!
           trap 'kill "$browser_pid" 2>/dev/null || true' EXIT
           ready=0
-          for attempt in $(seq 1 60); do
+          for attempt in $(seq 1 150); do
             if curl --fail --silent http://127.0.0.1:9222/json/version >/dev/null; then
               ready=1
               break
@@ -73,7 +73,7 @@ jobs:
             sleep 0.2
           done
           if [ "$ready" -ne 1 ]; then
-            echo "::error::Chrome failed to start or open port 9222 within 12 seconds."
+            echo "::error::Chrome failed to start or open port 9222 within 30 seconds."
             echo "--- Chrome log ($RUNNER_TEMP/mcp-site-browser.log) ---"
             cat "$RUNNER_TEMP/mcp-site-browser.log" || true
             exit 1

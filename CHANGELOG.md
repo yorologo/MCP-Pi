@@ -6,7 +6,8 @@ All notable user-visible changes are documented here. Immutable Git tags/GitHub 
 
 ## 1.6.16
 
-- Avoid SQLite read-to-write lock upgrade failures in Registry transactions; report backed-up audit rows pruned in maintenance CLI and final audit evidence.
+- Avoid SQLite read-to-write lock upgrade failures in Registry transactions; report backed-up audit rows pruned in maintenance CLI and final audit evidence. Calculate the retention boundary once within the reserved transaction and delete the backed-up prefix by direct rowid range.
+- Allow slow CI runners up to 30 seconds to initialize Chrome before the required browser smoke test.
 
 ## 1.6.15
 
