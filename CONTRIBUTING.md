@@ -134,6 +134,8 @@ Then push the exact integration SHA and verify its CI run:
     gh run watch <run-id> --exit-status
     test "$(gh run view <run-id> --json headSha --jq .headSha)" = "$SHA"
 
+If a push produces no CI run, first verify the remote branch SHA and check Actions availability. Once the default branch contains the manual CI trigger, use `gh workflow run ci.yml --ref develop` to request the same validation, then verify the resulting run's exact `headSha` and successful conclusion. Manual dispatch never publishes a release. If the trigger is not yet available or the run is missing, do not tag or deploy without successful exact-SHA CI.
+
 Only after that evidence create/push the immutable annotated version tag. Tag CI reruns validation and the release job publishes or verifies the canonical ARMv6 bundle plus checksum as GitHub Release assets.
 
 Do not reuse an already published version identifier for changed software.
