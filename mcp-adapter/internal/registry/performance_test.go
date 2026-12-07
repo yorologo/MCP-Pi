@@ -257,8 +257,9 @@ func TestRetentionWaitsForReservedWriter(t *testing.T) {
 
 // Match the observed backlog without copying or modifying production data.
 func TestLargeBackedUpRetention(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
+	setupStarted := time.Now()
 	path := filepath.Join(t.TempDir(), "registry.db")
 	if err := MigratePath(ctx, path); err != nil {
 		t.Fatal(err)
@@ -278,12 +279,18 @@ func TestLargeBackedUpRetention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("fixture_ms=%d", time.Since(setupStarted).Milliseconds())
+	// Fixture creation is not part of the maintenance budget.
+	ctx, stopOperation := context.WithTimeout(context.Background(), 60*time.Second)
+	defer stopOperation()
 	started := time.Now()
 	backupPath := filepath.Join(t.TempDir(), "verified.db")
 	info, err := sqliteutil.Backup(ctx, store.DB(), backupPath)
 	if err != nil || info.Integrity != "ok" {
 		t.Fatalf("backup integrity=%s err=%v", info.Integrity, err)
 	}
+	t.Logf("backup_ms=%d", time.Since(started).Milliseconds())
+	verifiedAt := time.Now()
 	snapshot, err := OpenReadOnlyStore(ctx, backupPath)
 	if err != nil {
 		t.Fatal(err)
@@ -296,7 +303,10 @@ func TestLargeBackedUpRetention(t *testing.T) {
 	if _, err := snapshot.DB().ExecContext(ctx, "DELETE FROM activity"); err == nil {
 		t.Fatal("read-only backup permitted write")
 	}
+	t.Logf("snapshot_validation_ms=%d", time.Since(verifiedAt).Milliseconds())
+	pruneAt := time.Now()
 	n, err := store.PruneBackedUpActivity(ctx, cutoff, "lab", info.SHA256)
+	t.Logf("prune_ms=%d", time.Since(pruneAt).Milliseconds())
 	if err != nil || n != 45440 {
 		t.Fatalf("pruned=%d err=%v", n, err)
 	}

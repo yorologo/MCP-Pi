@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -539,6 +540,20 @@ func TestMaintenanceRetentionWithBackup(t *testing.T) {
 	if count, err := c.store.GetActivityCount(ctx); err != nil || count > 105 {
 		t.Fatalf("live count=%d err=%v", count, err)
 	}
+	var detail string
+	if err := c.store.DB().QueryRowContext(ctx, "SELECT detail FROM activity WHERE action='MAINTENANCE_RUN' ORDER BY id DESC LIMIT 1").Scan(&detail); err != nil {
+		t.Fatal(err)
+	}
+	var audit struct {
+		Pruned *int64 `json:"pruned_activity_count"`
+	}
+	if err := json.Unmarshal([]byte(detail), &audit); err != nil {
+		t.Fatal(err)
+	}
+	if audit.Pruned == nil || *audit.Pruned != result["pruned_activity_count"].(int64) {
+		t.Fatalf("maintenance audit count does not match result: %s", detail)
+	}
+
 }
 
 func TestMaintenanceExclusiveLock(t *testing.T) {
