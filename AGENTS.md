@@ -65,6 +65,15 @@ For substantive work:
 
 Do not mutate production merely to make it match source/documentation.
 
+At the close of relevant engineering work, reviews and incidents, capture material,
+evidence-backed lessons within the authorized scope. Search existing knowledge
+first: prefer regression tests or deterministic checks for reproducible failures,
+scoped rules for stable conventions, and canonical documentation or runbooks for
+verified procedures. Do not promote hypotheses or one-off preferences to rules.
+Revalidate the affected artifacts; report unresolved issues and proposed changes
+when writing or validation is unavailable. Do not create parallel knowledge
+trees, publish changes, or expand authorization merely to record a lesson.
+
 ## STOP conditions
 
 Stop mutation and investigate when:

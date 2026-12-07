@@ -6,6 +6,11 @@ export const publicFiles = [
   "index.html", "demo/index.html", "guide/index.html", "404.html", ".nojekyll",
   "assets/css/site.css", "assets/js/site.js", "assets/js/demo-scenarios.js",
   "assets/brand/isotipo.svg", "assets/brand/favicon.svg", "assets/brand/social.png",
+  "assets/brand/mini-feliz-web.svg",
+  "assets/brand/mini-pensativo-web.svg",
+  "assets/brand/mini-silueta-negra-web.svg",
+  "assets/brand/mini-un-color-web.svg",
+  "assets/brand/mini-web.svg",
 ];
 
 export function stageSite(source, destination) {

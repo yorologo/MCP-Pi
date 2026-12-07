@@ -77,6 +77,12 @@ Use a normal browser for visual acceptance in both languages/themes at mobile,
 tablet and desktop widths. DOM tests and terminal-browser screenshots do not
 certify visual quality or WCAG compliance.
 
+Mini illustrations live in the existing `site/assets/brand/` directory. The frontal,
+happy and thoughtful poses decorate the home, demo and guide pages respectively;
+monochrome and silhouette variants are available in the explicit Pages allowlist.
+Keep the existing MCP-Pi logo and favicon separate from the mascot; do not
+use decorative poses as authorization or health signals.
+
 The guide pins a published ARMv6 package and checksum. When changing that example,
 verify actual release asset names and extraction directory, and update its
 regression check. Keep full installation and client instructions in README and
@@ -141,9 +147,9 @@ No repository-specific host/user fallback is allowed.
 
 Launch through the resumable wrapper:
 
-    scripts/run-resumable.sh start --expect-marker DEPLOYMENT_VERIFIED -- scripts/deploy-pi.sh <exact-sha>
+    scripts/run-resumable.sh start --expect-marker DEPLOYMENT_VERIFIED <job-id> -- scripts/deploy-pi.sh <exact-sha>
 
-Use `run-resumable.sh status` / `log` after a control-session interruption instead of starting a second deployment.
+Use `scripts/run-resumable.sh status <job-id>` / `log <job-id>` after a control-session interruption instead of starting a second deployment.
 
 The deployer proves Git/source provenance, builds/transfers/verifies the canonical bundle, validates the candidate and systemd units, delegates activation/rollback to bundled `install.sh`, performs production acceptance and records deployed commit/package/binary evidence.
 

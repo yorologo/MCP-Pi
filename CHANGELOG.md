@@ -4,6 +4,13 @@ All notable user-visible changes are documented here. Immutable Git tags/GitHub 
 
 ## Unreleased
 
+## 1.6.13
+
+### Public website / maintenance
+- Integrate five distinct Mini SVG illustrations into the public site and explicit Pages artifact allowlist, preserving the existing MCP-Pi logo and favicon.
+- Select only the Pages-pinned Tailwind 3.4.17 CLI, skipping incompatible or invalid local package metadata; add regression coverage.
+- Record evidence-backed compound engineering in the existing automation contract.
+
 ## 1.6.12
 
 ### Android / Magisk administrative privilege

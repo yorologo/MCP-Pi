@@ -46,3 +46,23 @@ test("every local link resolves inside the /MCP-Pi/ published artifact", () => {
     }
   }
 });
+
+test("Mini artwork is allowlisted and the three pages use decorative poses", () => {
+  const variants = ["mini-web.svg", "mini-feliz-web.svg", "mini-pensativo-web.svg",
+    "mini-un-color-web.svg", "mini-silueta-negra-web.svg"];
+  for (const variant of variants) {
+    const file = "assets/brand/" + variant;
+    assert.ok(publicFiles.includes(file), file);
+    assert.match(fs.readFileSync(path.join(site, file), "utf8"), /<svg\b/);
+  }
+  const placements = [
+    ["index.html", "./", variants[0]],
+    ["demo/index.html", "../", variants[1]],
+    ["guide/index.html", "../", variants[2]],
+  ];
+  for (const [page, prefix, variant] of placements) {
+    const html = fs.readFileSync(path.join(site, page), "utf8");
+    assert.ok(html.includes('<img src="' + prefix + 'assets/brand/' + variant +
+      '" alt="" width="112" height="112"'), page);
+  }
+});

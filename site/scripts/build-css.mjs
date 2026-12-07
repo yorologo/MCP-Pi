@@ -11,7 +11,17 @@ const candidates = [
   path.join(process.env.HOME || "", ".npm", "_npx", "a040215083095e7d", "node_modules", "tailwindcss", "lib", "cli.js"),
 ];
 
-const cliPath = candidates.find((p) => fs.existsSync(p));
+// Match the Pages CI pin; the Admin build may use a different version.
+const pinnedVersion = "3.4.17";
+const cliPath = candidates.find((p) => {
+  try {
+    return fs.statSync(p).isFile() &&
+      JSON.parse(fs.readFileSync(path.join(path.dirname(p), "..", "package.json"), "utf8"))?.version === pinnedVersion;
+  } catch {
+    // Missing or unreadable metadata cannot prove compatibility.
+    return false;
+  }
+});
 
 let result;
 if (cliPath) {
@@ -24,7 +34,7 @@ if (cliPath) {
   ], { cwd: siteDir, stdio: "inherit" });
 } else {
   result = spawnSync("npx", [
-    "--yes", "tailwindcss@3.4.17",
+    "--yes", "tailwindcss@" + pinnedVersion,
     "-c", "tailwind.config.js",
     "-i", "assets/css/tailwind-input.css",
     "-o", "assets/css/site.css",
