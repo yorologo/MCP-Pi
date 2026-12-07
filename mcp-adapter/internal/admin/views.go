@@ -2804,6 +2804,11 @@ func (s *Server) handleMaintenanceRepair(w http.ResponseWriter, r *http.Request)
 	if ok, errMsg := coreResponseStatus(res); ok {
 		sess.Flash("Safe gateway maintenance completed successfully.", "success")
 	} else {
+		if progress, ok := res.Result.(map[string]any); ok {
+			if count, ok := progress["pruned_activity_count"].(int64); ok {
+				errMsg = fmt.Sprintf("%s; %d audit rows pruned in committed batches (maintenance incomplete)", errMsg, count)
+			}
+		}
 		sess.Flash(fmt.Sprintf("Maintenance action failed: %s", errMsg), "danger")
 	}
 	http.Redirect(w, r, "/maintenance", http.StatusFound)

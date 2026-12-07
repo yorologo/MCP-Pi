@@ -332,6 +332,11 @@ func cmdMaintenance(args []string) int {
 	resp := c.Invoke(ctx, core.Invocation{ClientID: "local"}, "gateway_maintenance", map[string]any{})
 	if ok, _ := resp["ok"].(bool); !ok {
 		fmt.Fprintf(os.Stderr, "[ERROR] Maintenance failed: %v\n", resp["error"])
+		if progress, ok := resp["result"].(map[string]any); ok {
+			if count, ok := progress["pruned_activity_count"].(int64); ok {
+				fmt.Fprintf(os.Stderr, "[INFO] Committed audit rows pruned: %d; backup: %v; maintenance incomplete\n", count, progress["backup_created"])
+			}
+		}
 		return 1
 	}
 

@@ -723,12 +723,32 @@ func (s *Store) ActivityHighWatermark(ctx context.Context) (int64, error) {
 	return id, err
 }
 
-// PruneBackedUpActivity applies the current retention setting to the verified
-// prefix. The caller must establish the backup evidence before invoking this.
+const activityPruneBatchSize = 1000
+
+// PruneBackedUpActivity removes only backed-up rows, in separately audited
+// transactions. A non-nil error may accompany committed progress; it never
+// means the earlier successful batches were rolled back.
 func (s *Store) PruneBackedUpActivity(ctx context.Context, cutoff int64, actor, backupHash string) (int64, error) {
 	if _, err := hex.DecodeString(backupHash); cutoff < 0 || len(backupHash) != 64 || err != nil {
 		return 0, fmt.Errorf("invalid backup evidence")
 	}
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		count, err := s.pruneActivityBatch(ctx, cutoff, actor, backupHash)
+		if err != nil {
+			return total, err
+		}
+		total += count
+		if count < activityPruneBatchSize {
+			return total, nil
+		}
+	}
+}
+
+func (s *Store) pruneActivityBatch(ctx context.Context, cutoff int64, actor, backupHash string) (int64, error) {
 	var count int64
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		var raw string
@@ -750,7 +770,17 @@ func (s *Store) PruneBackedUpActivity(ctx context.Context, cutoff int64, actor, 
 		if err != nil {
 			return err
 		}
-		result, err := tx.ExecContext(ctx, "DELETE FROM activity WHERE id <= ? AND id < ?", cutoff, boundary)
+		// Resolve the last row of at most one batch without requiring SQLite's
+		// optional DELETE LIMIT extension. Sparse IDs retain count semantics.
+		upper := cutoff
+		var last int64
+		err = tx.QueryRowContext(ctx, "SELECT id FROM activity WHERE id <= ? AND id < ? ORDER BY id LIMIT 1 OFFSET ?", cutoff, boundary, activityPruneBatchSize-1).Scan(&last)
+		if err == nil {
+			upper = last
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, "DELETE FROM activity WHERE id <= ? AND id < ?", upper, boundary)
 		if err != nil {
 			return err
 		}

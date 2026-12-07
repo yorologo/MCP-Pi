@@ -307,11 +307,15 @@ func TestLargeBackedUpRetention(t *testing.T) {
 	pruneAt := time.Now()
 	n, err := store.PruneBackedUpActivity(ctx, cutoff, "lab", info.SHA256)
 	t.Logf("prune_ms=%d", time.Since(pruneAt).Milliseconds())
-	if err != nil || n != 45440 {
+	if err != nil || n < 45440 || n > 45500 {
 		t.Fatalf("pruned=%d err=%v", n, err)
 	}
 	live, err := store.GetActivityCount(ctx)
-	if err != nil || live != 5001 {
+	var audits int
+	if err := store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM activity WHERE action='ACTIVITY_PRUNE'").Scan(&audits); err != nil || audits < 2 {
+		t.Fatalf("batch audits=%d err=%v", audits, err)
+	}
+	if err != nil || int64(live) != 50440-n+int64(audits) || live > 5001 {
 		t.Fatalf("live=%d err=%v", live, err)
 	}
 	var free int
@@ -345,5 +349,68 @@ func TestRetentionUsesRowCountNotConsecutiveIDs(t *testing.T) {
 	}
 	if err := store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM activity WHERE action='new'").Scan(&fresh); err != nil || fresh != 2 {
 		t.Fatalf("new rows=%d err=%v", fresh, err)
+	}
+}
+
+func TestRetentionPartialProgressIsAudited(t *testing.T) {
+	store, ctx := seededStore(t)
+	if err := store.SetSetting(ctx, "activity_retention", "100"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2500) INSERT INTO activity(action) SELECT 'seed' FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	cutoff, err := store.ActivityHighWatermark(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `CREATE TRIGGER reject_second_prune BEFORE INSERT ON activity WHEN NEW.action='ACTIVITY_PRUNE' AND EXISTS (SELECT 1 FROM activity WHERE action='ACTIVITY_PRUNE') BEGIN SELECT RAISE(ABORT,'audit unavailable'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	hash := strings.Repeat("a", 64)
+	n, err := store.PruneBackedUpActivity(ctx, cutoff, "test", hash)
+	if err == nil || n != activityPruneBatchSize {
+		t.Fatalf("partial count=%d err=%v", n, err)
+	}
+	var seeds, audits int
+	if err := store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM activity WHERE action='seed'").Scan(&seeds); err != nil || seeds != 1500 {
+		t.Fatalf("seed count=%d err=%v", seeds, err)
+	}
+	if err := store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM activity WHERE action='ACTIVITY_PRUNE'").Scan(&audits); err != nil || audits != 1 {
+		t.Fatalf("audit count=%d err=%v", audits, err)
+	}
+	if _, err := store.DB().ExecContext(ctx, "DROP TRIGGER reject_second_prune"); err != nil {
+		t.Fatal(err)
+	}
+	n, err = store.PruneBackedUpActivity(ctx, cutoff, "test", hash)
+	if err != nil || n < 1400 {
+		t.Fatalf("resume count=%d err=%v", n, err)
+	}
+	if live, err := store.GetActivityCount(ctx); err != nil || live > 101 {
+		t.Fatalf("live=%d err=%v", live, err)
+	}
+}
+
+func TestRetentionRechecksPolicyBetweenBatches(t *testing.T) {
+	store, ctx := seededStore(t)
+	if err := store.SetSetting(ctx, "activity_retention", "100"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2500) INSERT INTO activity(action) SELECT 'seed' FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	cutoff, err := store.ActivityHighWatermark(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `CREATE TRIGGER retention_change AFTER INSERT ON activity WHEN NEW.action='ACTIVITY_PRUNE' BEGIN UPDATE settings SET value='2500' WHERE key='activity_retention'; END;`); err != nil {
+		t.Fatal(err)
+	}
+	n, err := store.PruneBackedUpActivity(ctx, cutoff, "test", strings.Repeat("a", 64))
+	if err != nil || n != activityPruneBatchSize {
+		t.Fatalf("pruned=%d err=%v", n, err)
+	}
+	if live, err := store.GetActivityCount(ctx); err != nil || live != 1501 {
+		t.Fatalf("live=%d err=%v", live, err)
 	}
 }

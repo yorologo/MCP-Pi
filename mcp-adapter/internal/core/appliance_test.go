@@ -615,3 +615,39 @@ func TestDoctorReturnsExplicitDatabaseIntegrityEvidence(t *testing.T) {
 		t.Fatalf("invalid failure evidence: %q", got)
 	}
 }
+
+func TestMaintenanceReturnsAuditedPartialProgress(t *testing.T) {
+	c, ctx, _, _ := seededApplianceCore(t)
+	if err := c.store.SetSetting(ctx, "activity_retention", "100"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.store.DB().ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2500) INSERT INTO activity(action) SELECT 'seed' FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.store.DB().ExecContext(ctx, `CREATE TRIGGER reject_second_prune BEFORE INSERT ON activity WHEN NEW.action='ACTIVITY_PRUNE' AND EXISTS (SELECT 1 FROM activity WHERE action='ACTIVITY_PRUNE') BEGIN SELECT RAISE(ABORT,'audit unavailable'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	resp := c.GatewayMaintenance(ctx, "partial-test", "test")
+	if resp.OK || resp.Error == nil || resp.Error.Code != "ACTIVITY_RETENTION_FAILED" {
+		t.Fatalf("unexpected response: %+v", resp)
+	}
+	result, ok := resp.Result.(map[string]any)
+	if !ok || result["maintenance_complete"] != false || result["pruned_activity_count"] != int64(1000) {
+		t.Fatalf("missing partial progress: %+v", result)
+	}
+	path, ok := result["backup_created"].(string)
+	if !ok {
+		t.Fatal("no backup")
+	}
+	info, err := sqliteutil.Inspect(ctx, path)
+	if err != nil || info.SHA256 != result["backup_sha256"] || info.Integrity != "ok" {
+		t.Fatalf("backup=%+v err=%v", info, err)
+	}
+	var count int
+	if err := c.store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM activity WHERE action='seed'").Scan(&count); err != nil || count != 1500 {
+		t.Fatalf("remaining=%d err=%v", count, err)
+	}
+	if err := c.store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM activity WHERE action='MAINTENANCE_RUN'").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("unexpected final success=%d err=%v", count, err)
+	}
+}

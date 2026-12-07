@@ -789,7 +789,11 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 
 	activityPruned, err := c.store.PruneBackedUpActivity(ctx, cutoff, nonEmpty(actor, "mcp-local"), bakHash)
 	if err != nil {
-		return errorResponse("gateway_maintenance", "ACTIVITY_RETENTION_FAILED", err.Error(), requestID, "", "", started)
+		// Each committed batch already contains its required audit event.
+		// Preserve its progress and backup identity without claiming completion.
+		return errorResponseWithResult("gateway_maintenance", "ACTIVITY_RETENTION_FAILED", err.Error(), map[string]any{
+			"backup_created": bakPath, "backup_sha256": bakHash, "pruned_activity_count": activityPruned, "maintenance_complete": false,
+		}, requestID, "", "", started)
 	}
 
 	disk := getDiskInfo("/")
@@ -797,8 +801,10 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 	secStatus := getSecurityUpdatesStatus()
 	res := map[string]any{
 		"message":               "Appliance maintenance executed successfully",
+		"maintenance_complete":  true,
 		"backup_created":        bakPath,
 		"backup_size_bytes":     bakSize,
+		"backup_sha256":         bakHash,
 		"pruned_backups_count":  prunedCount,
 		"pruned_activity_count": activityPruned,
 		"database_integrity":    integrity,
@@ -816,7 +822,9 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 		"pruned":                prunedCount,
 		"pruned_activity_count": activityPruned,
 	}, started); err != nil {
-		return errorResponse("gateway_maintenance", "AUDIT_UNAVAILABLE", "Maintenance completed but final audit evidence could not be persisted", requestID, "", "", started)
+		res["maintenance_complete"] = false
+		res["message"] = "Maintenance operations executed but final audit evidence is missing"
+		return errorResponseWithResult("gateway_maintenance", "AUDIT_UNAVAILABLE", "Maintenance operations executed but final audit evidence could not be persisted", res, requestID, "", "", started)
 	}
 	return successResponse("gateway_maintenance", res, requestID, "", "", started)
 }
