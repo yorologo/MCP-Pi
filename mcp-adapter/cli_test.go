@@ -70,7 +70,7 @@ func TestCLIBackupAndRestore(t *testing.T) {
 	dbPath := createSeededCLIDatabase(t)
 	backupDst := filepath.Join(t.TempDir(), "manual_backup.db")
 
-	rc := cmdBackup([]string{"-db", dbPath, backupDst})
+	rc := cmdBackup([]string{"-timeout", "3m", "-db", dbPath, backupDst})
 	if rc != 0 {
 		t.Fatalf("cmdBackup returned %d, expected 0", rc)
 	}
@@ -348,6 +348,26 @@ func TestCLIMaintenanceRejectsInvalidBudgetBeforeDatabaseAccess(t *testing.T) {
 		}
 		if _, err := os.Stat(missing); !os.IsNotExist(err) {
 			t.Fatalf("unexpected database access: %v", err)
+		}
+	}
+}
+
+func TestCLIBackupRejectsInvalidBudgetBeforeDatabaseAccess(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing.db")
+	destination := filepath.Join(dir, "backup.db")
+	for _, args := range [][]string{
+		{"-timeout", "0s"}, {"-timeout", "-1s"}, {"-timeout", "181s"},
+		{"-timeout", "invalid"}, {destination, "unexpected"},
+	} {
+		args = append([]string{"-db", missing}, args...)
+		if rc := cmdBackup(args); rc != 2 {
+			t.Fatalf("args=%v rc=%d", args, rc)
+		}
+		for _, path := range []string{missing, destination} {
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatalf("unexpected file access: %s: %v", path, err)
+			}
 		}
 	}
 }

@@ -369,7 +369,13 @@ func cmdMaintenance(args []string) int {
 func cmdBackup(args []string) int {
 	fs := flag.NewFlagSet("backup", flag.ContinueOnError)
 	dbFlag := fs.String("db", "", "Path to SQLite database")
+	timeoutFlag := fs.Duration("timeout", 60*time.Second, "Operation budget (positive, maximum 3m)")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	if *timeoutFlag <= 0 || *timeoutFlag > 3*time.Minute || fs.NArg() > 1 {
+		fmt.Fprintln(os.Stderr, "[ERROR] backup timeout must be positive and at most 3m; at most one destination")
 		return 2
 	}
 
@@ -385,7 +391,7 @@ func cmdBackup(args []string) int {
 		)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), *timeoutFlag)
 	defer cancel()
 
 	db, err := sqliteutil.OpenRaw(ctx, dbPath, false)
@@ -839,7 +845,7 @@ Commands:
   migrate        Explicitly create/migrate the Registry to the current schema
   doctor         Run comprehensive system diagnostics
   maintenance    Run safe automated maintenance (-timeout 60s, max 3m)
-  backup [path]  Create an online database backup
+  backup [path]  Create an online database backup (-timeout 60s, max 3m)
   restore <file> Restore a database backup exactly, without schema migration
   setup          Configure initial Admin user password and verify system health
   benchmark      Run in-process Core performance and latency benchmarks

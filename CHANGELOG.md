@@ -4,6 +4,10 @@ All notable user-visible changes are documented here. Immutable Git tags/GitHub 
 
 ## Unreleased
 
+## 1.6.17
+
+- Bound the installer rollback backup with an explicit three-minute CLI budget; preserve the 60-second manual default and fail closed before activation. Identify copy and inspection failures separately.
+
 ## 1.6.16
 
 - Separate bounded scheduled CLI maintenance (3m, Nice=5, 210s systemd cap) from interactive requests; reserve final audit time and report phase timings.

@@ -146,11 +146,11 @@ func Backup(ctx context.Context, db *sql.DB, destination string) (FileInfo, erro
 		return FileInfo{}, err
 	}
 	if err := runBackup(ctx, db, temporary, false); err != nil {
-		return FileInfo{}, err
+		return FileInfo{}, fmt.Errorf("copy backup pages: %w", err)
 	}
 	info, err := Inspect(ctx, temporary)
 	if err != nil {
-		return FileInfo{}, err
+		return FileInfo{}, fmt.Errorf("inspect copied backup: %w", err)
 	}
 	if info.Integrity != "ok" {
 		return FileInfo{}, fmt.Errorf("%w: %s", ErrBackupIntegrity, info.Integrity)

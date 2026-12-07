@@ -520,6 +520,10 @@ func TestLifecyclePreservesRollbackRegistryBeforeMigration(t *testing.T) {
 	}
 
 	installer := readText("install.sh")
+	if !strings.Contains(installer, `backup -timeout 3m -db "$DB_PATH" "$db_backup"`) {
+		t.Fatal("installer rollback backup requires an explicit bounded lifecycle budget")
+	}
+
 	activation := strings.Index(installer, "Activating root-owned runtime and migrating Registry with services stopped")
 	if activation < 0 {
 		t.Fatal("installer activation/migration boundary is missing")

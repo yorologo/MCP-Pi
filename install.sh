@@ -598,7 +598,7 @@ FRESH_REGISTRY=0
 if [ -f "$DB_PATH" ]; then
     stamp=$(date -u +%Y%m%dT%H%M%SZ)
     db_backup="${DATA_DIR}/backups/gateway-pre-install-${stamp}.db"
-    backup_output=$(as_service "$STAGE/bin/mcp-gateway-adapter" backup -db "$DB_PATH" "$db_backup")
+    backup_output=$(as_service "$STAGE/bin/mcp-gateway-adapter" backup -timeout 3m -db "$DB_PATH" "$db_backup")
     printf '%s\n' "$backup_output" | grep -Fq 'SQLite integrity: ok;' || fail "Registry backup failed integrity validation"
     backup_schema=$(printf '%s\n' "$backup_output" | sed -n 's/.*schema: \([0-9][0-9]*\);.*/\1/p' | head -n1)
     [ -n "$backup_schema" ] || fail "Registry backup did not report a schema version"
