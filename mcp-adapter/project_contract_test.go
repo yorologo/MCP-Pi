@@ -327,18 +327,18 @@ func TestTaggedReleaseWaitsForValidationAndReusesCanonicalBundle(t *testing.T) {
 }
 
 func TestCIVerifiesSystemdUnitsWithUpstreamAnalyzer(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "ci.yml"))
+	workflowBytes, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "ci.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	workflow := string(data)
-	for _, required := range []string{
-		"systemd unit verification",
-		"systemd-analyze verify config/systemd/*.service config/systemd/*.timer config/systemd/*.target",
-	} {
-		if !strings.Contains(workflow, required) {
-			t.Errorf("CI systemd verification missing %q", required)
-		}
+	gateBytes, err := os.ReadFile(filepath.Join("..", "scripts", "validate-release.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	workflow, gates := string(workflowBytes), string(gateBytes)
+	if !strings.Contains(workflow, "scripts/validate-release.sh linux") ||
+		!strings.Contains(gates, "systemd-analyze verify config/systemd/*.service config/systemd/*.timer config/systemd/*.target") {
+		t.Fatal("CI must reuse the native Linux gate including systemd unit verification")
 	}
 }
 

@@ -60,7 +60,7 @@ For substantive work:
 6. run the relevant full gates defined by the repository/CI;
 7. correct documentation and redundant paths;
 8. commit/push only after local evidence is clean;
-9. require successful exact-SHA remote CI before any release tag;
+9. require successful exact-SHA certification before any release tag: remote CI or the complete local distributed evidence defined in CONTRIBUTING.md; do not treat missing/skipped gates as PASS;
 10. deploy only in an explicit later promotion/validation phase.
 
 Do not mutate production merely to make it match source/documentation.

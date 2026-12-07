@@ -6,7 +6,7 @@ Keep changes small, reviewable and aligned with **KISS + Reuse First + Least Pri
 
 `develop` is integration and `main` is stable release history. Feature branches are not production authority.
 
-Source/API/schema/protocol truth comes from Go code/tests plus `manifest.json`, `compatibility.json` and `mcp-gateway version --json`. CI defines the executable repository gates. Live production is authoritative only for its deployed commit/runtime/Registry/service evidence.
+Source/API/schema/protocol truth comes from Go code/tests plus `manifest.json`, `compatibility.json` and `mcp-gateway version --json`. The shared validation scripts define the executable repository gates; GitHub Actions is one execution environment. Live production is authoritative only for its deployed commit/runtime/Registry/service evidence.
 
 ## Development flow
 
@@ -19,7 +19,7 @@ Source/API/schema/protocol truth comes from Go code/tests plus `manifest.json`, 
 7. update the canonical documentation instead of adding parallel prose;
 8. review the complete diff before commit.
 
-Local gates mirror CI as closely as the development host allows:
+For quick feedback during development, run the following subset (not a release certification):
 
     cd mcp-adapter
     go test -count=1 ./...
@@ -32,7 +32,7 @@ Local gates mirror CI as closely as the development host allows:
     ./install.sh --check
     git diff --check
 
-CI additionally performs vulnerability reachability analysis, shell static analysis, ARMv6 cross-build and release-package inspection.
+Full certification additionally requires vulnerability reachability analysis, native race/fuzz and Windows tests, shell and systemd analysis, browser smoke tests, and ARMv6 package inspection.
 
 ## Frontend
 
@@ -107,7 +107,7 @@ Current documentation has one onboarding entry point and responsibility-based gu
 
 `AGENTS.md` contains only automation-specific operating rules. Historical reconstruction belongs to Git history rather than a second documentation tree in HEAD.
 
-Do not duplicate numeric compatibility values, SQL definitions, CLI flags, systemd dependency graphs or CI command lists in prose when code/metadata/`--help`/units/CI are the better authority.
+Do not duplicate numeric compatibility values, SQL definitions, CLI flags, systemd dependency graphs or validation command lists in prose when code/metadata/`--help`/units/shared gate scripts are the better authority.
 
 ## Dependencies and security-sensitive changes
 
@@ -117,26 +117,32 @@ Policy, grants, filesystem confinement, trusted shell, Target privilege, SSH ide
 
 ## Release candidate workflow
 
-A release tag is created only after the exact pushed candidate commit has passed remote CI.
+A release tag is created only after the exact pushed candidate commit has passed all required gates. Use GitHub Actions when available or the same shared gates on trusted, authorized local hosts. Neither path weakens the required checks.
 
-Before pushing a candidate:
+Before certification, complete local gates and diff review, commit and push the exact integration SHA. Use a clean checkout of that SHA on each host. Do not copy credentials, production databases, or private configuration into test environments.
 
-1. complete local gates and diff review;
-2. cross-build Linux ARMv6;
-3. build/inspect the canonical release bundle from the exact clean commit;
-4. ensure CURRENT docs have no parallel lifecycle/release path.
+```sh
+SHA=$(git rev-parse HEAD)
+git push origin develop
+```
 
-Then push the exact integration SHA and verify its CI run:
+### Distributed certification (independent of GitHub Actions)
 
-    SHA=$(git rev-parse HEAD)
-    git push origin develop
-    gh run list --commit "$SHA" --limit 10
-    gh run watch <run-id> --exit-status
-    test "$(gh run view <run-id> --json headSha --jq .headSha)" = "$SHA"
+The canonical executable gate is `scripts/validate-release.sh <profile> <exact-sha> <evidence-root>`. The profiles are `portable`, `linux`, `windows`, `web-static`, and `browser`. Each writes an isolated evidence directory outside the checkout, including tool versions, log, SHA and a success receipt only after every check passes. Use Git Bash for the Windows profile with native Go and Windows PowerShell. Use native Linux with race/fuzz support, shellcheck, and systemd-analyze for the Linux profile; provision the unit verification fixtures from the CI setup step **only on a disposable validation host**, never on a running appliance. A Chrome-compatible executable can be selected with `CHROME_BIN`; use a non-root user and normal browser sandbox. Static HTML validation and vulnerability scanning need access to their pinned tools/data. Missing tools, offline dependency failures, skipped required tests and unavailable hosts are blockers, not waivers.
 
-If a push produces no CI run, first verify the remote branch SHA and check Actions availability. Once the default branch contains the manual CI trigger, use `gh workflow run ci.yml --ref develop` to request the same validation, then verify the resulting run's exact `headSha` and successful conclusion. Manual dispatch never publishes a release. If the trigger is not yet available or the run is missing, do not tag or deploy without successful exact-SHA CI.
+Copy complete evidence directories from the trusted hosts via authorized channels. Verify the five results and the portable profile's exact artifact:
 
-Only after that evidence create/push the immutable annotated version tag. Tag CI reruns validation and the release job publishes or verifies the canonical ARMv6 bundle plus checksum as GitHub Release assets.
+```sh
+scripts/verify-release-evidence.sh "$SHA" <portable-dir> <linux-dir> <windows-dir> <web-static-dir> <browser-dir>
+```
+
+Review the logs and tool versions, and retain the evidence outside Git, using the repository's resumable jobs where appropriate. SHA-256 detects mismatches; these are maintainer-controlled records, not cryptographic attestations of remote execution. Physical acceptance and lifecycle-specific validation remain additional requirements. A result from a different commit is not an exact-SHA certificate.
+
+Once the maintainer has authorized promotion and all evidence is satisfactory, fast-forward main, create an immutable annotated version tag, and publish the exact verified portable package and its checksum via GitHub CLI (`gh release create <tag> <package> <package.sha256> --verify-tag --generate-notes`). Check that no release or conflicting tag already exists, recheck the remote tag commit, verify the downloaded assets, and do not silently replace an existing asset. For the distributed path, include the exact line `release-authority: maintainer-local` in the annotated tag message. The tag workflow still validates source but does not build or publish an asset for that tag. A regular annotated tag selects the existing Actions publisher. This avoids competing builds on different hosts; the marker is a publisher selection, not proof of certification. Never use it to bypass any gate. Publishing GitHub Pages is separate from publishing the appliance package.
+
+### GitHub Actions execution
+
+The existing workflows invoke the same profiles. Confirm successful CI and Pages runs on the exact SHA before tagging. If a push produces no run, verify the remote SHA and Actions availability; manual dispatch requests the same checks, never a release. Confirm both the resulting `headSha` and successful conclusion. An Actions startup failure is not a code failure or certification. If neither execution path satisfies the required gates, do not tag or deploy. Tag CI validates the source and publishes or verifies the canonical ARMv6 bundle and checksum as GitHub Release assets.
 
 Do not reuse an already published version identifier for changed software.
 

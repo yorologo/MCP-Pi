@@ -24,60 +24,18 @@ jobs:
           check-latest: true
           cache-dependency-path: mcp-adapter/go.sum
 
-      - name: Go tests
-        working-directory: mcp-adapter
-        run: go test -count=1 ./...
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: tailwind/package-lock.json
 
-      - name: Go race detector
-        working-directory: mcp-adapter
-        run: go test -race -count=1 ./...
-
-      - name: Bounded service-state fuzzing
-        working-directory: mcp-adapter
-        run: go test -run '^$' -fuzz '^FuzzParseServiceStates$' -fuzztime=10s -parallel=2 ./internal/core
-
-      - name: Go vet
-        working-directory: mcp-adapter
-        run: go vet ./...
-
-      - name: Go module hygiene
-        working-directory: mcp-adapter
-        run: go mod tidy -diff
-
-      - name: Go vulnerability reachability
-        working-directory: mcp-adapter
-        run: |
-          go install golang.org/x/vuln/cmd/govulncheck@v1.8.0
-          govulncheck ./...
-
-      - name: ARMv6 cross-build
-        working-directory: mcp-adapter
-        env:
-          GOOS: linux
-          GOARCH: arm
-          GOARM: '6'
-          CGO_ENABLED: '0'
-        run: go build -trimpath -o "$RUNNER_TEMP/mcp-gateway-adapter-armv6" .
-
-      - name: Go-only product invariant
-        run: scripts/verify-go-only.sh
-
-      - name: Shell static analysis
+      - name: Install shell static analyzer
         run: |
           sudo apt-get update
           sudo apt-get install -y shellcheck
-          shellcheck --severity=warning install.sh scripts/*.sh config/systemd/mcp-gateway-network-recovery
 
-      - name: Shell syntax contract
-        run: |
-          sh -n install.sh
-          sh -n config/systemd/mcp-gateway-network-recovery
-          bash -n scripts/build-release-package.sh
-          bash -n scripts/deploy-pi.sh
-          bash -n scripts/run-resumable.sh
-          bash -n scripts/verify-go-only.sh
-
-      - name: systemd unit verification
+      - name: Prepare systemd unit verification fixtures (disposable runner)
         run: |
           if ! id -u mcp-gateway >/dev/null 2>&1; then sudo useradd --system --user-group --home /home/mcp-gateway --shell /usr/sbin/nologin mcp-gateway; fi
           sudo install -d -m 0755 /home/mcp-gateway/mcp-gateway/bin /home/mcp-gateway/mcp-gateway/config/systemd
@@ -88,75 +46,12 @@ jobs:
           sudo install -m 0755 /bin/true /usr/local/bin/openai-tunnel-client
           sudo install -m 0755 /bin/true /usr/local/bin/cloudflared
           sudo touch /home/mcp-gateway/.config/mcp-gateway/tunnel.env /home/mcp-gateway/.config/mcp-gateway/cloudflared.token
-          sudo systemd-analyze verify config/systemd/*.service config/systemd/*.timer config/systemd/*.target
 
+      - name: Shared portable gates
+        run: scripts/validate-release.sh portable "$GITHUB_SHA" "$RUNNER_TEMP/mcp-validation"
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: tailwind/package-lock.json
-
-      - name: Frontend dependencies
-        working-directory: tailwind
-        run: npm ci
-
-      - name: JavaScript tests
-        run: node mcp-adapter/internal/admin/app_js_test.mjs
-
-      - name: Tailwind build
-        working-directory: tailwind
-        run: npm run build
-
-      - name: Diff hygiene
-        run: git diff --check && git diff --exit-code
-
-      - name: Build and inspect ARMv6 release bundle
-        run: |
-          umask 077
-          mkdir -p "$RUNNER_TEMP/release" "$RUNNER_TEMP/release-extract"
-          scripts/build-release-package.sh "$GITHUB_SHA" "$RUNNER_TEMP/release"
-
-          pkg="$(find "$RUNNER_TEMP/release" -maxdepth 1 -name 'MCP-Pi-*-linux-armv6-*.tar.gz' -print -quit)"
-          test -n "$pkg"
-
-          contents="$RUNNER_TEMP/release.contents"
-          tar -tzf "$pkg" > "$contents"
-          grep -q '/bin/mcp-gateway-adapter$' "$contents"
-          grep -q '/install.sh$' "$contents"
-          if grep -E '/src/mcp_gateway|/requirements[.]txt$|[.]py$' "$contents"; then
-            echo "Python payload found in release bundle" >&2
-            exit 1
-          fi
-
-          # Build under restrictive umask, then extract with deployment semantics.
-          umask 022
-          tar -xzf "$pkg" -C "$RUNNER_TEMP/release-extract"
-          root="$(find "$RUNNER_TEMP/release-extract" -mindepth 1 -maxdepth 1 -type d -name 'MCP-Pi-*' -print -quit)"
-          test -n "$root"
-          test -x "$root/bin/mcp-gateway-adapter"
-          test -x "$root/bin/mcp-gateway"
-          test -x "$root/bin/mcp-gateway-client-stdio"
-
-          # Distributed documentation must not reference retired lifecycle helpers.
-          if grep -R -E 'backup-appliance[.]sh|build-armv6[.]sh|mcp-gateway repair|--skip-password' "$root/docs"; then
-            echo "Release documentation references a retired lifecycle path" >&2
-            exit 1
-          fi
-
-          # Package metadata must be the exact metadata validated in this checkout.
-          cmp manifest.json "$root/manifest.json"
-          cmp compatibility.json "$root/compatibility.json"
-          cmp mcp-adapter/internal/brand/assets/mini-web.svg "$root/mcp-adapter/internal/brand/assets/mini-web.svg"
-
-          bad_dir="$(find "$root" -type d ! -perm -0005 -print -quit)"
-          if [ -n "$bad_dir" ]; then
-            echo "Release contains a directory not traversable by the service account: $bad_dir" >&2
-            exit 1
-          fi
-
-          (cd "$root" && sha256sum -c SHA256SUMS)
-          sha256sum "$pkg"
+      - name: Shared native Linux gates
+        run: scripts/validate-release.sh linux "$GITHUB_SHA" "$RUNNER_TEMP/mcp-validation"
 
 
   windows-transport:
@@ -171,8 +66,8 @@ jobs:
           cache-dependency-path: mcp-adapter/go.sum
 
       - name: Windows transport regressions
-        working-directory: mcp-adapter
-        run: go test -count=1 ./internal/remote -run 'TestGeneratedWindowsScripts(HaveBalancedBlocks|ParseWithNativePowerShell)$'
+        shell: bash
+        run: scripts/validate-release.sh windows "$GITHUB_SHA" "$(cygpath -u "$RUNNER_TEMP")/mcp-validation"
 
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -192,6 +87,7 @@ jobs:
           cache-dependency-path: mcp-adapter/go.sum
 
       - name: Verify immutable version tag
+        id: authority
         run: |
           version="$(awk -F'"' '/GatewayVersion[[:space:]]*=/{print $2; exit}' mcp-adapter/internal/buildinfo/buildinfo.go)"
           test "v$version" = "$GITHUB_REF_NAME"
@@ -200,8 +96,17 @@ jobs:
           git fetch --force origin "+refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
           test "$(git cat-file -t "$GITHUB_REF_NAME")" = tag
           test "$(git rev-parse "$GITHUB_REF_NAME^{commit}")" = "$GITHUB_SHA"
+          # An annotated tag selects exactly one publisher. The local
+          # certification path is owned by an authorized maintainer.
+          if git for-each-ref --format='%(contents)' "refs/tags/$GITHUB_REF_NAME" | grep -Fx 'release-authority: maintainer-local' >/dev/null; then
+            echo "publisher=local" >> "$GITHUB_OUTPUT"
+            echo "Local publisher selected; source validation is still required."
+          else
+            echo "publisher=actions" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Build canonical ARMv6 release bundle
+        if: steps.authority.outputs.publisher == 'actions'
         run: |
           mkdir -p "$RUNNER_TEMP/release"
           scripts/build-release-package.sh "$GITHUB_SHA" "$RUNNER_TEMP/release"
@@ -213,6 +118,7 @@ jobs:
           echo "PACKAGE_NAME=$base" >> "$GITHUB_ENV"
 
       - name: Publish or verify GitHub Release
+        if: steps.authority.outputs.publisher == 'actions'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

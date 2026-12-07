@@ -26,59 +26,16 @@ jobs:
         with:
           node-version: 22
 
-      - name: Validate HTML structure
-        run: npx --yes --package=vnu-jar@26.8.30 vnu --errors-only site/index.html site/demo/index.html site/guide/index.html site/404.html
-
       - uses: actions/setup-go@v5
         with:
           go-version-file: mcp-adapter/go.mod
           cache-dependency-path: mcp-adapter/go.sum
 
-      - name: Verify demo against the Go Policy Engine
-        working-directory: mcp-adapter
-        run: go test -count=1 ./internal/policy -run 'Test(Authorization|PrivilegeAuthorization)MatchesFrozenPythonPolicy'
+      - name: Shared static website gates
+        run: scripts/validate-release.sh web-static "$GITHUB_SHA" "$RUNNER_TEMP/mcp-validation"
 
-      - name: Verify generated demo evidence
-        run: node site/scripts/build-demo.mjs --check
-
-      - name: Run site test suite (i18n, theme, demo, contracts, accessibility)
-        run: node --test site/tests/*.test.mjs
-
-      - name: Rebuild Tailwind CSS
-        run: npx --yes tailwindcss@3.4.17 -c site/tailwind.config.js -i ./site/assets/css/tailwind-input.css -o ./site/assets/css/site.generated.css --minify
-
-      - name: Verify committed CSS matches generated
-        run: |
-          cmp site/assets/css/site.css site/assets/css/site.generated.css
-          rm site/assets/css/site.generated.css
-
-      - name: Check real browser behavior using the runner's Chrome
-        run: |
-          google-chrome \
-            --headless=new \
-            --no-sandbox \
-            --disable-gpu \
-            --disable-dev-shm-usage \
-            --remote-debugging-port=9222 \
-            --user-data-dir="$RUNNER_TEMP/mcp-site-browser" about:blank \
-            > "$RUNNER_TEMP/mcp-site-browser.log" 2>&1 &
-          browser_pid=$!
-          trap 'kill "$browser_pid" 2>/dev/null || true' EXIT
-          ready=0
-          for attempt in $(seq 1 150); do
-            if curl --fail --silent http://127.0.0.1:9222/json/version >/dev/null; then
-              ready=1
-              break
-            fi
-            sleep 0.2
-          done
-          if [ "$ready" -ne 1 ]; then
-            echo "::error::Chrome failed to start or open port 9222 within 30 seconds."
-            echo "--- Chrome log ($RUNNER_TEMP/mcp-site-browser.log) ---"
-            cat "$RUNNER_TEMP/mcp-site-browser.log" || true
-            exit 1
-          fi
-          node site/scripts/browser-smoke.mjs http://127.0.0.1:9222
+      - name: Shared real browser gates
+        run: scripts/validate-release.sh browser "$GITHUB_SHA" "$RUNNER_TEMP/mcp-validation"
 
       - name: Prepare public files only
         run: node site/scripts/stage-site.mjs "$RUNNER_TEMP/mcp-pages"
