@@ -649,13 +649,14 @@ func (c *Core) GatewayDoctor(ctx context.Context, requestID string, opts DoctorO
 	}
 
 	res := map[string]any{
-		"control_path": controlPath,
-		"status":       overall,
-		"checks_count": len(checks),
-		"passed":       passedCnt,
-		"failed":       failedCnt,
-		"warnings":     warnCnt,
-		"checks":       checks,
+		"control_path":       controlPath,
+		"status":             overall,
+		"checks_count":       len(checks),
+		"passed":             passedCnt,
+		"failed":             failedCnt,
+		"warnings":           warnCnt,
+		"checks":             checks,
+		"database_integrity": integrity,
 	}
 	if cloudflareDependency != nil {
 		res["external_dependencies"] = map[string]any{
@@ -767,21 +768,19 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 		prunedCount += pruned
 	}
 
-	var integrity string
-	if err := c.store.DB().QueryRowContext(ctx, "PRAGMA integrity_check;").Scan(&integrity); err != nil {
-		return errorResponse("gateway_maintenance", "DATABASE_INTEGRITY_FAILED", "SQLite integrity check failed to execute: "+err.Error(), requestID, "", "", started)
-	}
-	if integrity != "ok" {
-		return errorResponse("gateway_maintenance", "DATABASE_INTEGRITY_FAILED", "SQLite integrity check failed: "+integrity, requestID, "", "", started)
-	}
-
+	// Doctor already performs the required live Registry integrity check.
+	// Reuse its explicit evidence instead of scanning the same database twice.
 	docResp := c.GatewayDoctor(ctx, requestID, DoctorOptions{})
-	if !docResp.OK {
-		return errorResponse("gateway_maintenance", "DOCTOR_FAILED", "Doctor execution failed", requestID, "", "", started)
-	}
 	docResult, ok := docResp.Result.(map[string]any)
 	if !ok {
 		return errorResponse("gateway_maintenance", "DOCTOR_FAILED", "Doctor returned an invalid result", requestID, "", "", started)
+	}
+	integrity, _ := docResult["database_integrity"].(string)
+	if integrity != "ok" {
+		return errorResponse("gateway_maintenance", "DATABASE_INTEGRITY_FAILED", "SQLite integrity check failed or unavailable: "+nonEmpty(integrity, "UNKNOWN"), requestID, "", "", started)
+	}
+	if !docResp.OK {
+		return errorResponse("gateway_maintenance", "DOCTOR_FAILED", "Doctor execution failed", requestID, "", "", started)
 	}
 	docStatus, _ := docResult["status"].(string)
 	if docStatus == "" || docStatus == "ERROR" {

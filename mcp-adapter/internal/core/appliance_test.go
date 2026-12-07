@@ -592,3 +592,26 @@ func FuzzParseServiceStates(f *testing.F) {
 		}
 	})
 }
+
+func TestDoctorReturnsExplicitDatabaseIntegrityEvidence(t *testing.T) {
+	c, ctx, _, _ := seededApplianceCore(t)
+	resp := c.GatewayDoctor(ctx, "integrity-ok", DoctorOptions{})
+	if !resp.OK {
+		t.Fatalf("doctor failed: %+v", resp.Error)
+	}
+	result := resp.Result.(map[string]any)
+	if result["database_integrity"] != "ok" {
+		t.Fatalf("missing integrity evidence: %+v", result["database_integrity"])
+	}
+	if err := c.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	resp = c.GatewayDoctor(ctx, "integrity-unavailable", DoctorOptions{})
+	if resp.OK {
+		t.Fatal("doctor accepted an unavailable Registry")
+	}
+	result = resp.Result.(map[string]any)
+	if got, _ := result["database_integrity"].(string); got == "" || got == "ok" {
+		t.Fatalf("invalid failure evidence: %q", got)
+	}
+}

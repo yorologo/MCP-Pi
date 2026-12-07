@@ -164,6 +164,9 @@ If acceptance fails after activation, rollback remains the installer's responsib
 
 Source/CI PASS is not production PASS. Verify, as applicable:
 
+For bulk Registry maintenance changes, measure synthetic data matching the observed backlog on the destination architecture. Separate fixture creation from the real operation deadline, record each phase and verify backup coverage and atomic audit evidence. A local or CI pass does not establish an ARMv6 latency budget. Stop repeated physical stress runs when unrelated control-plane requests time out; do not extend production deadlines merely to hide a failed test.
+
+
 - exact deployed commit/package/binary hashes;
 - root-owned runtime and expected persistent ownership;
 - `mcp-gateway.target`, required services, maintenance timer and postboot;
