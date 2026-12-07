@@ -77,11 +77,16 @@ Use a normal browser for visual acceptance in both languages/themes at mobile,
 tablet and desktop widths. DOM tests and terminal-browser screenshots do not
 certify visual quality or WCAG compliance.
 
-Mini illustrations live in the existing `site/assets/brand/` directory. The frontal,
-happy and thoughtful poses decorate the home, demo and guide pages respectively;
-monochrome and silhouette variants are available in the explicit Pages allowlist.
-Keep the existing MCP-Pi logo and favicon separate from the mascot; do not
-use decorative poses as authorization or health signals.
+Mini is the sole official MCP-Pi visual identity and mascot. The five canonical
+SVGs live in `mcp-adapter/internal/brand/assets/`; the frontal pose identifies
+the product, Admin and MCP server, while happy and thoughtful poses decorate
+the demo and guide/404. Monochrome and silhouette variants are available for
+special uses. The site copies must match the canonical SVGs byte for byte.
+Keep the artwork offline, static and free of external references; do not use
+decorative poses as authorization or health signals. To update artwork, copy
+the canonical SVGs into `site/assets/brand/`, regenerate the social composition
+and PNG when affected, and run the site and Go regression tests. The old shield
+and pi badge are retired; Git history preserves them.
 
 The guide pins a published ARMv6 package and checksum. When changing that example,
 verify actual release asset names and extraction directory, and update its

@@ -80,6 +80,7 @@ try {
           assert.equal(await evaluate('document.documentElement.classList.contains("dark")'), theme === "dark");
           assert.ok(await evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), `${width}/${page}/${language}/${theme}: horizontal overflow`);
           assert.ok(await evaluate('document.querySelector("header a").getBoundingClientRect().right <= document.getElementById("languageToggle").getBoundingClientRect().left'), `${width}/${page}/${language}/${theme}: header controls overlap the brand`);
+          assert.ok(await evaluate('Array.from(document.images).filter(i => i.src.includes("/assets/brand/")).every(i => i.complete && i.naturalWidth > 0)'), "brand image failed to load");
           checks++;
         }
       }

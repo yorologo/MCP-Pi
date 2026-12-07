@@ -45,6 +45,8 @@ for path in \
     bin/mcp-gateway bin/mcp-gateway-client-stdio; do
     git -C "$ROOT" show "$SHA:$path" > "$PKG_ROOT/$path"
 done
+mkdir -p "$PKG_ROOT/mcp-adapter/internal/brand/assets"
+git -C "$ROOT" show "$SHA:mcp-adapter/internal/brand/assets/mini-web.svg" > "$PKG_ROOT/mcp-adapter/internal/brand/assets/mini-web.svg"
 mkdir -p "$PKG_ROOT/config"
 git -C "$ROOT" archive "$SHA" config | tar -xf - -C "$PKG_ROOT"
 [ ! -e "$PKG_ROOT/config/sudoers" ] || fail "release package must not contain legacy sudoers policy"

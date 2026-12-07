@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcp-gateway-adapter/internal/brand"
 	"mcp-gateway-adapter/internal/buildinfo"
 	"mcp-gateway-adapter/internal/core"
 	"mcp-gateway-adapter/internal/policy"
@@ -250,6 +251,7 @@ func NewGatewayServer(bridge *BridgeConfig, state *AdapterState) *mcp.Server {
 		Name:    "mcp-gateway-adapter",
 		Title:   "MCP Raspberry Pi Gateway Official Adapter",
 		Version: adapterVersion(state),
+		Icons:   []mcp.Icon{{Source: brand.IconDataURI(), MIMEType: "image/svg+xml", Sizes: []string{"any"}}},
 	}, opts)
 
 	var allowedTools map[string]bool

@@ -13,7 +13,7 @@
       description: "Gateway de seguridad Go-only para Model Context Protocol en Raspberry Pi y Linux. Delimita accesos, evalúa políticas deterministas y audita operaciones de agentes IA.",
       socialDescription: "Conecta herramientas de IA con permisos delimitados y actividad en SQLite.",
       twitterDescription: "Gateway de seguridad Go-only para Model Context Protocol. Permisos claros. Acciones trazables.",
-      imageAlt: "Isotipo y arquitectura de seguridad de MCP-Pi",
+      imageAlt: "Mini, mascota oficial de MCP-Pi",
       locale: "es_ES"
     },
     en: {
@@ -21,7 +21,7 @@
       description: "Go-only security gateway for Model Context Protocol on Raspberry Pi and Linux. Enforce deterministic policy, scoped privileges, and operation activity for AI agents.",
       socialDescription: "Connect AI tools through scoped permissions and SQLite activity.",
       twitterDescription: "Go-only security gateway for Model Context Protocol. Clear permissions. Traceable actions.",
-      imageAlt: "MCP-Pi security architecture and brand isotipo",
+      imageAlt: "Mini, the official MCP-Pi mascot",
       locale: "en_US"
     }
   };

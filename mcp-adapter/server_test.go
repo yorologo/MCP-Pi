@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcp-gateway-adapter/internal/brand"
 	"mcp-gateway-adapter/internal/buildinfo"
 	"mcp-gateway-adapter/internal/core"
 	"mcp-gateway-adapter/internal/registry"
@@ -923,5 +924,26 @@ func TestInProcessCoreExecution(t *testing.T) {
 	}
 	if res["ok"] != true || res["tool"] != "health" {
 		t.Fatalf("unexpected health response: %+v", res)
+	}
+}
+
+func TestMiniServerIdentity(t *testing.T) {
+	ctx := context.Background()
+	server := NewGatewayServer(nil, NewAdapterState())
+	st, ct := mcp.NewInMemoryTransports()
+	go func() { _ = server.Run(ctx, st) }()
+	client := mcp.NewClient(&mcp.Implementation{Name: "brand-test", Version: "1"}, nil)
+	session, err := client.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	info := session.InitializeResult().ServerInfo
+	if info.Name != "mcp-gateway-adapter" || len(info.Icons) != 1 {
+		t.Fatalf("unexpected server identity: %+v", info)
+	}
+	icon := info.Icons[0]
+	if icon.Source != brand.IconDataURI() || icon.MIMEType != "image/svg+xml" || len(icon.Sizes) != 1 || icon.Sizes[0] != "any" {
+		t.Fatal("Mini icon metadata differs from canonical asset")
 	}
 }

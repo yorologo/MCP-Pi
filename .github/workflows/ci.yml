@@ -138,6 +138,7 @@ jobs:
           # Package metadata must be the exact metadata validated in this checkout.
           cmp manifest.json "$root/manifest.json"
           cmp compatibility.json "$root/compatibility.json"
+          cmp mcp-adapter/internal/brand/assets/mini-web.svg "$root/mcp-adapter/internal/brand/assets/mini-web.svg"
 
           bad_dir="$(find "$root" -type d ! -perm -0005 -print -quit)"
           if [ -n "$bad_dir" ]; then

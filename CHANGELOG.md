@@ -4,6 +4,10 @@ All notable user-visible changes are documented here. Immutable Git tags/GitHub 
 
 ## Unreleased
 
+## 1.6.14
+
+- Unify the official MCP-Pi identity around Mini across Pages, Admin, MCP server metadata and distributed documentation; retire the former shield and pi badge.
+
 ## 1.6.13
 
 ### Public website / maintenance

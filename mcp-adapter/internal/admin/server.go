@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/flosch/pongo2/v6"
+	"mcp-gateway-adapter/internal/brand"
 	"mcp-gateway-adapter/internal/buildinfo"
 	"mcp-gateway-adapter/internal/core"
 	"mcp-gateway-adapter/internal/discovery"
@@ -438,6 +439,8 @@ func (s *Server) registerRoutes() {
 	if err == nil {
 		s.mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.FS(subFS))))
 	}
+
+	s.mux.HandleFunc("GET /static/mini-web.svg", brand.ServeIcon)
 
 	// Auth routes
 	s.mux.HandleFunc("/login", s.handleLogin)

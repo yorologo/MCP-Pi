@@ -66,3 +66,34 @@ test("Mini artwork is allowlisted and the three pages use decorative poses", () 
       '" alt="" width="112" height="112"'), page);
   }
 });
+
+test("Mini is the only active brand and site copies match canonical artwork", () => {
+  const canonical = path.resolve(site, "../mcp-adapter/internal/brand/assets");
+  const variants = fs.readdirSync(canonical).sort();
+  assert.equal(variants.length, 5);
+  for (const name of variants) {
+    const original = fs.readFileSync(path.join(canonical, name));
+    assert.deepEqual(fs.readFileSync(path.join(site, "assets/brand", name)), original);
+    assert.doesNotMatch(original.toString(), /<(?:script|foreignObject|image|iframe|use|style)\b|\bon[a-z]+\s*=|\b(?:href|src)\s*=|url\s*\(|<!DOCTYPE|<!ENTITY/i);
+    assert.match(original.toString(), /MCP-Pi/);
+  }
+  for (const old of ["isotipo.svg", "favicon.svg"]) {
+    assert.ok(!fs.existsSync(path.join(site, "assets/brand", old)));
+    assert.ok(!publicFiles.includes("assets/brand/" + old));
+  }
+  for (const file of publicFiles.filter(f => f.endsWith(".html"))) {
+    const html = fs.readFileSync(path.join(site, file), "utf8");
+    assert.match(html, /rel="icon"[^>]*mini-web\.svg/);
+    assert.doesNotMatch(html, /isotipo\.svg|favicon\.svg/);
+  }
+  const errorPage = fs.readFileSync(path.join(site, "404.html"), "utf8");
+  assert.match(errorPage, /img-src 'self'/);
+  assert.match(errorPage, /src="\/MCP-Pi\/assets\/brand\/mini-pensativo-web\.svg"/);
+  const social = fs.readFileSync(path.join(site, "assets/brand/social.svg"), "utf8");
+  const primary = fs.readFileSync(path.join(canonical, "mini-web.svg"), "utf8").trim();
+  assert.ok(social.includes(primary.slice(primary.indexOf(">") + 1)));
+  const png = fs.readFileSync(path.join(site, "assets/brand/social.png"));
+  assert.equal(png.subarray(0,8).toString("hex"), "89504e470d0a1a0a");
+  assert.equal(png.readUInt32BE(16),1200);
+  assert.equal(png.readUInt32BE(20),630);
+});

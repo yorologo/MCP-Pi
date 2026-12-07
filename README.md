@@ -1,5 +1,7 @@
 # MCP-Pi Gateway
 
+![Mini, official MCP-Pi mascot](mcp-adapter/internal/brand/assets/mini-web.svg)
+
 MCP-Pi is a small private MCP security gateway for delegating controlled work to authorized Targets. It does not run an LLM. One Go runtime authenticates clients, evaluates policy, audits decisions and performs bounded operations over pinned SSH.
 
 Machine-readable version and compatibility authority is `manifest.json`, `compatibility.json` and `mcp-gateway version --json`. Published software is identified by immutable Git tags/GitHub Releases; a running appliance is authoritative only for its own live deployment provenance and acceptance evidence.

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"mcp-gateway-adapter/internal/brand"
 	"mcp-gateway-adapter/internal/buildinfo"
 	"mcp-gateway-adapter/internal/core"
 	"mcp-gateway-adapter/internal/registry"
@@ -734,5 +735,30 @@ func TestInitialAdminWebSetupRejectsExpiredToken(t *testing.T) {
 	srv.handleSetup(rec, httptest.NewRequest(http.MethodGet, "/setup", nil))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expired setup token status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestMiniAdminBrand(t *testing.T) {
+	srv, store := setupTestAdminServer(t)
+	defer store.Close()
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		req := httptest.NewRequest(method, "http://localhost/static/mini-web.svg", nil)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != 200 || rec.Header().Get("Content-Type") != "image/svg+xml" || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatalf("Mini asset %s: %d %v", method, rec.Code, rec.Header())
+		}
+		if method == http.MethodGet && rec.Body.String() != string(brand.Icon()) {
+			t.Fatal("wrong image")
+		}
+		if method == http.MethodHead && rec.Body.Len() != 0 {
+			t.Fatal("HEAD returned body")
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "http://localhost/login", nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `src="/static/mini-web.svg"`) || !strings.Contains(rec.Body.String(), `rel="icon"`) {
+		t.Fatalf("login Mini branding missing: %d", rec.Code)
 	}
 }
