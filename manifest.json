@@ -1,5 +1,5 @@
 {
-  "version": "1.6.17",
+  "version": "1.7.0",
   "architecture": "armv6l",
   "architectures": [
     "armv6l",
@@ -9,14 +9,15 @@
   "runtime": "go",
   "core_api": 1,
   "bridge_api": 1,
-  "tool_catalog": 5,
-  "registry_schema": 6,
+  "tool_catalog": 6,
+  "registry_schema": 7,
   "registry_upgrade_from": [
     4,
     5,
-    6
+    6,
+    7
   ],
-  "fresh_install_schema": 6,
+  "fresh_install_schema": 7,
   "mcp_sdk": "go-sdk",
   "mcp_sdk_version": "1.7.0",
   "mcp_protocol": "2026-07-28",

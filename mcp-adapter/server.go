@@ -320,13 +320,13 @@ func boolPtr(v bool) *bool { return &v }
 
 func toolAnnotations(name string) *mcp.ToolAnnotations {
 	readOnly := map[string]bool{
-		"health": true, "list_targets": true, "target_status": true,
+		"health": true, "list_targets": true, "target_status": true, "android_status": true,
 		"list_directory": true, "file_stat": true, "read_file": true,
 		"git_status": true, "search": true, "gateway_status": true,
 		"gateway_doctor": true,
 	}
 	if readOnly[name] {
-		return &mcp.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: boolPtr(false), IdempotentHint: true, OpenWorldHint: boolPtr(name == "target_status")}
+		return &mcp.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: boolPtr(false), IdempotentHint: true, OpenWorldHint: boolPtr(name == "target_status" || name == "android_status")}
 	}
 	destructive := map[string]bool{
 		"run_command": true, "run_task": true, "write_file": true,
@@ -352,6 +352,7 @@ func addGatewayTool(server *mcp.Server, tool *mcp.Tool, handler mcp.ToolHandler)
 }
 
 var allKnownTools = []string{
+	"android_status",
 	"append_file",
 	"copy_file",
 	"delete_file",
@@ -633,6 +634,12 @@ func registerToolByName(server *mcp.Server, toolName string, bridge *BridgeConfi
 				},
 				"required": []string{"target", "project", "task"},
 			},
+		}, handler)
+	case "android_status":
+		addGatewayTool(server, &mcp.Tool{
+			Name:        "android_status",
+			Description: "Check the authorized USB ADB state and model of an explicitly configured Android target; does not run device commands or verify boot completion",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{"target": map[string]any{"type": "string", "description": "Configured Android USB Target ID"}}, "required": []string{"target"}, "additionalProperties": false},
 		}, handler)
 	case "target_status":
 		addGatewayTool(server, &mcp.Tool{

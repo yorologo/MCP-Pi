@@ -105,6 +105,7 @@ func TestServerToolDiscovery(t *testing.T) {
 	}
 
 	expectedTools := []string{
+		"android_status",
 		"append_file",
 		"copy_file",
 		"delete_file",

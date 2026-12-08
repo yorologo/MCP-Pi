@@ -186,3 +186,8 @@ Verify what applies:
 - deployment provenance when relevant.
 
 Do not declare recovery complete from a zero exit code or process state alone.
+
+
+### ADB Registry compatibility
+
+v1.7.0 introduces Registry schema 7 with a separate USB identity. Older runtime versions must not open a schema 7 Registry; when rolling back, restore the verified pre-upgrade Registry together with the corresponding older runtime through the canonical installer recovery procedure. Do not lower `PRAGMA user_version`, remove columns manually or reinterpret an ADB Target as SSH. A failed ADB connection never requires weakening SSH host-key checks or starting Shizuku.

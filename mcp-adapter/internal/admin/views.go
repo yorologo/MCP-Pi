@@ -108,6 +108,7 @@ func parseTargetForm(r *http.Request, targetID string) (registry.Target, error) 
 		DisplayName:     strings.TrimSpace(r.FormValue("display_name")),
 		Platform:        strings.ToLower(strings.TrimSpace(r.FormValue("platform"))),
 		Host:            strings.TrimSpace(r.FormValue("host")),
+		ADBSerial:       strings.TrimSpace(r.FormValue("adb_serial")),
 		User:            strings.TrimSpace(r.FormValue("user")),
 		SSHAlias:        strings.TrimSpace(r.FormValue("ssh_alias")),
 		PrivilegeUser:   strings.TrimSpace(r.FormValue("privilege_user")),
@@ -116,6 +117,20 @@ func parseTargetForm(r *http.Request, targetID string) (registry.Target, error) 
 	}
 	if target.ID == "" {
 		return target, fmt.Errorf("target id is required")
+	}
+	if target.Platform == registry.AndroidADBPlatform {
+		if target.User != "" && target.User != "shell" {
+			return target, fmt.Errorf("ADB targets do not accept SSH usernames")
+		}
+		target.Port = 0
+		target.User = "shell"
+		if target.PrivilegePolicy == "" {
+			target.PrivilegePolicy = "never"
+		}
+		return target, registry.ValidateADBTarget(target)
+	}
+	if err := registry.ValidateADBTarget(target); err != nil {
+		return target, err
 	}
 	if target.Host == "" || target.User == "" {
 		return target, fmt.Errorf("host and user are required")
@@ -572,10 +587,14 @@ func (s *Server) handleTargetAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sess := getSession(r)
-	sess.Flash(
-		fmt.Sprintf("Target '%s' created. Next: verify its pinned SSH host identity, install the gateway public key on the Target account, then Check Connection.", target.ID),
-		"success",
-	)
+	if target.Platform == registry.AndroidADBPlatform {
+		sess.Flash("Android USB Target created. Authorize the device on Android, start local ADB as the service user, then Check Connection. Grant android_status for this exact Target only.", "success")
+	} else {
+		sess.Flash(
+			fmt.Sprintf("Target '%s' created. Next: verify its pinned SSH host identity, install the gateway public key on the Target account, then Check Connection.", target.ID),
+			"success",
+		)
+	}
 	http.Redirect(w, r, fmt.Sprintf("/targets/%s/edit", target.ID), http.StatusFound)
 }
 
@@ -587,6 +606,21 @@ func (s *Server) handleTargetSubroutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	targetID := parts[0]
+	if len(parts) >= 2 && parts[1] != "edit" && parts[1] != "toggle" && parts[1] != "test" {
+		target, err := s.cfg.Store.GetTarget(r.Context(), targetID, true)
+		if err != nil {
+			if registry.ErrorCode(err) == "UNKNOWN_TARGET" {
+				http.NotFound(w, r)
+			} else {
+				http.Error(w, "Unable to verify Target transport", http.StatusServiceUnavailable)
+			}
+			return
+		}
+		if target.Platform == registry.AndroidADBPlatform {
+			http.Error(w, "ADB Target does not support SSH discovery or privilege controls", http.StatusBadRequest)
+			return
+		}
+	}
 
 	if len(parts) == 2 && parts[1] == "edit" {
 		s.handleTargetEdit(w, r, targetID)
@@ -731,6 +765,10 @@ func targetPrivilegeStatusView(target registry.Target, approval *registry.Privil
 }
 
 func (s *Server) renderTargetEdit(w http.ResponseWriter, r *http.Request, formTarget, persistedTarget registry.Target, status int) bool {
+	if persistedTarget.Platform == registry.AndroidADBPlatform {
+		s.renderStatus(w, r, "target_form.html", pongo2.Context{"target": formTarget, "is_edit": true, "section": "targets"}, status)
+		return true
+	}
 	sshIdent, _ := s.cfg.Discovery.InspectTargetIdentity(discovery.TargetConfig{
 		ID:       persistedTarget.ID,
 		Host:     persistedTarget.Host,
@@ -795,6 +833,11 @@ func (s *Server) handleTargetEdit(w http.ResponseWriter, r *http.Request, target
 	if err != nil {
 		getSession(r).Flash(fmt.Sprintf("Invalid Target configuration: %v", err), "danger")
 		s.renderTargetEdit(w, r, updated, target, http.StatusUnprocessableEntity)
+		return
+	}
+	if (target.Platform == registry.AndroidADBPlatform || updated.Platform == registry.AndroidADBPlatform) && (target.Platform != updated.Platform || target.ADBSerial != updated.ADBSerial) {
+		getSession(r).Flash("ADB identity and transport cannot be changed; create a separate Target.", "danger")
+		s.renderTargetEdit(w, r, target, target, http.StatusUnprocessableEntity)
 		return
 	}
 	if target.PrivilegePolicy != "always_allow" && updated.PrivilegePolicy == "always_allow" {
@@ -894,7 +937,18 @@ func (s *Server) handleTargetTest(w http.ResponseWriter, r *http.Request, target
 	defer cancel()
 
 	sess := getSession(r)
-	res := s.cfg.Core.TargetStatus(ctx, "", targetID)
+	target, err := s.cfg.Store.GetTarget(ctx, targetID, false)
+	if err != nil {
+		sess.Flash("Target unavailable or disabled", "danger")
+		http.Redirect(w, r, "/targets", http.StatusFound)
+		return
+	}
+	var res core.Response
+	if target.Platform == registry.AndroidADBPlatform {
+		res = s.cfg.Core.AndroidStatusForAdmin(ctx, "", sess.Username, targetID)
+	} else {
+		res = s.cfg.Core.TargetStatus(ctx, "", targetID)
+	}
 
 	returnTo := r.FormValue("return_to")
 	dest := "/targets"
@@ -1682,8 +1736,10 @@ func grantCapabilityDescription(capability string) string {
 		return "Second authorization gate for OS privilege elevation. Does not grant target_shell by itself."
 	case "admin":
 		return "Gateway administrative operations such as status, Doctor, backup, maintenance and reboot."
+	case "android_status":
+		return "USB ADB diagnostic only. Requires an explicit exact Target grant with all Projects (*) and does not authorize shell or mutations."
 	case "*":
-		return "All compatible ordinary capabilities. Never grants target_admin."
+		return "All compatible ordinary capabilities. Never grants target_admin or android_status."
 	}
 	tools := make([]string, 0, 1)
 	for tool, allowed := range policy.ToolCapabilities {

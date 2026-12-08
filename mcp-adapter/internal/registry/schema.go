@@ -12,9 +12,9 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const SchemaVersion = 6
+const SchemaVersion = 7
 
-var upgradeFromSchemaVersions = [...]int{4, 5, SchemaVersion}
+var upgradeFromSchemaVersions = [...]int{4, 5, 6, SchemaVersion}
 
 // UpgradeFromSchemaVersions returns the Registry schemas this runtime can
 // restore and, when needed, migrate explicitly to SchemaVersion.
@@ -303,33 +303,28 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 
 	switch version {
 	case 0:
-		tx, err := conn.BeginTx(ctx, nil)
-		if err != nil {
-			return fmt.Errorf("begin schema v6 creation: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, schemaV6); err != nil {
-			tx.Rollback()
-			return fmt.Errorf("create schema v6: %w", err)
-		}
-		if err := ensureDefaults(ctx, tx); err != nil {
-			tx.Rollback()
+		if err := runMigrationTx(ctx, conn, "fresh schema v7", func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, schemaV6); err != nil {
+				return fmt.Errorf("create base schema v6: %w", err)
+			}
+			return migrateV6ToV7Tx(ctx, tx)
+		}); err != nil {
 			return err
 		}
-		if err := checkForeignKeys(ctx, tx); err != nil {
-			tx.Rollback()
-			return err
-		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("commit schema v6 creation: %w", err)
-		}
-
-	case 4:
-		if err := migrateV4ToV6(ctx, conn); err != nil {
-			return err
-		}
-
-	case 5:
-		if err := migrateV5ToV6(ctx, conn); err != nil {
+	case 4, 5, 6:
+		if err := runMigrationTx(ctx, conn, fmt.Sprintf("v%d to v7", version), func(tx *sql.Tx) error {
+			if version == 4 {
+				if err := migrateV4ToV5Tx(ctx, tx); err != nil {
+					return err
+				}
+			}
+			if version <= 5 {
+				if err := migrateV5ToV6Tx(ctx, tx); err != nil {
+					return err
+				}
+			}
+			return migrateV6ToV7Tx(ctx, tx)
+		}); err != nil {
 			return err
 		}
 
@@ -373,15 +368,6 @@ func runMigrationTx(
 func migrateV4ToV5(ctx context.Context, conn *sql.Conn) error {
 	return runMigrationTx(ctx, conn, "v4 to v5", func(tx *sql.Tx) error {
 		return migrateV4ToV5Tx(ctx, tx)
-	})
-}
-
-func migrateV4ToV6(ctx context.Context, conn *sql.Conn) error {
-	return runMigrationTx(ctx, conn, "v4 to v6", func(tx *sql.Tx) error {
-		if err := migrateV4ToV5Tx(ctx, tx); err != nil {
-			return err
-		}
-		return migrateV5ToV6Tx(ctx, tx)
 	})
 }
 
@@ -441,12 +427,6 @@ type grantV6MigrationRow struct {
 	Capability string
 	Enabled    bool
 	CreatedAt  string
-}
-
-func migrateV5ToV6(ctx context.Context, conn *sql.Conn) error {
-	return runMigrationTx(ctx, conn, "v5 to v6", func(tx *sql.Tx) error {
-		return migrateV5ToV6Tx(ctx, tx)
-	})
 }
 
 func migrateV5ToV6Tx(ctx context.Context, tx *sql.Tx) error {
@@ -579,6 +559,26 @@ func migrateV5ToV6Tx(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	return nil
+}
+
+// V7 distinguishes ADB identity from SSH endpoints. Older runtimes must
+// reject the new schema, even though existing SSH rows remain unchanged.
+func migrateV6ToV7Tx(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `
+ALTER TABLE targets ADD COLUMN adb_serial TEXT NOT NULL DEFAULT '' CHECK (
+ (platform = 'android-adb' AND length(adb_serial)>0 AND host='' AND port=0 AND user='shell'
+  AND COALESCE(ssh_alias,'')='' AND privilege_user='' AND privilege_policy='never')
+ OR (platform <> 'android-adb' AND adb_serial='')
+);
+CREATE UNIQUE INDEX idx_targets_adb_serial ON targets(adb_serial) WHERE platform='android-adb';
+PRAGMA user_version = 7;
+`); err != nil {
+		return fmt.Errorf("add v7 ADB target identity: %w", err)
+	}
+	if err := ensureDefaults(ctx, tx); err != nil {
+		return err
+	}
+	return checkForeignKeys(ctx, tx)
 }
 
 func nullableStringValue(value sql.NullString) any {

@@ -23,6 +23,10 @@ func (c *Core) TargetStatus(ctx context.Context, requestID, targetID string) Res
 	if err != nil {
 		return corePolicyError("target_status", err, requestID, targetID, "", started)
 	}
+	if target.Platform == registry.AndroidADBPlatform {
+		return errorResponse("target_status", "TRANSPORT_UNSUPPORTED", "Use android_status with an explicit ADB grant", requestID, targetID, "", started)
+	}
+
 	transport, err := remote.Required(c.remote)
 	if err != nil {
 		return errorResponse("target_status", "INTERNAL_ERROR", err.Error(), requestID, targetID, "", started)
@@ -274,6 +278,9 @@ func (c *Core) projectContext(ctx context.Context, targetID, projectID string, r
 	target, err := c.store.GetTarget(ctx, targetID, false)
 	if err != nil {
 		return registry.Target{}, registry.Project{}, err
+	}
+	if target.Platform == registry.AndroidADBPlatform {
+		return registry.Target{}, registry.Project{}, &registry.LookupError{Code: "TRANSPORT_UNSUPPORTED", Message: "ADB diagnostic targets have no SSH Projects"}
 	}
 	project, err := c.store.GetProject(ctx, targetID, projectID, false)
 	if err != nil {

@@ -106,6 +106,9 @@ func (s *SSHTransport) runCommand(
 	options CommandOptions,
 	allowRecovery bool,
 ) (CommandResult, error) {
+	if target.Platform == registry.AndroidADBPlatform {
+		return CommandResult{}, NewError("TRANSPORT_UNSUPPORTED", "Android ADB targets do not support SSH", -1)
+	}
 	timeout := options.Timeout
 	if timeout <= 0 {
 		timeout = s.DefaultTimeout

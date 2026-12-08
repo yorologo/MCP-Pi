@@ -89,11 +89,15 @@ func TestFrozenLegacyCatalogMatchesGoAdapter(t *testing.T) {
 	if oracle.CatalogHash != frozenToolCatalogHash {
 		t.Fatalf("Legacy catalog hash=%q want=%q", oracle.CatalogHash, frozenToolCatalogHash)
 	}
-	if !reflect.DeepEqual(oracle.Tools, allKnownTools) {
+	legacyTools := allKnownTools[1:] // android_status is the sole additive v6 tool; preserve the v4 oracle.
+	if allKnownTools[0] != "android_status" {
+		t.Fatal("unexpected additive catalog")
+	}
+	if !reflect.DeepEqual(oracle.Tools, legacyTools) {
 		t.Fatalf("Go/legacy tool catalog mismatch\nGo:     %v\nPython: %v", allKnownTools, oracle.Tools)
 	}
 
-	encoded, err := json.Marshal(allKnownTools)
+	encoded, err := json.Marshal(legacyTools)
 	if err != nil {
 		t.Fatal(err)
 	}

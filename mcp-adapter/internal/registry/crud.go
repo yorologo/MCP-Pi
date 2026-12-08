@@ -39,6 +39,9 @@ type AdminUser struct {
 }
 
 func addTargetExec(ctx context.Context, exec sqlExecer, target Target) error {
+	if err := ValidateADBTarget(target); err != nil {
+		return err
+	}
 	id, err := ValidateStableID(target.ID)
 	if err != nil {
 		return fmt.Errorf("invalid target id: %w", err)
@@ -48,8 +51,8 @@ func addTargetExec(ctx context.Context, exec sqlExecer, target Target) error {
 		policy = "never"
 	}
 	_, err = exec.ExecContext(ctx, `
-INSERT INTO targets (id, display_name, platform, host, port, user, ssh_alias, privilege_user, privilege_policy, enabled)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO targets (id, display_name, platform, host, port, user, ssh_alias, privilege_user, privilege_policy, enabled, adb_serial)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `,
 		id,
 		nonEmpty(target.DisplayName, id),
@@ -60,7 +63,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		target.SSHAlias,
 		target.PrivilegeUser,
 		policy,
-		boolInt(target.Enabled),
+		boolInt(target.Enabled), target.ADBSerial,
 	)
 	if err != nil {
 		return fmt.Errorf("add target: %w", err)
@@ -73,6 +76,9 @@ func (s *Store) AddTarget(ctx context.Context, target Target) error {
 }
 
 func updateTargetExec(ctx context.Context, exec sqlExecer, target Target) error {
+	if err := ValidateADBTarget(target); err != nil {
+		return err
+	}
 	id := strings.TrimSpace(target.ID)
 	if id == "" {
 		return fmt.Errorf("target id cannot be empty")
@@ -81,21 +87,38 @@ func updateTargetExec(ctx context.Context, exec sqlExecer, target Target) error 
 	if policy == "" {
 		policy = "never"
 	}
+	var oldPlatform, oldSerial string
+	if err := exec.QueryRowContext(ctx, "SELECT platform,adb_serial FROM targets WHERE id=?", id).Scan(&oldPlatform, &oldSerial); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return &LookupError{Code: "UNKNOWN_TARGET", Message: fmt.Sprintf("target '%s' not found", id)}
+		}
+		return err
+	}
+	if (oldPlatform == AndroidADBPlatform || target.Platform == AndroidADBPlatform) && (oldPlatform != target.Platform || oldSerial != target.ADBSerial) {
+		return &LookupError{Code: "TARGET_IDENTITY_CHANGE", Message: "ADB transport and serial are immutable; create a separate Target"}
+	}
+	host := target.Host
+	if target.Platform != AndroidADBPlatform {
+		host = nonEmpty(host, "127.0.0.1")
+	}
 	res, err := exec.ExecContext(ctx, `
 UPDATE targets
-SET display_name = ?, platform = ?, host = ?, port = ?, user = ?, ssh_alias = ?, privilege_user = ?, privilege_policy = ?, enabled = ?
-WHERE id = ?
+SET display_name = ?, platform = ?, host = ?, port = ?, user = ?, ssh_alias = ?, privilege_user = ?, privilege_policy = ?, enabled = ?, adb_serial = ?
+WHERE id = ? AND (
+ (platform <> 'android-adb' AND ? <> 'android-adb') OR
+ (platform = 'android-adb' AND ? = 'android-adb' AND adb_serial = ?)
+)
 `,
 		nonEmpty(target.DisplayName, id),
 		nonEmpty(target.Platform, "linux"),
-		nonEmpty(target.Host, "127.0.0.1"),
+		host,
 		target.Port,
 		target.User,
 		target.SSHAlias,
 		target.PrivilegeUser,
 		policy,
-		boolInt(target.Enabled),
-		id,
+		boolInt(target.Enabled), target.ADBSerial,
+		id, target.Platform, target.Platform, target.ADBSerial,
 	)
 	if err != nil {
 		return fmt.Errorf("update target: %w", err)
@@ -151,6 +174,13 @@ func addProjectExec(ctx context.Context, exec sqlExecer, project Project) error 
 	targetID, err := ValidateStableID(project.TargetID)
 	if err != nil {
 		return fmt.Errorf("invalid target id: %w", err)
+	}
+	var platform string
+	if err := exec.QueryRowContext(ctx, "SELECT platform FROM targets WHERE id=?", targetID).Scan(&platform); err != nil {
+		return fmt.Errorf("resolve project Target: %w", err)
+	}
+	if platform == AndroidADBPlatform {
+		return &LookupError{Code: "TRANSPORT_UNSUPPORTED", Message: "Android diagnostic Targets do not support SSH Projects"}
 	}
 	_, err = exec.ExecContext(ctx, `
 INSERT INTO projects (id, target_id, display_name, root, read_enabled, write_enabled, enabled)
@@ -531,6 +561,9 @@ func addGrantExec(ctx context.Context, exec sqlExecer, grant Grant) (int64, erro
 		return 0, err
 	}
 
+	if err := validateADBGrant(ctx, exec, grant, capability); err != nil {
+		return 0, err
+	}
 	var targetVal any
 	if grant.TargetID != "" && grant.TargetID != "*" {
 		targetVal = grant.TargetID
@@ -562,6 +595,9 @@ func (s *Store) AddGrant(ctx context.Context, grant Grant) (int64, error) {
 func updateGrantExec(ctx context.Context, exec sqlExecer, clientID string, grant Grant) error {
 	capability, err := normalizeGrantCapability(grant.Capability)
 	if err != nil {
+		return err
+	}
+	if err := validateADBGrant(ctx, exec, grant, capability); err != nil {
 		return err
 	}
 	var targetVal any

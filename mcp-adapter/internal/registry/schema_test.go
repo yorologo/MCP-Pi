@@ -135,7 +135,7 @@ func rawV4(t *testing.T, invalidProjectScope bool) string {
 	return path
 }
 
-func TestMigratePathCreatesSchemaV6WithConservativeSettings(t *testing.T) {
+func TestMigratePathCreatesCurrentSchemaWithConservativeSettings(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "new.db")
 	if err := MigratePath(ctx, path); err != nil {
@@ -337,8 +337,8 @@ func TestMigrateV5ToV6NormalizesBundlesAndDuplicates(t *testing.T) {
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 6 {
-		t.Fatalf("schema version=%d want=6", version)
+	if version != SchemaVersion {
+		t.Fatalf("schema version=%d want=%d", version, SchemaVersion)
 	}
 
 	rows, err := db.Query(

@@ -181,8 +181,8 @@ func TestHealthFailsClosedWhenGatewaySettingIsMissingOrMalformed(t *testing.T) {
 }
 
 func TestCandidateVersionUsesSchemaV6(t *testing.T) {
-	if registry.SchemaVersion != 6 {
-		t.Fatalf("registry.SchemaVersion=%d want=6", registry.SchemaVersion)
+	if registry.SchemaVersion != 7 {
+		t.Fatalf("registry.SchemaVersion=%d want=7", registry.SchemaVersion)
 	}
 	core, _ := seededCore(t)
 	got := core.Version()

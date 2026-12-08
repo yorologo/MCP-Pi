@@ -48,6 +48,7 @@ type Target struct {
 	DisplayName     string             `json:"display_name"`
 	Platform        string             `json:"platform"`
 	Host            string             `json:"host"`
+	ADBSerial       string             `json:"adb_serial,omitempty"`
 	Port            int                `json:"port"`
 	User            string             `json:"user"`
 	SSHAlias        string             `json:"ssh_alias"`
@@ -116,6 +117,7 @@ type Store struct {
 
 type sqlExecer interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
 func (s *Store) withTx(ctx context.Context, fn func(*sql.Tx) error) error {
@@ -247,7 +249,7 @@ func (s *Store) GetTarget(ctx context.Context, targetID string, includeDisabled 
 	var enabled int
 	err := s.db.QueryRowContext(ctx, `
 SELECT id, display_name, platform, host, port, user, COALESCE(ssh_alias, ''),
-       privilege_user, privilege_policy, enabled
+       privilege_user, privilege_policy, enabled, adb_serial
 FROM targets
 WHERE id = ?
 `, targetID).Scan(
@@ -261,6 +263,7 @@ WHERE id = ?
 		&t.PrivilegeUser,
 		&t.PrivilegePolicy,
 		&enabled,
+		&t.ADBSerial,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Target{}, &LookupError{Code: "UNKNOWN_TARGET", Message: fmt.Sprintf("Target '%s' is not configured", targetID)}

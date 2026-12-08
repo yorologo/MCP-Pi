@@ -73,8 +73,8 @@ func TestProjectMetadataMatchesGoContract(t *testing.T) {
 	if _, exists := manifest["minimum_python"]; exists {
 		t.Fatal("manifest must not declare minimum_python")
 	}
-	if len(allKnownTools) != 21 {
-		t.Fatalf("tool catalog count=%d want=21", len(allKnownTools))
+	if len(allKnownTools) != 22 {
+		t.Fatalf("tool catalog count=%d want=22", len(allKnownTools))
 	}
 }
 

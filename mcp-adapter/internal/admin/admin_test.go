@@ -835,3 +835,34 @@ func TestDashboardDistinguishesAttemptAndFailure(t *testing.T) {
 		t.Fatalf("misleading activity presentation: %d %s", rec.Code, body)
 	}
 }
+
+func TestADBTargetOnboardingUsesSeparateIdentityAndNoSSHActions(t *testing.T) {
+	srv, store := setupTestAdminServer(t)
+	rec := httptest.NewRecorder()
+	srv.handleTargetAdd(rec, adminPostForm("/targets/add", url.Values{"id": {"phone"}, "platform": {"android-adb"}, "adb_serial": {"SERIAL1"}, "privilege_policy": {"never"}, "enabled": {"on"}}))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("add status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	target, err := store.GetTarget(context.Background(), "phone", true)
+	if err != nil || target.ADBSerial != "SERIAL1" || target.Host != "" {
+		t.Fatalf("target=%+v err=%v", target, err)
+	}
+	rec = httptest.NewRecorder()
+	srv.handleTargetEdit(rec, adminTestRequest(http.MethodGet, "/targets/phone/edit"), "phone")
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, "Android USB diagnostics") || !strings.Contains(body, "SERIAL1") || strings.Contains(body, "Find moved Target") {
+		t.Fatalf("invalid ADB onboarding: %d %s", rec.Code, body)
+	}
+	for _, route := range []string{"/targets/phone/rediscover", "/targets/phone/ssh/trust", "/targets/phone/privileges/always-allow"} {
+		rec = httptest.NewRecorder()
+		srv.handleTargetSubroutes(rec, adminPostForm(route, url.Values{}))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("route=%s status=%d", route, rec.Code)
+		}
+	}
+	rec = httptest.NewRecorder()
+	srv.handleProjectAdd(rec, adminTestRequest(http.MethodGet, "/projects/add"))
+	if strings.Contains(rec.Body.String(), `value="phone"`) {
+		t.Fatal("ADB target exposed as SSH Project")
+	}
+}

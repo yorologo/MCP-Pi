@@ -20,7 +20,7 @@ Before mutation:
 
 MCP, Admin, CLI lifecycle operations and policy decisions share one Go Core and one SQLite Registry. Do not add a parallel policy path, secondary runtime or hidden compatibility bridge.
 
-The appliance runtime is a static Go gateway plus SQLite, systemd, thin lifecycle shell and OpenSSH. Release installation must not require a compiler/development runtime.
+The appliance runtime is a static Go gateway plus SQLite, systemd, thin lifecycle shell and OpenSSH, with an optional local ADB host daemon for the explicitly scoped Android diagnostic contract. Release installation must not require a compiler/development runtime.
 
 Runtime code is root-owned. Only persistent data, private config, backups and SSH material required by the service are writable by `mcp-gateway`.
 
@@ -29,6 +29,8 @@ Runtime code is root-owned. Only persistent data, private config, backups and SS
 Normal delegated access requires authenticated Client identity plus explicit Target/Project/capability scope and applicable kill switches.
 
 Structured writes additionally require write policy. Trusted shell additionally requires shell policy. Target administrative privilege is a second gate requiring explicit `target_admin`, Target privilege policy, any required approval/boot identity and a verified native backend. Missing proof means deny.
+
+For Android USB diagnostic Targets, treat the registered immutable USB serial and verified local daemon inventory as the operator-approved selector, not cryptographic hardware identity. Do not use SSH discovery, Project execution, wildcard grants or an externally exposed ADB daemon for them. Require explicit device-level capability and physical acceptance before expanding operations.
 
 Treat Target ID + pinned SSH host key as identity. Host/IP/port are endpoints. Preserve strict host-key checking and never auto-trust a replacement key.
 

@@ -434,8 +434,14 @@ func (c *Core) GatewayDoctor(ctx context.Context, requestID string, opts DoctorO
 		} else {
 			probed := 0
 			failed := 0
+			adbSkipped := 0
 			for _, summary := range targets {
 				if !summary.Enabled {
+					continue
+				}
+				if summary.Platform == registry.AndroidADBPlatform {
+					adbSkipped++
+					checks = append(checks, DoctorCheck{Name: "Target " + summary.ID, Passed: false, Message: "ADB diagnostic not evaluated by SSH Doctor; use explicit android_status or Admin Check Connection", Severity: "warning", Required: false})
 					continue
 				}
 				probed++
@@ -475,12 +481,17 @@ func (c *Core) GatewayDoctor(ctx context.Context, requestID string, opts DoctorO
 			}
 			switch {
 			case probed == 0:
-				targetStatus, targetMsg = "WARN", "No enabled targets configured"
+				targetStatus, targetMsg = "WARN", "No enabled SSH targets to probe"
+				if adbSkipped == 0 {
+					targetMsg = "No enabled targets configured"
+				}
 				checks = append(checks, DoctorCheck{
 					Name: "Target Connectivity", Passed: false, Message: targetMsg, Severity: "warning", Required: true,
 				})
 			case failed > 0:
 				targetStatus, targetMsg = "FAIL", fmt.Sprintf("%d of %d target probes failed", failed, probed)
+			case adbSkipped > 0:
+				targetStatus, targetMsg = "WARN", fmt.Sprintf("%d SSH target(s) reachable; %d ADB target(s) not evaluated", probed, adbSkipped)
 			default:
 				targetStatus, targetMsg = "PASS", fmt.Sprintf("%d target(s) reachable", probed)
 			}

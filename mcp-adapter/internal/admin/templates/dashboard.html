@@ -38,9 +38,9 @@
     <h2 id="first-steps-heading" class="text-base font-semibold text-white">First steps</h2>
     <p class="text-sm text-slate-400">Configure a minimal read-only path before enabling writes or shell. Configuration alone does not prove reachability or access.</p>
     <ol class="space-y-2 text-sm text-slate-300">
-      <li>1. <a class="text-indigo-400 underline" href="{{ url_for('admin.targets_list') }}">Targets</a>: add a Target, verify its SSH host key and check connection.</li>
-      <li>2. <a class="text-indigo-400 underline" href="{{ url_for('admin.projects_list') }}">Projects</a>: choose a narrow Project root.</li>
-      <li>3. <a class="text-indigo-400 underline" href="{{ url_for('admin.clients_list') }}">AI Clients</a>: register the client, grant minimal access and use Check Effective Access.</li>
+      <li>1. <a class="text-indigo-400 underline" href="{{ url_for('admin.targets_list') }}">Targets</a>: add a Target and check connection. For SSH verify its host key; for Android ADB register the approved USB serial.</li>
+      <li>2. <a class="text-indigo-400 underline" href="{{ url_for('admin.projects_list') }}">Projects</a>: for SSH Targets choose a narrow Project root. Android diagnostics do not require a Project.</li>
+      <li>3. <a class="text-indigo-400 underline" href="{{ url_for('admin.clients_list') }}">AI Clients</a>: register the client, grant minimal access and use Check Effective Access. Android requires an explicit android_status grant for the exact Target.</li>
       <li>4. <a class="text-indigo-400 underline" href="{{ url_for('admin.system_view') }}">System</a>: review health and verify a live health call from the intended client.</li>
     </ol>
   </section>

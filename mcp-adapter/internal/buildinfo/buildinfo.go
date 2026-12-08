@@ -6,10 +6,10 @@ import (
 )
 
 const (
-	GatewayVersion     = "1.6.17"
+	GatewayVersion     = "1.7.0"
 	CoreAPIVersion     = 1
 	BridgeAPIVersion   = 1
-	ToolCatalogVersion = 5
+	ToolCatalogVersion = 6
 	MCPProtocol        = "2026-07-28"
 )
 

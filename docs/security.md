@@ -99,3 +99,8 @@ Security-sensitive operations must not report success when required audit persis
 Registry-backed Admin mutations persist state and successful Activity evidence transactionally where applicable. External security mutations require durable audit intent before the external effect plus observed result afterward; MCP-Pi does not pretend SQLite and the host filesystem share one transaction.
 
 Audit data must not contain credentials or private key material.
+
+
+## Optional Android ADB boundary
+
+ADB Targets are device-level, read-only diagnostic Targets. The Registry distinguishes the immutable USB serial from SSH endpoints. The `android_status` capability requires an explicit exact-Target grant without a Project; neither wildcard ordinary capabilities nor target_admin grants imply it. The Core requires attempt and outcome audit evidence before returning success. The protocol request is fixed to `host:devices-l` on the loopback daemon; arbitrary commands, pairing, discovery, external sockets, SSH, shell and writes are not exposed. USB identity evidence is limited to an operator-verified serial and the daemon's inventory; a trusted local daemon and physical authorization remain prerequisites. Do not expose port 5037 or run ADB as root. See [Android USB diagnostics](configuration.md#android-usb-diagnostics).

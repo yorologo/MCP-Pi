@@ -58,6 +58,7 @@ func IsGrantCapability(value string) bool {
 }
 
 var ToolCapabilities = map[string][]string{
+	"android_status":      {"android_status"},
 	"health":              {"health", "read", "*"},
 	"list_targets":        {"read", "list_targets", "*"},
 	"target_status":       {"read", "target_status", "*"},
@@ -143,7 +144,12 @@ func AuthorizeClient(
 
 	matched := false
 	for _, grant := range grants {
-		if grantCapabilityMatches(grant, allowedCaps, true) && (forCatalog || grantToolScopeMatches(toolName, grant, targetID, projectID)) {
+		// ADB's device-level privilege is never inherited through a generic
+		// wildcard or a Project-scoped grant, even during catalog generation.
+		if toolName == "android_status" && (grant.TargetID == "" || grant.TargetID == "*" || grant.ProjectID != "*") {
+			continue
+		}
+		if grantCapabilityMatches(grant, allowedCaps, toolName != "android_status") && (forCatalog || grantToolScopeMatches(toolName, grant, targetID, projectID)) {
 			matched = true
 			break
 		}
@@ -175,12 +181,18 @@ func AuthorizeClient(
 	}
 
 	if targetID != "" {
-		_, err := store.GetTarget(ctx, targetID, false)
+		target, err := store.GetTarget(ctx, targetID, false)
 		if err != nil {
 			if registry.ErrorCode(err) == "TARGET_DISABLED" {
 				return deny("TARGET_DISABLED", fmt.Sprintf("Target '%s' is disabled", targetID)), nil
 			}
 			return deny("TARGET_NOT_FOUND", fmt.Sprintf("Target '%s' is not configured", targetID)), nil
+		}
+		if target.Platform == registry.AndroidADBPlatform && toolName != "android_status" {
+			return deny("TRANSPORT_UNSUPPORTED", "ADB target permits only explicit android_status diagnostics"), nil
+		}
+		if toolName == "android_status" && target.Platform != registry.AndroidADBPlatform {
+			return deny("TRANSPORT_UNSUPPORTED", "android_status requires an Android ADB target"), nil
 		}
 	}
 
@@ -272,6 +284,8 @@ func grantToolScopeMatches(toolName string, grant registry.Grant, targetID, proj
 		// resource scope in their request contract. Capability is still required,
 		// but a Project-scoped capability must not make the advertised tool unusable.
 		return true
+	case "android_status":
+		return targetID != "" && grant.TargetID == targetID && projectID == "" && grant.ProjectID == "*"
 	case "target_status":
 		// Target status has a Target dimension but no Project dimension.
 		// Missing Target is left to argument validation instead of changing the

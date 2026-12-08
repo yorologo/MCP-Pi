@@ -54,6 +54,12 @@ func (c *Core) Invoke(ctx context.Context, invocation Invocation, toolName strin
 		return responseMap(c.Health(ctx, invocation.RequestID))
 	case "list_targets":
 		return responseMap(c.ListTargets(ctx, invocation.RequestID))
+	case "android_status":
+		target, ok := requiredString(args, "target")
+		if !ok || len(args) != 1 {
+			return directError(toolName, "INVALID_ARGUMENTS", "Only a configured target is accepted")
+		}
+		return responseMap(c.AndroidStatus(ctx, invocation.RequestID, clientID, target))
 	case "target_status":
 		target, ok := requiredString(args, "target")
 		if !ok {

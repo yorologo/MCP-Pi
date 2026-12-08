@@ -132,3 +132,8 @@ Exact compatibility values belong to `compatibility.json`, `manifest.json`, Regi
 ## Recovery
 
 Failure-oriented diagnosis, backup restore and rollback are in [recovery.md](recovery.md).
+
+
+### Optional ADB diagnostics
+
+Doctor's SSH Target checks report Android USB Targets as not evaluated. Use Admin Check Connection or the explicitly authorized `android_status` tool. A missing daemon is a controlled failure; MCP-Pi never starts it automatically. Inspect [configuration](configuration.md#android-usb-diagnostics) for setup and revoke access if the device is lost.

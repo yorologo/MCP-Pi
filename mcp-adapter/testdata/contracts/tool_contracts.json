@@ -1,5 +1,28 @@
 [
   {
+    "name": "android_status",
+    "description": "Check the authorized USB ADB state and model of an explicitly configured Android target; does not run device commands or verify boot completion",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "description": "Configured Android USB Target ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": true
+    }
+  },
+  {
     "name": "append_file",
     "description": "Append UTF-8 text content to an existing file in an authorized project",
     "input_schema": {

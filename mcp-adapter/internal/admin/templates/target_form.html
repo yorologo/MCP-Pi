@@ -4,7 +4,7 @@
 <div class="max-w-3xl mx-auto space-y-6">
   <div class="page-header">
     <h1 class="page-title">
-      {% if is_edit %}Edit Target: {{ target.id }}{% else %}Add New Target Host{% endif %}
+      {% if is_edit %}Edit Target: {{ target.id }}{% else %}Add New Target{% endif %}
     </h1>
     <a href="{{ url_for('admin.targets_list') }}" class="btn-secondary w-full sm:w-auto">
       &larr; Back to Targets
@@ -30,28 +30,44 @@
       <div>
         <label for="target-platform" class="field-label">Platform</label>
         <select id="target-platform" name="platform" class="field">
-          <option value="android-termux" {% if target and target.platform == 'android-termux' %}selected{% endif %}>android-termux</option>
+          <option value="android-adb" {% if target and target.platform == 'android-adb' %}selected{% endif %}>Android ADB (USB diagnostics)</option>
+          {% if not is_edit or target.platform != 'android-adb' %}<option value="android-termux" {% if target and target.platform == 'android-termux' %}selected{% endif %}>android-termux</option>
           <option value="linux" {% if not target or target.platform == 'linux' %}selected{% endif %}>linux</option>
-          <option value="windows" {% if target and target.platform == 'windows' %}selected{% endif %}>windows</option>
+          <option value="windows" {% if target and target.platform == 'windows' %}selected{% endif %}>windows</option>{% endif %}
         </select>
       </div>
+      {% if not is_edit or target.platform != 'android-adb' %}
       <div>
-        <label for="target-port" class="field-label">SSH Port</label>
-        <input id="target-port" type="number" name="port" value="{% if target %}{{ target.port }}{% else %}22{% endif %}" min="1" max="65535" class="field font-mono">
+        <label for="target-port" class="field-label">SSH Port (ignored for ADB)</label>
+        <input id="target-port" type="number" name="port" value="{% if target and target.platform != 'android-adb' %}{{ target.port }}{% else %}22{% endif %}" min="1" max="65535" class="field font-mono">
       </div>
+      {% endif %}
     </div>
 
+    {% if not is_edit or target.platform != 'android-adb' %}
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
       <div>
-        <label for="target-host" class="field-label">Host IP / FQDN</label>
-        <input id="target-host" type="text" name="host" value="{% if target %}{{ target.host }}{% endif %}" required class="field font-mono" placeholder="192.168.68.84">
+        <label for="target-host" class="field-label">Host IP / FQDN (SSH only)</label>
+        <input id="target-host" type="text" name="host" value="{% if target %}{{ target.host }}{% endif %}" class="field font-mono" placeholder="192.168.68.84">
+
       </div>
       <div>
-        <label for="target-user" class="field-label">SSH Username</label>
-        <input id="target-user" type="text" name="user" value="{% if target %}{{ target.user }}{% endif %}" required class="field font-mono" placeholder="u0_a435">
+        <label for="target-user" class="field-label">SSH Username (leave blank for ADB)</label>
+        <input id="target-user" type="text" name="user" value="{% if target and target.platform != 'android-adb' %}{{ target.user }}{% endif %}" class="field font-mono" placeholder="u0_a435">
       </div>
     </div>
 
+    {% endif %}
+
+    {% if not is_edit or target.platform == 'android-adb' %}
+    <div>
+      <label for="target-adb-serial" class="field-label">Android USB serial (ADB only)</label>
+      <input id="target-adb-serial" type="text" name="adb_serial" value="{% if target %}{{ target.adb_serial }}{% endif %}" {% if is_edit %}readonly{% endif %} class="field font-mono" maxlength="128">
+      <p class="field-help">Select Android ADB, leave SSH fields blank, and use the exact serial from the appliance's local adb devices -l after physical authorization. Wi-Fi is not supported.</p>
+    </div>
+    {% endif %}
+
+    {% if not is_edit or target.platform != 'android-adb' %}
     <div>
       <label for="target-ssh-alias" class="field-label">SSH Config Alias (optional)</label>
       <input id="target-ssh-alias" type="text" name="ssh_alias" value="{% if target %}{{ target.ssh_alias }}{% endif %}" class="field font-mono" placeholder="termux-local" aria-describedby="target-ssh-alias-help">
@@ -75,9 +91,10 @@
       <p id="target-privilege-policy-help" class="field-help">Controls use of verified elevated capabilities on this Target. A client still needs both trusted shell access and an explicit <code>target_admin</code> grant; wildcard grants do not silently gain this capability. Enabling <code>always_allow</code> requires a separate re-authenticated confirmation.</p>
     </div>
 
+    {% endif %}
     <div class="flex items-center gap-2 pt-2">
       <input type="checkbox" id="enabled" name="enabled" class="rounded bg-slate-900 border-slate-800 text-indigo-600 focus:ring-indigo-500" {% if not target or target.enabled %}checked{% endif %}>
-      <label for="enabled" class="text-xs text-slate-300">Target Host is Enabled</label>
+      <label for="enabled" class="text-xs text-slate-300">Target is Enabled</label>
     </div>
 
     <div class="flex flex-col-reverse gap-3 border-t border-slate-800 pt-5 sm:flex-row sm:justify-end">
@@ -86,7 +103,18 @@
     </div>
   </form>
 
-  {% if is_edit %}
+  {% if is_edit and target.platform == 'android-adb' %}
+  <section class="card space-y-3 p-4 sm:p-6">
+    <h2 class="text-lg font-semibold text-white">Android USB diagnostics</h2>
+    <p class="field-help">Only an authorized USB connection is supported. Device identity and transport type cannot be changed in place. No SSH Projects, elevation, shell or APK installation. Use an exact Target android_status grant.</p>
+    <form method="POST" action="{{ url_for('admin.target_test', target.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="return_to" value="edit">
+      <button type="submit" class="btn-secondary">Check Connection</button>
+    </form>
+  </section>
+  {% endif %}
+  {% if is_edit and target.platform != 'android-adb' %}
   <section class="card space-y-5 p-4 sm:p-6" aria-labelledby="privilege-heading">
     <div>
       <h2 id="privilege-heading" class="text-lg font-semibold text-white">Administrative Privileges</h2>

@@ -74,6 +74,7 @@ run_profile(){
       systemd-analyze --version
       (cd mcp-adapter && go test -race -count=1 ./... &&
         go test -run '^$' -fuzz '^FuzzParseServiceStates$' -fuzztime=10s -parallel=2 ./internal/core &&
+        go test -run '^$' -fuzz '^FuzzSelectADBDevice$' -fuzztime=10s -parallel=2 ./internal/remote &&
         go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...)
       shellcheck --severity=warning install.sh scripts/*.sh config/systemd/mcp-gateway-network-recovery
       systemd-analyze verify config/systemd/*.service config/systemd/*.timer config/systemd/*.target

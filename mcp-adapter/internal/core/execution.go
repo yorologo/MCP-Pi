@@ -273,6 +273,10 @@ func (c *Core) RunCommand(
 		return errorResponse("run_command", "TARGET_NOT_FOUND", fmt.Sprintf("Target '%s' is not configured", targetID), requestID, targetID, projectID, started)
 	}
 
+	if target.Platform == registry.AndroidADBPlatform {
+		return errorResponse("run_command", "TRANSPORT_UNSUPPORTED", "ADB diagnostic targets do not support SSH execution", requestID, targetID, projectID, started)
+	}
+
 	if strings.TrimSpace(projectID) == "" {
 		return errorResponse("run_command", "INVALID_ARGUMENTS", "Trusted target shell requires an explicit project scope for authorization and audit", requestID, targetID, projectID, started)
 	}
@@ -471,6 +475,10 @@ func (c *Core) RunTask(
 			return errorResponse("run_task", "TARGET_DISABLED", fmt.Sprintf("Target '%s' is disabled", targetID), requestID, targetID, projectID, started)
 		}
 		return errorResponse("run_task", "TARGET_NOT_FOUND", fmt.Sprintf("Target '%s' is not configured", targetID), requestID, targetID, projectID, started)
+	}
+
+	if target.Platform == registry.AndroidADBPlatform {
+		return errorResponse("run_task", "TRANSPORT_UNSUPPORTED", "ADB diagnostic targets do not support SSH execution", requestID, targetID, projectID, started)
 	}
 
 	project, err := c.store.GetProject(ctx, targetID, projectID, false)

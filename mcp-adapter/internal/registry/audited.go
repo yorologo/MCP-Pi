@@ -111,7 +111,7 @@ func (s *Store) UpdateTargetEndpointAudited(
 		res, err := tx.ExecContext(ctx, `
 UPDATE targets
 SET host = ?, port = ?
-WHERE id = ? AND host = ? AND port = ?
+WHERE id = ? AND host = ? AND port = ? AND platform <> 'android-adb'
 `, newHost, newPort, targetID, expectedHost, expectedPort)
 		if err != nil {
 			return fmt.Errorf("update target endpoint: %w", err)

@@ -18,6 +18,10 @@ MCP-Pi follows **KISS + Reuse First + Least Privilege + Deny by Default + Fail C
 - root-owned runtime with service-owned mutable state;
 - no runtime fallback when Core/Registry state is unavailable.
 
+## Optional Android ADB diagnostics
+
+The development version introduces Android USB diagnostic Targets alongside existing SSH/Termux Targets. It does not require Shizuku or Termux on the Android device for `android_status`. An explicitly installed and authorized local ADB host daemon is required. Follow [Android USB diagnostics](docs/configuration.md#android-usb-diagnostics) after the version is released. Existing installations do not enable ADB automatically.
+
 ## Quick start
 
 ### 1. Obtain MCP-Pi
