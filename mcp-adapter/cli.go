@@ -520,9 +520,36 @@ func cmdSetup(args []string) int {
 	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
 	adminUser := fs.String("admin-user", "admin", "Admin username to configure")
 	passwordStdin := fs.Bool("password-stdin", false, "Read password from stdin")
+	check := fs.Bool("check", false, "Check whether an enabled Admin exists without changing credentials (exit 3 if required)")
 	dbFlag := fs.String("db", "", "Path to SQLite database")
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+
+	if *check {
+		if *passwordStdin || fs.NArg() != 0 {
+			fmt.Fprintln(os.Stderr, "[ERROR] setup -check cannot change credentials or accept positional arguments")
+			return 2
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		store, err := registry.OpenReadOnlyStore(ctx, resolveDBPath(*dbFlag))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[ERROR] Cannot inspect Admin bootstrap: %v\n", err)
+			return 1
+		}
+		defer store.Close()
+		enabled, err := store.HasEnabledAdmin(ctx)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[ERROR] Cannot inspect Admin bootstrap: %v\n", err)
+			return 1
+		}
+		if enabled {
+			fmt.Println("bootstrap=complete")
+			return 0
+		}
+		fmt.Println("bootstrap=required")
+		return 3
 	}
 
 	fmt.Println("==================================================")
@@ -601,18 +628,12 @@ func cmdSetup(args []string) int {
 		}
 	}
 
-	admins, err := store.ListAdminUsers(ctx)
+	enabledAdmin, err := store.HasEnabledAdmin(ctx)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[ERROR] Failed to verify Admin users: %v\n", err)
 		return 1
 	}
-	enabledAdmins := 0
-	for _, user := range admins {
-		if user.Enabled {
-			enabledAdmins++
-		}
-	}
-	if enabledAdmins == 0 {
+	if !enabledAdmin {
 		fmt.Fprintln(os.Stderr, "[ERROR] Setup is incomplete: no enabled Admin user exists.")
 		return 1
 	}
@@ -627,12 +648,10 @@ func cmdSetup(args []string) int {
 		return rc
 	}
 
-	host, _ := os.Hostname()
-	if host == "" {
-		host = "localhost"
-	}
 	fmt.Println("\nSetup baseline complete.")
-	fmt.Printf("Admin Console: http://%s/\n", host)
+	fmt.Println("Admin Console (default local bind): http://127.0.0.1/")
+	fmt.Println("Remote workstation: ssh -N -L 127.0.0.1:8080:127.0.0.1:80 USER@APPLIANCE")
+	fmt.Println("Keep SSH open and visit http://127.0.0.1:8080/; adjust the destination port if deliberately overridden.")
 	fmt.Println("Next: sign in to Admin Console and add the first Target, Project, client and grant.")
 	fmt.Println("Security defaults keep structured writes and trusted Target shell disabled until explicitly enabled.")
 	return 0

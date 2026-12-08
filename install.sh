@@ -665,18 +665,27 @@ as_service "$INSTALL_DIR/bin/mcp-gateway" doctor -db "$DB_PATH"
 
 echo "[9/9] Initial admin bootstrap..."
 BOOTSTRAP_STATE=complete
-if [ "$RUN_SETUP" -eq 1 ] && [ -t 0 ]; then
-    as_service "$INSTALL_DIR/bin/mcp-gateway" setup -db "$DB_PATH" || fail "initial setup did not complete"
-else
-    if [ "$FRESH_REGISTRY" -eq 1 ] && [ -s "$BOOTSTRAP_TOKEN" ]; then
-        echo "      Initial Web setup: http://127.0.0.1/setup"
-        echo "      Bootstrap token: sudo cat $BOOTSTRAP_TOKEN"
-        echo "      The token expires after 15 minutes and is deleted after successful setup."
+bootstrap_rc=0
+as_service "$INSTALL_DIR/bin/mcp-gateway" setup -check -db "$DB_PATH" >/dev/null || bootstrap_rc=$?
+case "$bootstrap_rc" in
+    0) echo "      Admin already configured; credentials unchanged." ;;
+    3)
         BOOTSTRAP_STATE=required
-    else
-        echo "      Run: sudo -u ${SERVICE_USER} mcp-gateway setup -db ${DB_PATH}"
-    fi
-fi
+        if [ "$RUN_SETUP" -eq 1 ] && [ -t 0 ]; then
+            as_service "$INSTALL_DIR/bin/mcp-gateway" setup -db "$DB_PATH" || fail "initial setup did not complete"
+            as_service "$INSTALL_DIR/bin/mcp-gateway" setup -check -db "$DB_PATH" >/dev/null || fail "Admin setup could not be verified"
+            BOOTSTRAP_STATE=complete
+        else
+            if [ "$FRESH_REGISTRY" -eq 1 ] && [ -s "$BOOTSTRAP_TOKEN" ]; then
+                echo "      Initial Web setup: http://127.0.0.1/setup"
+                echo "      Bootstrap token: sudo cat $BOOTSTRAP_TOKEN"
+                echo "      The token expires after 15 minutes and is deleted after successful setup."
+            fi
+            echo "      Local setup: sudo -u ${SERVICE_USER} mcp-gateway setup -db ${DB_PATH}"
+        fi
+        ;;
+    *) fail "could not verify Admin bootstrap state" ;;
+esac
 
 trap - 0 HUP INT TERM
 echo "INSTALL_VERIFIED"

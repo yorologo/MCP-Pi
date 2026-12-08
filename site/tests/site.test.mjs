@@ -416,9 +416,11 @@ test("public copy does not invent immutable audits, a license, or SSE transport"
 
 test("installation checks the published bundle and never invents a desktop client configuration", () => {
   assert.doesNotMatch(html, /latest\/download\/MCP-Pi-linux-armv6|"args": \["--client"/);
-  assert.match(html, /MCP-Pi-1\.6\.11-linux-armv6-5172705639d8\.tar\.gz\.sha256/);
-  assert.match(html, /sha256sum -c MCP-Pi-1\.6\.11-linux-armv6-5172705639d8\.tar\.gz\.sha256/);
+  assert.match(html, /MCP-Pi-1\.6\.16-linux-armv6-dbeaf5eadcad\.tar\.gz\.sha256/);
+  assert.match(html, /sha256sum -c MCP-Pi-1\.6\.16-linux-armv6-dbeaf5eadcad\.tar\.gz\.sha256/);
   assert.match(html, /tar -xzf/);
+  assert.match(html, /sha256sum -c SHA256SUMS/);
+  assert.match(html, /INSTALL_VERIFIED/);
   assert.match(html, /README.md/);
 });
 

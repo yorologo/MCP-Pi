@@ -6,6 +6,7 @@ All notable user-visible changes are documented here. Immutable Git tags/GitHub 
 
 ## 1.6.17
 
+- Clarify the verified installation, first Admin access, read-only onboarding and operational recovery journey. Distinguish local Core availability from MCP transport readiness and guide large maintenance through the existing bounded CLI. Refresh the public guide to a verified published bundle.
 - Share release certification gates between local trusted hosts and GitHub Actions, verifying exact-SHA evidence before publication. Share one audited Tailwind lockfile across Admin and the public site; update vulnerable development-only PostCSS selector and source-map dependencies (GHSA-rj75-hqrm-r3gf, GHSA-68fv-2mgg-jv7q).
 - Bound the installer rollback backup with an explicit three-minute CLI budget; preserve the 60-second manual default and fail closed before activation. Identify copy and inspection failures separately.
 

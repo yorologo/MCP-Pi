@@ -33,6 +33,19 @@
     </div>
   </div>
 
+  {% if show_first_steps %}
+  <section class="card space-y-3 p-4 sm:p-5" aria-labelledby="first-steps-heading">
+    <h2 id="first-steps-heading" class="text-base font-semibold text-white">First steps</h2>
+    <p class="text-sm text-slate-400">Configure a minimal read-only path before enabling writes or shell. Configuration alone does not prove reachability or access.</p>
+    <ol class="space-y-2 text-sm text-slate-300">
+      <li>1. <a class="text-indigo-400 underline" href="{{ url_for('admin.targets_list') }}">Targets</a>: add a Target, verify its SSH host key and check connection.</li>
+      <li>2. <a class="text-indigo-400 underline" href="{{ url_for('admin.projects_list') }}">Projects</a>: choose a narrow Project root.</li>
+      <li>3. <a class="text-indigo-400 underline" href="{{ url_for('admin.clients_list') }}">AI Clients</a>: register the client, grant minimal access and use Check Effective Access.</li>
+      <li>4. <a class="text-indigo-400 underline" href="{{ url_for('admin.system_view') }}">System</a>: review health and verify a live health call from the intended client.</li>
+    </ol>
+  </section>
+  {% endif %}
+
   <!-- Metric Cards -->
   <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
     <div class="card p-5">
@@ -88,10 +101,13 @@
                 {% if act.target_id %}{{ act.target_id }}{% if act.project_id %} / {{ act.project_id }}{% endif %}{% else %}&mdash;{% endif %}
               </td>
               <td class="py-2 px-3">
-                {% if act.success %}
+                {% if act.result == 'ATTEMPT' %}
+                  <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-900 text-slate-300 border border-slate-700">ATTEMPT</span>
+                {% elif act.success %}
                   <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-950 text-emerald-300 border border-emerald-800">PASS</span>
                 {% else %}
-                  <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-950 text-rose-300 border border-rose-800">DENY</span>
+                  <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-950 text-rose-300 border border-rose-800">FAILED</span>
+                  {% if act.error_code %}<span class="text-[10px] font-mono text-rose-400">{{ act.error_code }}</span>{% endif %}
                 {% endif %}
               </td>
             </tr>
@@ -130,17 +146,17 @@
           {% endif %}
         </div>
         <div class="pt-2 border-t border-slate-800/80">
-          <div class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-2">MCP Protocol Adapter</div>
+          <div class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-2">Core and MCP transport</div>
           <div class="space-y-1.5">
             <div class="flex justify-between">
-              <span class="text-slate-400">MCP Adapter</span>
-              {% if mcp_ready %}
+              <span class="text-slate-400">Local Core</span>
+              {% if core_ready %}
                 <span class="font-mono text-emerald-400 font-semibold flex items-center gap-1">
-                  <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span> READY
+                  <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span> AVAILABLE
                 </span>
               {% else %}
                 <span class="font-mono text-slate-500 flex items-center gap-1">
-                  <span class="w-1.5 h-1.5 rounded-full bg-slate-500"></span> NOT READY
+                  <span class="w-1.5 h-1.5 rounded-full bg-slate-500"></span> UNAVAILABLE
                 </span>
               {% endif %}
             </div>
@@ -150,15 +166,16 @@
             </div>
             <div class="flex justify-between">
               <span class="text-slate-400">Transport</span>
-              <span class="font-mono text-slate-300">Streamable HTTP (stdio)</span>
+              <span class="font-mono text-slate-300">Streamable HTTP / stdio client</span>
             </div>
             <div class="flex justify-between">
-              <span class="text-slate-400">Bind</span>
+              <span class="text-slate-400">Default MCP bind</span>
               <span class="font-mono text-slate-300">127.0.0.1:8090</span>
             </div>
           </div>
         </div>
       </div>
+      <p class="text-xs text-slate-400">Local Core health does not test the MCP listener, tunnel or client. Use System diagnostics and a live client call to verify the full path.</p>
       <div class="pt-2">
         <a href="{{ url_for('admin.settings_view') }}" class="block text-center py-2 px-3 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-xs font-medium text-slate-200 transition">
           Emergency Controls &rarr;

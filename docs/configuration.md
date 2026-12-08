@@ -16,9 +16,9 @@ Runtime files are root-owned. Mutable daemon state belongs to the `mcp-gateway` 
 
 Admin binds to loopback by default. From a remote workstation use an SSH forward:
 
-    ssh -L 8080:127.0.0.1:80 <user>@<appliance>
+    ssh -N -L 127.0.0.1:8080:127.0.0.1:80 USER@APPLIANCE
 
-Then open `http://127.0.0.1:8080/`.
+Replace USER and APPLIANCE with your SSH login and host, keep the tunnel open, and visit `http://127.0.0.1:8080/`. For a fresh Web bootstrap visit `/setup`, privately retrieve the token using the installer's printed command, and choose a password. For an expired token use CLI setup below; do not expose Admin to solve a bootstrap failure.
 
 A fresh non-interactive install exposes `/setup` only while no enabled Admin exists and a valid one-time bootstrap token is present. Successful Web or CLI setup removes the token.
 
@@ -121,7 +121,7 @@ Complete the base MCP-Pi path before configuring any external AI client:
 
 External integrations are optional. MCP-Pi installs their systemd units, but it does not invent provider credentials, buy/configure domains or silently install provider-owned tunnel binaries. A missing external prerequisite is a stop condition, not a reason to weaken the local security model.
 
-Never store MCP bearer tokens, tunnel credentials, OAuth client secrets or private SSH keys in Git. Start with a read-only capability such as `health`, verify the complete path, and broaden Grants only when needed.
+Never store MCP bearer tokens, tunnel credentials, OAuth client secrets or private SSH keys in Git. Start with the minimum capability needed for the `health` tool (the explicit `health` grant); it does not grant general Project read access. Verify the complete path, then add a scoped `read` Grant only when needed.
 
 | Client | External prerequisites | Local optional services | Final acceptance |
 | --- | --- | --- | --- |

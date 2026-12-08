@@ -171,7 +171,9 @@ If acceptance fails after activation, rollback remains the installer's responsib
 
 ## Production acceptance
 
-Source/CI PASS is not production PASS. Verify, as applicable:
+Source/CI PASS is not production PASS. For operator-facing changes, walk the documented download/checksum, install, bootstrap, least-privilege configuration, live client call, audit, maintenance and recovery journey. Verify actual commands, links, exit statuses and the published asset names. Use fresh synthetic Registries to exercise incomplete setup and unavailable data; distinguish local Core health from transport and effective client access. Do not claim visual or full installation acceptance from template tests alone.
+
+Verify, as applicable:
 
 For bulk Registry maintenance changes, measure synthetic data matching the observed backlog on the destination architecture. Separate fixture creation from the real operation deadline, record each phase and verify backup coverage and atomic audit evidence. Verify the test filesystem and available memory first: use a private disk-backed temporary directory on the destination filesystem type for storage benchmarks, not a RAM-backed /tmp. Small tmpfs tests prove functional behavior only; they do not establish disk latency or memory headroom. A local or CI pass does not establish an ARMv6 latency budget. Stop repeated physical stress runs when unrelated control-plane requests time out; do not extend production deadlines merely to hide a failed test.
 

@@ -14,7 +14,7 @@ Include remote Target reachability when needed:
 
     sudo -u mcp-gateway mcp-gateway doctor --check-targets
 
-A running process is not readiness evidence. Doctor is the normal appliance verdict; MCP `/ready` proves initialized Core/Registry for traffic.
+A running process is not readiness evidence. The Dashboard reports local Core availability, not an MCP network probe. Doctor is the normal appliance verdict; MCP `/ready` proves initialized Core/Registry for traffic. For external access, verify a live client call separately.
 
 ## Start, stop and restart
 
@@ -50,7 +50,7 @@ A remote command/task that exits non-zero is an execution error. MCP-Pi preserve
 
 ## Backup
 
-Canonical Registry backup:
+Canonical Registry backup (use a private destination and verify the success result before relying on it):
 
     sudo -u mcp-gateway mcp-gateway backup
 
@@ -63,6 +63,8 @@ This uses SQLite online backup and records verification evidence. Backup copies 
 Maintenance creates a verified Registry backup, rotates only MCP-Pi-managed backup classes, protects the snapshot referenced by the active installer rollback set, runs Doctor including the required live SQLite integrity check and requires its final audit record before reporting success. Unknown/manual backup names are not pruned. Concurrent maintenance is rejected by a process-independent lock. Activity retention is applied only during maintenance, after a verified SQLite backup covers the pre-backup activity cutoff. The current configured retention is validated and each deletion batch (at most 1,000 rows) and its audit event commit atomically. A later failed batch cannot undo previously committed batches; failure responses report committed progress and do not claim maintenance completion. A subsequent maintenance run creates a new verified backup before continuing. The retention policy is read again in each write transaction. New activity beyond the cutoff is preserved; the retention count is a target, not a hard cap between maintenance runs. Backups remain subject to the documented rotation; export required long-term evidence separately. No automatic VACUUM is performed. CLI maintenance reports the number of removed activity rows; its final audit record also includes this count. Writable Registry connections reserve the writer at explicit transaction start, avoiding read-to-write lock upgrades under contention. The existing five-second SQLite busy timeout and journal mode remain unchanged.
 
 The CLI defaults to 60 seconds and accepts an explicit bounded `-timeout` up to 3m. Scheduled maintenance requests 3m at Nice=5 and has a 210-second systemd start cap. This separates the scheduled backlog budget from interactive HTTP (Admin backup/maintenance 25s; MCP backup/maintenance 55s), without raising global HTTP write deadlines. Retention reserves five seconds of its caller's deadline for final audit and response; native I/O may still take longer to unwind. CLI and the final audit include phase timings. These budgets are configuration limits, not a guarantee of completion.
+
+For a large Registry or accumulated audit records, use scheduled maintenance or run `sudo -u mcp-gateway mcp-gateway maintenance -timeout 3m` locally. For a large manual backup use `backup -timeout 3m`. A timeout or partial result is not a completed maintenance run; inspect the maintenance journal/Activity before retrying. Do not repeatedly click the Admin action or raise HTTP limits.
 
 The maintenance timer is part of the appliance lifecycle; the maintenance oneshot itself is not restart-coupled to `mcp-gateway.target`.
 
@@ -112,9 +114,11 @@ The command reports measurements from the current execution. Development-host re
 
 When performance matters, separate in-process Core latency from MCP HTTP overhead and SSH/network/Target execution, and record the exact deployed commit/hardware/configuration with the result.
 
-Development Registry microbenchmarks: from `mcp-adapter`, run `go test -run '^$' -bench 'Benchmark(HealthSnapshot|ListTargets)$' -benchmem -count=3 ./internal/registry`. Use the same fixture, hardware and settings for comparisons. A race detector or active fuzz campaign unsupported by a development host must run on a supported CI host; seed-case tests alone are not active fuzzing.
+Development Registry microbenchmarks: from `mcp-adapter`, run `go test -run '^$' -bench 'Benchmark(HealthSnapshot|ListTargets)$' -benchmem -count=3 ./internal/registry`. Use the same fixture, hardware and settings for comparisons. A race detector or active fuzz campaign unsupported by a development host must run on a supported validation host; seed-case tests alone are not active fuzzing.
 
 ## Update
+
+For the published v1.6.16 release, an update on a busy or large Registry can stop at the required pre-install backup deadline. This is a safe refusal, not proof of installation. Do not bypass it. The explicit extended installer backup budget is part of the v1.6.17 candidate; use it only after that version is officially released.
 
 Normal user/operator updates use the same installer as first installation:
 

@@ -684,6 +684,13 @@ func (s *Store) UpdateAdminLogin(ctx context.Context, username string) error {
 	return err
 }
 
+// HasEnabledAdmin checks bootstrap state without reading password hashes.
+func (s *Store) HasEnabledAdmin(ctx context.Context) (bool, error) {
+	var enabled bool
+	err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM admin_users WHERE enabled = 1)").Scan(&enabled)
+	return enabled, err
+}
+
 func (s *Store) ListAdminUsers(ctx context.Context) ([]AdminUser, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT username, password_hash, enabled, created_at, last_login FROM admin_users ORDER BY username")
 	if err != nil {

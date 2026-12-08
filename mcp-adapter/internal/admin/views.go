@@ -206,19 +206,6 @@ func safeLocalRedirect(val string) string {
 
 const bootstrapTokenTTL = 15 * time.Minute
 
-func (s *Server) hasEnabledAdmin(ctx context.Context) (bool, error) {
-	admins, err := s.cfg.Store.ListAdminUsers(ctx)
-	if err != nil {
-		return false, err
-	}
-	for _, user := range admins {
-		if user.Enabled {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
 func (s *Server) readBootstrapToken() (string, error) {
 	info, err := os.Lstat(s.cfg.BootstrapTokenFile)
 	if err != nil {
@@ -245,7 +232,7 @@ func (s *Server) readBootstrapToken() (string, error) {
 }
 
 func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
-	hasAdmin, err := s.hasEnabledAdmin(r.Context())
+	hasAdmin, err := s.cfg.Store.HasEnabledAdmin(r.Context())
 	if err != nil {
 		http.Error(w, "Failed to inspect Admin bootstrap state.", http.StatusInternalServerError)
 		return
@@ -309,7 +296,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	sess := getSession(r)
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		if sess.Username == "" {
-			hasAdmin, err := s.hasEnabledAdmin(r.Context())
+			hasAdmin, err := s.cfg.Store.HasEnabledAdmin(r.Context())
 			if err != nil {
 				http.Error(w, "Failed to inspect Admin state.", http.StatusInternalServerError)
 				return
@@ -480,7 +467,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	mcpReady := s.cfg.Core.Health(ctx, "").OK
+	coreReady := s.cfg.Core.Health(ctx, "").OK
 
 	s.render(w, r, "dashboard.html", pongo2.Context{
 		"gateway_enabled":          gatewayEnabled,
@@ -492,6 +479,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		"total_projects":           totalProjects,
 		"projects_available":       projectsErr == nil,
 		"total_clients":            totalClients,
+		"show_first_steps":         targetsErr == nil && projectsErr == nil && clientsErr == nil && (enabledTargets == 0 || totalProjects == 0 || totalClients == 0),
 		"clients_available":        clientsErr == nil,
 		"total_requests":           totalRequests,
 		"activity_count_available": activityCountErr == nil,
@@ -499,7 +487,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		"activity_available":       recentActivityErr == nil,
 		"timezone":                 timezoneName,
 		"uptime_sec":               getUptimeSec(),
-		"mcp_ready":                mcpReady,
+		"core_ready":               coreReady,
 		"mcp_protocol":             buildinfo.MCPProtocol,
 		"section":                  "dashboard",
 	})

@@ -371,3 +371,40 @@ func TestCLIBackupRejectsInvalidBudgetBeforeDatabaseAccess(t *testing.T) {
 		}
 	}
 }
+
+func TestCLISetupCheckReportsActualEnabledAdminWithoutMutation(t *testing.T) {
+	dbPath := createSeededCLIDatabase(t)
+	ctx := context.Background()
+	store, err := registry.OpenStore(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	args := []string{"-check", "-db", dbPath}
+	if rc := cmdSetup(args); rc != 3 {
+		t.Fatalf("empty admin rc=%d", rc)
+	}
+	if err := store.SetAdminPassword(ctx, "custom-admin", "original-hash"); err != nil {
+		t.Fatal(err)
+	}
+	if rc := cmdSetup(args); rc != 0 {
+		t.Fatalf("enabled custom admin rc=%d", rc)
+	}
+	if _, err := store.DB().ExecContext(ctx, "UPDATE admin_users SET enabled=0"); err != nil {
+		t.Fatal(err)
+	}
+	if rc := cmdSetup(args); rc != 3 {
+		t.Fatalf("disabled admin rc=%d", rc)
+	}
+	user, err := store.GetAdminUser(ctx, "custom-admin")
+	if err != nil || user == nil || user.Enabled {
+		t.Fatalf("check changed admin state: %v", err)
+	}
+	missing := filepath.Join(t.TempDir(), "missing.db")
+	if rc := cmdSetup([]string{"-check", "-db", missing}); rc != 1 {
+		t.Fatalf("missing registry rc=%d", rc)
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatalf("unexpected registry creation: %v", err)
+	}
+}

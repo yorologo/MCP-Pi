@@ -22,7 +22,16 @@ MCP-Pi follows **KISS + Reuse First + Least Privilege + Deny by Default + Fail C
 
 ### 1. Obtain MCP-Pi
 
-For the reference Raspberry Pi appliance, prefer an official GitHub Release bundle because it already contains the Linux ARMv6 binary and does not require a compiler.
+For the reference Raspberry Pi appliance, use an official [GitHub Release](https://github.com/yorologo/MCP-Pi/releases) bundle. It includes the Linux ARMv6 binary and does not require a compiler. On the appliance, check `uname -m` and use a compatible binary on a Linux host running systemd. The published ARMv6 bundle is not a Windows or Android installer.
+
+Download the matching `.tar.gz` and `.tar.gz.sha256` assets from the **same release**, into a new private directory. In that directory, replace the example filenames below with the exact downloaded names:
+
+    bundle='REPLACE_WITH_DOWNLOADED_ARCHIVE.tar.gz'
+    sha256sum -c "$bundle.sha256" && tar -xzf "$bundle"
+    # Enter the extracted MCP-Pi version directory, then:
+    sha256sum -c SHA256SUMS
+
+Run each command only after the previous one succeeds. A checksum verifies integrity, not an independent signature. Do not execute an unverified archive or use a source archive as a compiled release.
 
 For development or a machine with Go already installed:
 
@@ -35,7 +44,7 @@ A source checkout uses the same installer only when a compatible prebuilt gatewa
 
     sudo ./install.sh
 
-The installer validates preconditions, installs the runtime, creates or explicitly migrates the Registry, installs systemd units, starts the canonical `mcp-gateway.target` and runs Doctor.
+The installer validates preconditions, installs the runtime, creates or explicitly migrates the Registry, installs systemd units, starts the canonical `mcp-gateway.target` and runs Doctor. Require `INSTALL_VERIFIED` before continuing. If it fails, stop and follow [Recovery](docs/recovery.md); do not bypass rollback protection. Installation is not proof of client connectivity. The installer reports `bootstrap=complete` or `bootstrap=required` separately. For a read-only check use `sudo -u mcp-gateway mcp-gateway setup -check` (exit 3 means setup is required).
 
 Optional non-mutating candidate validation:
 
@@ -47,7 +56,9 @@ A successful candidate-only check emits `CANDIDATE_CHECK=PASS`; it is not proof 
 
 A fresh interactive install can configure Admin directly. A fresh non-interactive install creates a private, 15-minute one-time token for `/setup` and prints only the local token-file path.
 
-Local first-time setup:
+For Web setup, keep the token private, read it on the appliance using the token-file command printed by the installer, and enter it at `/setup` through the local or forwarded Admin address. If it expires, use local CLI setup instead.
+
+Local first-time setup (also the recovery path for an expired token):
 
     sudo -u mcp-gateway mcp-gateway setup
 
@@ -55,9 +66,9 @@ Interactive first-time setup asks for the password twice. If an Admin already ex
 
 Admin binds to loopback by default. From another machine, use an SSH port forward instead of exposing Admin unnecessarily:
 
-    ssh -L 8080:127.0.0.1:80 <user>@<appliance>
+    ssh -N -L 127.0.0.1:8080:127.0.0.1:80 USER@APPLIANCE
 
-Then open `http://127.0.0.1:8080/`.
+Replace USER and APPLIANCE with your SSH login and host; keep the SSH session open. Then open `http://127.0.0.1:8080/` (or `/setup` for a fresh Web bootstrap). Use the appliance itself for `http://127.0.0.1/`. If Admin has a deliberate port override, forward to that port.
 
 ### 4. Minimal configuration
 
@@ -76,7 +87,7 @@ Fresh Registry defaults keep structured writes and trusted shell disabled.
     sudo -u mcp-gateway mcp-gateway status
     sudo -u mcp-gateway mcp-gateway doctor
 
-Use `doctor --check-targets` when remote Target reachability must participate in the verdict.
+Use `doctor --check-targets` when remote Target reachability must participate in the verdict. Review warnings rather than treating a configured Target as reachable. Then follow [Connecting AI clients](docs/configuration.md#connecting-ai-clients) and request live `health` through the chosen client. Confirm the response comes from your gateway, then perform an authorized read of a test Project and inspect Activity. Keep writes and shell disabled until needed. A healthy service, configured grants and live client access are distinct milestones.
 
 ## Normal operation
 

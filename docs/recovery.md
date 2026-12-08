@@ -24,7 +24,7 @@ Run:
 
     ./install.sh --check
 
-Read the first explicit error. This checks candidate integrity/contract only; the real installer separately validates host preconditions.
+Read the first explicit error. This checks candidate integrity/contract only; the real installer separately validates host preconditions. Do not continue without a successful check if you chose to run it.
 
 ### Registry schema is not current
 
@@ -46,6 +46,14 @@ Admin binds to loopback by default. Verify the SSH port forward, then inspect:
 
     systemctl status mcp-gateway-admin
     journalctl -u mcp-gateway-admin
+
+### Initial Web setup token expired or unavailable
+
+Use the local CLI on the appliance:
+
+    sudo -u mcp-gateway mcp-gateway setup
+
+If an Admin is configured but disabled or credentials were lost, use the documented deliberate credential-recovery path in [configuration.md](configuration.md). Do not recreate bootstrap credentials or expose Admin on the LAN to work around this failure.
 
 ### MCP /ready fails
 

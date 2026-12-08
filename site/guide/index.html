@@ -106,12 +106,12 @@
           <p class="text-base sm:text-lg text-slate-600 dark:text-slate-300" data-i18n="guide-subtitle">Usa un paquete publicado compatible y completa el bootstrap antes de conectar clientes.</p>
         </div>
 
-        <p class="text-center mb-8"><a class="text-indigo-700 dark:text-indigo-300 underline" href="https://github.com/yorologo/MCP-Pi/blob/main/README.md" data-i18n="guide-check">Consulta requisitos y versiones publicadas</a> · <a class="underline" href="https://github.com/yorologo/MCP-Pi/releases/tag/v1.6.11">v1.6.11</a></p>
+        <p class="text-center mb-8"><a class="text-indigo-700 dark:text-indigo-300 underline" href="https://github.com/yorologo/MCP-Pi/blob/main/README.md" data-i18n="guide-check">Consulta requisitos y versiones publicadas</a> · <a class="underline" href="https://github.com/yorologo/MCP-Pi/releases/tag/v1.6.16">v1.6.16</a></p>
         <!-- System Requirements Box -->
         <div class="max-w-4xl mx-auto mb-12 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
           <h2 class="text-lg font-bold text-slate-900 dark:text-white mb-3" data-i18n="guide-req-heading">Requisitos Verificados</h2>
           <ul class="space-y-2 text-sm text-slate-600 dark:text-slate-300 list-disc list-inside">
-            <li data-i18n="guide-req-1">Paquete publicado de referencia: Linux ARMv6 (v1.6.11). Otras arquitecturas requieren un binario compatible o compilación desde código con Go.</li>
+            <li data-i18n="guide-req-1">Paquete publicado de referencia: Linux ARMv6 (v1.6.16). Otras arquitecturas requieren un binario compatible o compilación desde código con Go.</li>
             <li data-i18n="guide-req-2">Host Linux con systemd y permisos administrativos. Revisa las precondiciones del instalador; no todas las distribuciones han sido validadas.</li>
             <li data-i18n="guide-req-3">Herramientas del sistema, curl, tar, sha256sum y cliente OpenSSH. El paquete incluye SQLite en Go; no requiere Python, Node ni compilador.</li>
           </ul>
@@ -123,10 +123,10 @@
           <!-- Step 1 -->
           <div class="p-6 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
             <h2 class="text-base font-bold text-slate-900 dark:text-white mb-2" data-i18n="guide-step1-title">1. Descargar la release oficial</h2>
-            <p class="text-sm text-slate-600 dark:text-slate-400 mb-3" data-i18n="guide-step1-desc">Ejemplo fijado a v1.6.11 / commit 5172705639d8. Descarga paquete y checksum; revisa GitHub Releases para otras versiones.</p>
+            <p class="text-sm text-slate-600 dark:text-slate-400 mb-3" data-i18n="guide-step1-desc">Ejemplo fijado a v1.6.16 / commit dbeaf5eadcad. Descarga paquete y checksum; revisa GitHub Releases para otras versiones.</p>
             <div class="flex flex-col items-stretch gap-3 p-3 rounded-xl bg-slate-900 text-slate-100 text-xs font-mono">
-              <pre class="min-w-0 overflow-x-auto"><code id="cmdStep1">curl --fail --location --remote-name https://github.com/yorologo/MCP-Pi/releases/download/v1.6.11/MCP-Pi-1.6.11-linux-armv6-5172705639d8.tar.gz &amp;&amp;
-curl --fail --location --remote-name https://github.com/yorologo/MCP-Pi/releases/download/v1.6.11/MCP-Pi-1.6.11-linux-armv6-5172705639d8.tar.gz.sha256</code></pre>
+              <pre class="min-w-0 overflow-x-auto"><code id="cmdStep1">curl --fail --location --remote-name https://github.com/yorologo/MCP-Pi/releases/download/v1.6.16/MCP-Pi-1.6.16-linux-armv6-dbeaf5eadcad.tar.gz &amp;&amp;
+curl --fail --location --remote-name https://github.com/yorologo/MCP-Pi/releases/download/v1.6.16/MCP-Pi-1.6.16-linux-armv6-dbeaf5eadcad.tar.gz.sha256</code></pre>
               <button type="button" data-copy-target="cmdStep1" class="text-slate-200 hover:text-white text-xs px-2 py-1 rounded bg-slate-800" data-i18n="demo-copy-btn">Copiar</button>
             </div>
           </div>
@@ -136,9 +136,10 @@ curl --fail --location --remote-name https://github.com/yorologo/MCP-Pi/releases
             <h2 class="text-base font-bold text-slate-900 dark:text-white mb-2" data-i18n="guide-step2-title">2. Verificar checksums SHA256</h2>
             <p class="text-sm text-slate-600 dark:text-slate-400 mb-3" data-i18n="guide-step2-desc">Detente si falla el checksum. Solo después extrae el paquete y entra en su directorio. El checksum comprueba integridad; no es una firma independiente.</p>
             <div class="flex flex-col items-stretch gap-3 p-3 rounded-xl bg-slate-900 text-slate-100 text-xs font-mono">
-              <pre class="min-w-0 overflow-x-auto"><code id="cmdStep2">sha256sum -c MCP-Pi-1.6.11-linux-armv6-5172705639d8.tar.gz.sha256 &amp;&amp;
-tar -xzf MCP-Pi-1.6.11-linux-armv6-5172705639d8.tar.gz &amp;&amp;
-cd MCP-Pi-1.6.11</code></pre>
+              <pre class="min-w-0 overflow-x-auto"><code id="cmdStep2">sha256sum -c MCP-Pi-1.6.16-linux-armv6-dbeaf5eadcad.tar.gz.sha256 &amp;&amp;
+tar -xzf MCP-Pi-1.6.16-linux-armv6-dbeaf5eadcad.tar.gz &amp;&amp;
+cd MCP-Pi-1.6.16 &amp;&amp;
+sha256sum -c SHA256SUMS</code></pre>
               <button type="button" data-copy-target="cmdStep2" class="text-slate-200 hover:text-white text-xs px-2 py-1 rounded bg-slate-800" data-i18n="demo-copy-btn">Copiar</button>
             </div>
           </div>
@@ -146,7 +147,7 @@ cd MCP-Pi-1.6.11</code></pre>
           <!-- Step 3 -->
           <div class="p-6 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
             <h2 class="text-base font-bold text-slate-900 dark:text-white mb-2" data-i18n="guide-step3-title">3. Ejecutar el instalador canónico</h2>
-            <p class="text-sm text-slate-600 dark:text-slate-400 mb-3" data-i18n="guide-step3-desc">En el directorio extraído, install.sh valida precondiciones y configura servicios, Registry y bootstrap de Admin. Lee el resultado antes de continuar.</p>
+            <p class="text-sm text-slate-600 dark:text-slate-400 mb-3" data-i18n="guide-step3-desc">En el directorio extraído, install.sh valida precondiciones y configura servicios, Registry y bootstrap de Admin. Continúa solo si aparece INSTALL_VERIFIED; el bootstrap y la conexión del cliente se verifican después.</p>
             <div class="flex flex-col items-stretch gap-3 p-3 rounded-xl bg-slate-900 text-slate-100 text-xs font-mono">
               <pre class="min-w-0 overflow-x-auto"><code id="cmdStep3">sudo ./install.sh</code></pre>
               <button type="button" data-copy-target="cmdStep3" class="text-slate-200 hover:text-white text-xs px-2 py-1 rounded bg-slate-800" data-i18n="demo-copy-btn">Copiar</button>
@@ -156,7 +157,7 @@ cd MCP-Pi-1.6.11</code></pre>
           <!-- Step 4 -->
           <div class="p-6 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
             <h2 class="text-base font-bold text-slate-900 dark:text-white mb-2" data-i18n="guide-step4-title">4. Configurar Admin, permisos y cliente</h2>
-            <p class="text-sm text-slate-600 dark:text-slate-400 mb-3" data-i18n="guide-step4-desc">Admin escucha en loopback. Completa el bootstrap según el README, añade Target y clave SSH verificada, Project y grants del cliente. Usa Check Effective Access. ChatGPT y Gemini requieren sus integraciones y credenciales externas; no basta con copiar una ruta local.</p>
+            <p class="text-sm text-slate-600 dark:text-slate-400 mb-3" data-i18n="guide-step4-desc">Admin escucha en loopback. Accede desde otro equipo mediante el túnel SSH documentado en el README. Completa el bootstrap, verifica la clave SSH del Target, añade Project y permisos mínimos del cliente. Usa Check Effective Access y confirma una llamada health real. ChatGPT y Gemini requieren integraciones y credenciales externas.</p>
             <p class="mt-4"><a class="text-indigo-700 dark:text-indigo-300 underline" href="https://github.com/yorologo/MCP-Pi/blob/main/docs/configuration.md" data-i18n="guide-client">Configurar clientes y permisos</a></p>
             <pre class="mt-4 overflow-x-auto rounded-xl bg-slate-900 p-4 text-xs text-slate-100"><code>sudo -u mcp-gateway mcp-gateway status
 sudo -u mcp-gateway mcp-gateway doctor</code></pre>

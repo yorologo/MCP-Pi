@@ -377,7 +377,7 @@ VALUES ('admin', 'update_settings_attempt', 1, 'attempt-row')
 	}
 }
 
-func TestDashboardUsesInProcessCoreHealthForReadiness(t *testing.T) {
+func TestDashboardDistinguishesCoreHealthFromTransport(t *testing.T) {
 	srv, _ := setupTestAdminServer(t)
 	rec := httptest.NewRecorder()
 	srv.handleDashboard(rec, adminTestRequest(http.MethodGet, "/dashboard"))
@@ -385,7 +385,7 @@ func TestDashboardUsesInProcessCoreHealthForReadiness(t *testing.T) {
 		t.Fatalf("dashboard status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	if !strings.Contains(body, "MCP Adapter") || !strings.Contains(body, "READY") {
+	if !strings.Contains(body, "Local Core") || !strings.Contains(body, "AVAILABLE") || !strings.Contains(body, "does not test the MCP listener") {
 		t.Fatalf("dashboard did not report in-process Core readiness: %s", body)
 	}
 }
@@ -808,5 +808,30 @@ func TestAdminFormBoundedAndMiniRevalidation(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if !strings.Contains(rec.Header().Get("Cache-Control"), "no-store") {
 		t.Fatal("sensitive page cache weakened")
+	}
+}
+
+func TestDashboardFirstStepsForEmptyConfiguration(t *testing.T) {
+	srv, store := setupTestAdminServer(t)
+	if _, err := store.DB().Exec("DELETE FROM grants; DELETE FROM projects; DELETE FROM targets; DELETE FROM ai_clients;"); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	srv.handleDashboard(rec, adminTestRequest(http.MethodGet, "/dashboard"))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "First steps") || !strings.Contains(rec.Body.String(), "Check Effective Access") {
+		t.Fatalf("missing onboarding: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestDashboardDistinguishesAttemptAndFailure(t *testing.T) {
+	srv, store := setupTestAdminServer(t)
+	if _, err := store.DB().ExecContext(context.Background(), `INSERT INTO activity(actor,action,success,detail,error_code) VALUES ('admin','update_settings_attempt',1,'attempt',''),('client','run_command',0,'command failed','COMMAND_EXIT_NONZERO')`); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	srv.handleDashboard(rec, adminTestRequest(http.MethodGet, "/dashboard"))
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, ">ATTEMPT<") || !strings.Contains(body, ">FAILED<") || !strings.Contains(body, "COMMAND_EXIT_NONZERO") {
+		t.Fatalf("misleading activity presentation: %d %s", rec.Code, body)
 	}
 }
