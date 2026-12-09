@@ -49,17 +49,18 @@ type VersionInfo struct {
 }
 
 type Core struct {
-	store  *registry.Store
-	config Config
-	remote remote.Transport
+	store           *registry.Store
+	config          Config
+	remote          remote.Transport
+	invocationSlots chan struct{}
 }
 
 func New(store *registry.Store, config Config) *Core {
-	return &Core{store: store, config: config}
+	return NewWithRemote(store, config, nil)
 }
 
 func NewWithRemote(store *registry.Store, config Config, remoteTransport remote.Transport) *Core {
-	return &Core{store: store, config: config, remote: remoteTransport}
+	return &Core{store: store, config: config, remote: remoteTransport, invocationSlots: make(chan struct{}, InvocationConcurrencyLimit)}
 }
 
 func (c *Core) Version() VersionInfo {

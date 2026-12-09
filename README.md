@@ -20,7 +20,7 @@ MCP-Pi follows **KISS + Reuse First + Least Privilege + Deny by Default + Fail C
 
 ## Optional Android ADB diagnostics
 
-The development version introduces Android USB diagnostic Targets alongside existing SSH/Termux Targets. It does not require Shizuku or Termux on the Android device for `android_status`. An explicitly installed and authorized local ADB host daemon is required. Follow [Android USB diagnostics](docs/configuration.md#android-usb-diagnostics) after the version is released. Existing installations do not enable ADB automatically.
+The development version introduces Android Wi-Fi diagnostic Targets alongside existing SSH/Termux Targets. It does not require Shizuku or Termux on the Android device for `android_status`. An explicitly installed and authorized local ADB host daemon is required. Follow [Android Wi-Fi diagnostics](docs/configuration.md#android-wi-fi-diagnostics) after the version is released. Existing installations do not enable ADB automatically.
 
 ## Quick start
 
@@ -75,6 +75,8 @@ Admin binds to loopback by default. From another machine, use an SSH port forwar
 Replace USER and APPLIANCE with your SSH login and host; keep the SSH session open. Then open `http://127.0.0.1:8080/` (or `/setup` for a fresh Web bootstrap). Use the appliance itself for `http://127.0.0.1/`. If Admin has a deliberate port override, forward to that port.
 
 ### 4. Minimal configuration
+
+Use the Admin web console for day-to-day configuration. See the [web administration coverage](docs/configuration.md#web-administration-coverage) for available controls and remaining host-level prerequisites.
 
 In Admin Console:
 

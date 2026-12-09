@@ -259,8 +259,18 @@ func (c *Core) RunCommand(
 	ctx context.Context,
 	requestID, actor, targetID, projectID, command string,
 	req CommandRequest,
-) Response {
+) (response Response) {
 	started := time.Now()
+	trace := executionAudit{RequestID: requestID}
+	attempted := false
+	defer func() {
+		if !attempted {
+			return
+		}
+		if err := c.finishExecutionAudit(ctx, actor, "RUN_COMMAND", targetID, projectID, trace, response, started); err != nil {
+			response = errorResponse(response.Tool, "AUDIT_UNAVAILABLE", "Execution was attempted but its final audit could not be recorded. Verify remote state before retrying.", requestID, targetID, projectID, started)
+		}
+	}()
 	if strings.TrimSpace(command) == "" {
 		return errorResponse("run_command", "INVALID_ARGUMENTS", "Command must be a non-empty string", requestID, targetID, projectID, started)
 	}
@@ -306,7 +316,20 @@ func (c *Core) RunCommand(
 		return errorResponse("run_command", "INTERNAL_ERROR", err.Error(), requestID, targetID, projectID, started)
 	}
 
+	timeoutSec, err := c.executionTimeout(ctx, req.Timeout, 3600)
+	if err != nil {
+		return errorResponse("run_command", "INVALID_EXECUTION_LIMIT", "Execution timeout is invalid; review Settings or the requested timeout.", requestID, targetID, projectID, started)
+	}
+	trace.TimeoutSeconds = timeoutSec
+	outputLimit, err := c.executionOutputLimit(ctx)
+	if err != nil {
+		return errorResponse("run_command", "INVALID_EXECUTION_LIMIT", "Execution output limit is invalid; review Settings.", requestID, targetID, projectID, started)
+	}
+	trace.OutputLimitBytes = outputLimit
+	phase := time.Now()
+
 	rootCanonical, err := transport.ResolveCanonicalPath(ctx, target, project.Root, 10*time.Second)
+	trace.ResolveMS = time.Since(phase).Milliseconds()
 	if err != nil {
 		return errorResponse("run_command", "PATH_NOT_FOUND", fmt.Sprintf("Failed to resolve project root: %v", err), requestID, targetID, projectID, started)
 	}
@@ -326,9 +349,11 @@ func (c *Core) RunCommand(
 		return errorResponse("run_command", "INVALID_ARGUMENTS", err.Error(), requestID, targetID, projectID, started)
 	}
 
+	phase = time.Now()
 	privilegeState, privilegeErr := c.authorizeExecutionPrivilege(ctx, actor, targetID, projectID, privReq, target, transport, true)
+	trace.PrivilegeMS = time.Since(phase).Milliseconds()
 	if privilegeErr != nil {
-		c.auditRunCommandDeny(ctx, actor, requestID, targetID, projectID, command, privReq, privilegeErr.Code, privilegeErr.Message, started)
+		c.auditExecutionDeny(ctx, actor, requestID, "run_command", targetID, projectID, privilegeErr.Code, started)
 		return errorResponse("run_command", privilegeErr.Code, privilegeErr.Message, requestID, targetID, projectID, started)
 	}
 
@@ -364,61 +389,59 @@ func (c *Core) RunCommand(
 		}
 	}
 
-	cmdPrefix := command
-	if len(cmdPrefix) > 100 {
-		cmdPrefix = cmdPrefix[:100]
-	}
-
-	attemptDetail := map[string]any{
-		"command":                cmdPrefix,
-		"authorization_cwd":      effectiveCWD,
-		"execution_cwd":          executionCWD,
-		"privilege_request":      privReq,
-		"privilege_guarded":      privilegeGuarded,
-		"privilege_effective":    privilegeEffective,
-		"independent_elevator":   independentElevator,
-		"privilege_policy":       policyName,
-		"privilege_backend":      backend,
-		"privilege_backend_user": target.PrivilegeUser,
-	}
+	trace.PrivilegeRequest = privReq
+	trace.PrivilegeGuarded = privilegeGuarded
+	trace.PrivilegeEffective = privilegeEffective
+	phase = time.Now()
+	attemptDetail := map[string]any{"request_id": requestID, "privilege_request": privReq, "privilege_guarded": privilegeGuarded, "privilege_effective": privilegeEffective, "timeout_seconds": timeoutSec, "output_limit_bytes_per_stream": outputLimit}
 	if err := c.recordAuditRequired(ctx, actor, "RUN_COMMAND_ATTEMPT", targetID, projectID, attemptDetail, started); err != nil {
 		return errorResponse("run_command", "AUDIT_UNAVAILABLE", "Audit sink is unavailable for a critical operation", requestID, targetID, projectID, started)
 	}
 
-	timeoutSec := req.Timeout
-	if timeoutSec <= 0 {
-		timeoutSec = 30
-	}
+	attempted = true
+	trace.IntentMS = time.Since(phase).Milliseconds()
+	phase = time.Now()
 	timeoutDuration := time.Duration(timeoutSec) * time.Second
 
 	res, err := transport.RunCommand(ctx, executionTarget, remoteCommand, remote.CommandOptions{
-		CWD:     executionCWD,
-		Env:     executionEnv,
-		Stdin:   []byte(req.Stdin),
-		Timeout: timeoutDuration,
+		CWD:            executionCWD,
+		Env:            executionEnv,
+		Stdin:          []byte(req.Stdin),
+		Timeout:        timeoutDuration,
+		MaxOutputBytes: outputLimit,
 	})
+	trace.ExecutionMS = time.Since(phase).Milliseconds()
+	if err == nil {
+		trace.ExitCode = &res.ExitCode
+		trace.StdoutTruncated = res.StdoutTruncated
+		trace.StderrTruncated = res.StderrTruncated
+	}
+	if remote.ErrorCode(err) == "SSH_TIMEOUT" {
+		trace.TimedOut = true
+	}
 
 	if remote.ErrorCode(err) == "SSH_TIMEOUT" {
 		durSec := roundDurationSec(started)
 		resultData := map[string]any{
-			"stdout":            "",
-			"stderr":            err.Error(),
-			"exit_code":         124,
-			"timed_out":         true,
-			"duration":          durSec,
-			"effective_cwd":     executionCWD,
-			"authorization_cwd": effectiveCWD,
+			"stdout":                        "",
+			"stderr":                        err.Error(),
+			"exit_code":                     124,
+			"timed_out":                     true,
+			"effective_timeout_seconds":     timeoutSec,
+			"output_limit_bytes_per_stream": outputLimit,
+			"duration":                      durSec,
+			"effective_cwd":                 executionCWD,
+			"authorization_cwd":             effectiveCWD,
 			"privilege": map[string]any{
 				"requested": privReq,
 				"effective": privilegeEffective,
 			},
 		}
-		c.auditRunCommandResult(ctx, actor, requestID, targetID, projectID, cmdPrefix, effectiveCWD, executionCWD, privReq, privilegeGuarded, privilegeEffective, independentElevator, backend, 124, true, started)
+
 		return errorResponseWithResult("run_command", "SSH_TIMEOUT", err.Error(), resultData, requestID, targetID, projectID, started)
 	}
 
 	if err != nil {
-		c.auditRunCommandError(ctx, actor, requestID, targetID, projectID, remote.ErrorCode(err), err.Error(), started)
 		return errorResponse("run_command", remote.ErrorCode(err), err.Error(), requestID, targetID, projectID, started)
 	}
 
@@ -429,13 +452,17 @@ func (c *Core) RunCommand(
 	}
 
 	resultData := map[string]any{
-		"stdout":            res.Stdout,
-		"stderr":            res.Stderr,
-		"exit_code":         res.ExitCode,
-		"timed_out":         false,
-		"duration":          durSec,
-		"effective_cwd":     executionCWD,
-		"authorization_cwd": effectiveCWD,
+		"stdout":                        res.Stdout,
+		"stderr":                        res.Stderr,
+		"exit_code":                     res.ExitCode,
+		"timed_out":                     false,
+		"effective_timeout_seconds":     timeoutSec,
+		"output_limit_bytes_per_stream": outputLimit,
+		"stdout_truncated":              res.StdoutTruncated,
+		"stderr_truncated":              res.StderrTruncated,
+		"duration":                      durSec,
+		"effective_cwd":                 executionCWD,
+		"authorization_cwd":             effectiveCWD,
 		"privilege": map[string]any{
 			"requested":            privReq,
 			"guarded":              privilegeGuarded,
@@ -448,7 +475,6 @@ func (c *Core) RunCommand(
 		},
 	}
 
-	c.auditRunCommandResult(ctx, actor, requestID, targetID, projectID, cmdPrefix, effectiveCWD, executionCWD, privReq, privilegeGuarded, privilegeEffective, independentElevator, backend, res.ExitCode, false, started)
 	if res.ExitCode != 0 {
 		return errorResponseWithResult("run_command", "COMMAND_EXIT_NONZERO", fmt.Sprintf("Command exited with status %d", res.ExitCode), resultData, requestID, targetID, projectID, started)
 	}
@@ -458,8 +484,18 @@ func (c *Core) RunCommand(
 func (c *Core) RunTask(
 	ctx context.Context,
 	requestID, actor, targetID, projectID, taskName string,
-) Response {
+) (response Response) {
 	started := time.Now()
+	trace := executionAudit{RequestID: requestID}
+	attempted := false
+	defer func() {
+		if !attempted {
+			return
+		}
+		if err := c.finishExecutionAudit(ctx, actor, "RUN_TASK", targetID, projectID, trace, response, started); err != nil {
+			response = errorResponse(response.Tool, "AUDIT_UNAVAILABLE", "Execution was attempted but its final audit could not be recorded. Verify remote state before retrying.", requestID, targetID, projectID, started)
+		}
+	}()
 	taskName = strings.TrimSpace(taskName)
 	if taskName == "" {
 		return errorResponse("run_task", "INVALID_ARGUMENTS", "Task name must be a non-empty string", requestID, targetID, projectID, started)
@@ -499,7 +535,20 @@ func (c *Core) RunTask(
 		return errorResponse("run_task", "INTERNAL_ERROR", err.Error(), requestID, targetID, projectID, started)
 	}
 
+	timeoutSec, err := c.executionTimeout(ctx, taskDef.Timeout, 3600)
+	if err != nil {
+		return errorResponse("run_task", "INVALID_EXECUTION_LIMIT", "Execution timeout is invalid; review Settings or the requested timeout.", requestID, targetID, projectID, started)
+	}
+	trace.TimeoutSeconds = timeoutSec
+	outputLimit, err := c.executionOutputLimit(ctx)
+	if err != nil {
+		return errorResponse("run_task", "INVALID_EXECUTION_LIMIT", "Execution output limit is invalid; review Settings.", requestID, targetID, projectID, started)
+	}
+	trace.OutputLimitBytes = outputLimit
+	phase := time.Now()
+
 	rootCanonical, err := transport.ResolveCanonicalPath(ctx, target, project.Root, 10*time.Second)
+	trace.ResolveMS = time.Since(phase).Milliseconds()
 	if err != nil {
 		return errorResponse("run_task", "PATH_NOT_FOUND", fmt.Sprintf("Failed to resolve project root: %v", err), requestID, targetID, projectID, started)
 	}
@@ -510,60 +559,55 @@ func (c *Core) RunTask(
 	}
 	quotedCmd := strings.Join(quotedArgs, " ")
 
+	phase = time.Now()
 	privilegeState, privilegeErr := c.authorizeExecutionPrivilege(ctx, actor, targetID, projectID, "standard", target, transport, true)
+	trace.PrivilegeMS = time.Since(phase).Milliseconds()
 	if privilegeErr != nil {
-		c.auditRunCommandDeny(ctx, actor, requestID, targetID, projectID, quotedCmd, "standard", privilegeErr.Code, privilegeErr.Message, started)
+		c.auditExecutionDeny(ctx, actor, requestID, "run_task", targetID, projectID, privilegeErr.Code, started)
 		return errorResponse("run_task", privilegeErr.Code, privilegeErr.Message, requestID, targetID, projectID, started)
 	}
 
-	attemptDetail := map[string]any{
-		"task":                taskName,
-		"privilege_guarded":   privilegeState.Guarded,
-		"privilege_effective": privilegeState.Effective,
-		"privilege_backend":   privilegeState.Backend,
-		"privilege_policy":    privilegeState.PolicyName,
-	}
+	trace.PrivilegeRequest = "standard"
+	trace.PrivilegeGuarded = privilegeState.Guarded
+	trace.PrivilegeEffective = privilegeState.Effective
+	phase = time.Now()
+	attemptDetail := map[string]any{"request_id": requestID, "privilege_guarded": trace.PrivilegeGuarded, "privilege_effective": trace.PrivilegeEffective, "timeout_seconds": timeoutSec, "output_limit_bytes_per_stream": outputLimit}
 	if err := c.recordAuditRequired(ctx, actor, "RUN_TASK_ATTEMPT", targetID, projectID, attemptDetail, started); err != nil {
 		return errorResponse("run_task", "AUDIT_UNAVAILABLE", "Audit sink is unavailable for a critical operation", requestID, targetID, projectID, started)
 	}
 
-	timeoutSec := taskDef.Timeout
-	if timeoutSec <= 0 {
-		timeoutSec = 30
+	attempted = true
+	trace.IntentMS = time.Since(phase).Milliseconds()
+	phase = time.Now()
+	res, err := transport.RunCommand(ctx, target, quotedCmd, remote.CommandOptions{
+		CWD:            rootCanonical,
+		Timeout:        time.Duration(timeoutSec) * time.Second,
+		MaxOutputBytes: outputLimit,
+	})
+	trace.ExecutionMS = time.Since(phase).Milliseconds()
+	if err == nil {
+		trace.ExitCode = &res.ExitCode
+		trace.StdoutTruncated = res.StdoutTruncated
+		trace.StderrTruncated = res.StderrTruncated
+	}
+	if remote.ErrorCode(err) == "SSH_TIMEOUT" {
+		trace.TimedOut = true
 	}
 
-	res, err := transport.RunCommand(ctx, target, quotedCmd, remote.CommandOptions{
-		CWD:     rootCanonical,
-		Timeout: time.Duration(timeoutSec) * time.Second,
-	})
 	if err != nil {
-		c.auditRunCommandError(ctx, actor, requestID, targetID, projectID, remote.ErrorCode(err), err.Error(), started)
 		return errorResponse("run_task", remote.ErrorCode(err), err.Error(), requestID, targetID, projectID, started)
 	}
 
-	resultDetail := map[string]any{
-		"task":                taskName,
-		"exit_code":           res.ExitCode,
-		"privilege_effective": privilegeState.Effective,
-		"privilege_backend":   privilegeState.Backend,
-	}
-	durMS := time.Since(started).Milliseconds()
-	_ = c.store.RecordActivity(ctx, registry.Activity{
-		Actor:      nonEmpty(actor, "mcp-local"),
-		Action:     "RUN_TASK",
-		TargetID:   &targetID,
-		ProjectID:  &projectID,
-		DurationMS: &durMS,
-		Success:    res.ExitCode == 0,
-		Detail:     mustJSON(resultDetail),
-	})
-
 	result := map[string]any{
-		"task":        taskName,
-		"exit_code":   res.ExitCode,
-		"stdout":      res.Stdout,
-		"stderr":      res.Stderr,
-		"duration_ms": res.DurationMS,
+		"task":                          taskName,
+		"exit_code":                     res.ExitCode,
+		"stdout":                        res.Stdout,
+		"stderr":                        res.Stderr,
+		"duration_ms":                   res.DurationMS,
+		"effective_timeout_seconds":     timeoutSec,
+		"output_limit_bytes_per_stream": outputLimit,
+		"stdout_truncated":              res.StdoutTruncated,
+		"stderr_truncated":              res.StderrTruncated,
 	}
 	if res.ExitCode != 0 {
 		return errorResponseWithResult("run_task", "TASK_EXIT_NONZERO", fmt.Sprintf("Task %q exited with status %d", taskName, res.ExitCode), result, requestID, targetID, projectID, started)
@@ -630,94 +674,67 @@ func roundDurationSec(started time.Time) float64 {
 	return float64(int(dur*1000+0.5)) / 1000.0
 }
 
-func (c *Core) auditRunCommandDeny(
-	ctx context.Context,
-	actor, requestID, targetID, projectID, command, privReq, code, reason string,
-	started time.Time,
-) {
-	cmdPrefix := command
-	if len(cmdPrefix) > 100 {
-		cmdPrefix = cmdPrefix[:100]
-	}
-	durMS := time.Since(started).Milliseconds()
-	detail := map[string]any{
-		"error":             reason,
-		"command":           cmdPrefix,
-		"privilege_request": privReq,
-	}
-	if requestID != "" {
-		detail["request_id"] = requestID
-	}
-	_ = c.store.RecordActivity(ctx, registry.Activity{
-		Actor:      nonEmpty(actor, "mcp-local"),
-		Action:     "DENY",
-		TargetID:   &targetID,
-		ProjectID:  &projectID,
-		DurationMS: &durMS,
-		Success:    false,
-		ErrorCode:  &code,
-		Detail:     mustJSON(detail),
-	})
+// Only fixed metadata belongs in execution Activity. Payloads, paths, argv,
+// environment, stderr and raw transport errors remain in the live response.
+type executionAudit struct {
+	RequestID          string `json:"request_id"`
+	PrivilegeRequest   string `json:"privilege_request"`
+	PrivilegeGuarded   bool   `json:"privilege_guarded"`
+	PrivilegeEffective bool   `json:"privilege_effective"`
+	TimeoutSeconds     int    `json:"timeout_seconds"`
+	ResolveMS          int64  `json:"resolve_ms"`
+	PrivilegeMS        int64  `json:"privilege_ms"`
+	IntentMS           int64  `json:"intent_ms"`
+	ExecutionMS        int64  `json:"execution_ms"`
+	ExitCode           *int   `json:"exit_code,omitempty"`
+	TimedOut           bool   `json:"timed_out"`
+	OutputLimitBytes   int    `json:"output_limit_bytes_per_stream"`
+	StdoutTruncated    bool   `json:"stdout_truncated"`
+	StderrTruncated    bool   `json:"stderr_truncated"`
 }
 
-func (c *Core) auditRunCommandResult(
-	ctx context.Context,
-	actor, requestID, targetID, projectID, cmdPrefix, authCWD, execCWD, privReq string,
-	privGuarded, privEffective bool,
-	elevator, backend string,
-	exitCode int,
-	timedOut bool,
-	started time.Time,
-) {
-	durMS := time.Since(started).Milliseconds()
-	detail := map[string]any{
-		"command":              cmdPrefix,
-		"exit_code":            exitCode,
-		"authorization_cwd":    authCWD,
-		"execution_cwd":        execCWD,
-		"privilege_request":    privReq,
-		"privilege_guarded":    privGuarded,
-		"privilege_effective":  privEffective,
-		"independent_elevator": elevator,
-		"privilege_backend":    backend,
+func (c *Core) executionTimeout(ctx context.Context, requested, maxExplicit int) (int, error) {
+	if requested == 0 {
+		configured, err := c.intSetting(ctx, "default_timeout", 30)
+		if err != nil || configured < 5 || configured > 300 {
+			return 0, fmt.Errorf("invalid default timeout")
+		}
+		return configured, nil
 	}
-	if timedOut {
-		detail["timed_out"] = true
+	if requested < 1 || requested > maxExplicit {
+		return 0, fmt.Errorf("invalid explicit timeout")
 	}
-	if requestID != "" {
-		detail["request_id"] = requestID
-	}
-	_ = c.store.RecordActivity(ctx, registry.Activity{
-		Actor:      nonEmpty(actor, "mcp-local"),
-		Action:     "RUN_COMMAND",
-		TargetID:   &targetID,
-		ProjectID:  &projectID,
-		DurationMS: &durMS,
-		Success:    exitCode == 0,
-		Detail:     mustJSON(detail),
-	})
+	return requested, nil
 }
 
-func (c *Core) auditRunCommandError(
-	ctx context.Context,
-	actor, requestID, targetID, projectID, code, errStr string,
-	started time.Time,
-) {
-	durMS := time.Since(started).Milliseconds()
-	detail := map[string]any{"error": errStr}
-	if requestID != "" {
-		detail["request_id"] = requestID
+func (c *Core) executionOutputLimit(ctx context.Context) (int, error) {
+	configured, err := c.intSetting(ctx, "max_output_bytes", remote.CommandOutputHardLimit)
+	if err != nil || configured < 1024 || configured > 10485760 {
+		return 0, fmt.Errorf("invalid output limit")
 	}
-	_ = c.store.RecordActivity(ctx, registry.Activity{
-		Actor:      nonEmpty(actor, "mcp-local"),
-		Action:     "ERROR",
-		TargetID:   &targetID,
-		ProjectID:  &projectID,
-		DurationMS: &durMS,
-		Success:    false,
-		ErrorCode:  &code,
-		Detail:     mustJSON(detail),
-	})
+	return min(configured, remote.CommandOutputHardLimit), nil
+}
+
+func (c *Core) finishExecutionAudit(ctx context.Context, actor, action, targetID, projectID string, trace executionAudit, response Response, started time.Time) error {
+	// Cancellation of the caller must not suppress an outcome. This detached
+	// budget is for local audit only, never for a second remote execution.
+	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	duration := time.Since(started).Milliseconds()
+	var code *string
+	if !response.OK {
+		value := "INTERNAL_ERROR"
+		if response.Error != nil && response.Error.Code != "" {
+			value = response.Error.Code
+		}
+		code = &value
+	}
+	return c.store.RecordActivity(auditCtx, registry.Activity{Actor: nonEmpty(actor, "mcp-local"), Action: action, TargetID: &targetID, ProjectID: &projectID, DurationMS: &duration, Success: response.OK, ErrorCode: code, Detail: mustJSON(trace)})
+}
+
+func (c *Core) auditExecutionDeny(ctx context.Context, actor, requestID, tool, targetID, projectID, code string, started time.Time) {
+	duration := time.Since(started).Milliseconds()
+	_ = c.store.RecordActivity(ctx, registry.Activity{Actor: nonEmpty(actor, "mcp-local"), Action: "DENY", TargetID: &targetID, ProjectID: &projectID, DurationMS: &duration, Success: false, ErrorCode: &code, Detail: mustJSON(map[string]any{"request_id": requestID, "tool": tool})})
 }
 
 func (c *Core) recordAuditRequired(

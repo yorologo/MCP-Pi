@@ -2,7 +2,10 @@ package core
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +17,10 @@ import (
 type executionFakeRemote struct {
 	fakeRemote
 	lastCommand            string
+	lastTimeout            time.Duration
+	lastOutputLimit        int
+	runCalls               int
+	afterRun               func()
 	lastCWD                string
 	lastEnv                map[string]string
 	facts                  map[string]any
@@ -27,6 +34,12 @@ type executionFakeRemote struct {
 
 func (f *executionFakeRemote) RunCommand(_ context.Context, _ registry.Target, command string, options remote.CommandOptions) (remote.CommandResult, error) {
 	f.lastCommand = command
+	f.lastTimeout = options.Timeout
+	f.lastOutputLimit = options.MaxOutputBytes
+	f.runCalls++
+	if f.afterRun != nil {
+		f.afterRun()
+	}
 	f.lastCWD = options.CWD
 	f.lastEnv = options.Env
 	if f.runErr != nil {
@@ -582,5 +595,196 @@ func TestRunTaskFailsClosedWhenPrivilegeProbeUnavailable(t *testing.T) {
 	}
 	if fake.lastCommand != "" {
 		t.Fatalf("task executed after failed privilege probe: %q", fake.lastCommand)
+	}
+}
+
+func TestExecutionAuditIsCorrelatedPrivateAndTruthful(t *testing.T) {
+	for _, tc := range []struct {
+		name, action, code string
+		task               bool
+		exit               int
+		runErr             error
+	}{
+		{"success", "RUN_COMMAND", "", false, 0, nil},
+		{"command nonzero", "RUN_COMMAND", "COMMAND_EXIT_NONZERO", false, 124, nil},
+		{"timeout", "RUN_COMMAND", "SSH_TIMEOUT", false, 0, remote.NewError("SSH_TIMEOUT", "private-fixture-error", -1)},
+		{"transport", "RUN_COMMAND", "SSH_FAILED", false, 0, remote.NewError("SSH_FAILED", "private-fixture-error", -1)},
+		{"unknown error", "RUN_COMMAND", "INTERNAL_ERROR", false, 0, errors.New("private-fixture-error")},
+		{"task nonzero", "RUN_TASK", "TASK_EXIT_NONZERO", true, 2, nil},
+		{"task timeout", "RUN_TASK", "SSH_TIMEOUT", true, 0, remote.NewError("SSH_TIMEOUT", "private-fixture-error", -1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, f, ctx := seededExecutionCore(t)
+			f.runErr = tc.runErr
+			f.runResult = remote.CommandResult{ExitCode: tc.exit, Stdout: "private-fixture-output", Stderr: "private-fixture-error"}
+			var result Response
+			if tc.task {
+				result = c.RunTask(ctx, "req-fixture", "test-client", "termux-main", "MCP_Local", "build")
+			} else {
+				result = c.RunCommand(ctx, "req-fixture", "test-client", "termux-main", "MCP_Local", "private-fixture-command", CommandRequest{CWD: "private-fixture-path", Stdin: "private-fixture-input", Env: map[string]string{"PRIVATE": "private-fixture-env"}})
+			}
+			if result.OK != (tc.code == "") || (!result.OK && result.Error.Code != tc.code) {
+				t.Fatalf("unexpected response %+v", result)
+			}
+			rows, err := c.store.DB().Query("SELECT action,success,coalesce(error_code,''),detail FROM activity ORDER BY id")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			n := 0
+			for rows.Next() {
+				var action, code, detail string
+				var success bool
+				if err := rows.Scan(&action, &success, &code, &detail); err != nil {
+					t.Fatal(err)
+				}
+				n++
+				if strings.Contains(detail, "private-fixture-") || strings.Contains(detail, "'go'") {
+					t.Fatal("payload in audit")
+				}
+				var data map[string]any
+				if err := json.Unmarshal([]byte(detail), &data); err != nil {
+					t.Fatal(err)
+				}
+				if data["request_id"] != "req-fixture" {
+					t.Fatal("missing correlation")
+				}
+				if n == 1 && (action != tc.action+"_ATTEMPT" || !success || code != "") {
+					t.Fatal("wrong intent")
+				}
+				if n == 2 {
+					if action != tc.action || code != tc.code || success != result.OK {
+						t.Fatalf("wrong outcome %s %s %v", action, code, success)
+					}
+					for _, k := range []string{"resolve_ms", "privilege_ms", "intent_ms", "execution_ms", "timeout_seconds"} {
+						if _, ok := data[k].(float64); !ok {
+							t.Fatalf("missing timing %s", k)
+						}
+					}
+					if data["timed_out"] != (tc.code == "SSH_TIMEOUT") {
+						t.Fatal("timeout misclassified")
+					}
+				}
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			if n != 2 || f.runCalls != 1 {
+				t.Fatalf("audit rows=%d execution calls=%d", n, f.runCalls)
+			}
+		})
+	}
+}
+
+func TestExecutionAuditRequiredBeforeAndAfterRemoteAction(t *testing.T) {
+	for _, action := range []string{"RUN_COMMAND_ATTEMPT", "RUN_COMMAND", "RUN_TASK_ATTEMPT", "RUN_TASK"} {
+		t.Run(action, func(t *testing.T) {
+			c, f, ctx := seededExecutionCore(t)
+			if _, err := c.store.DB().Exec("CREATE TRIGGER reject_audit BEFORE INSERT ON activity WHEN NEW.action='" + action + "' BEGIN SELECT RAISE(ABORT,'unavailable'); END"); err != nil {
+				t.Fatal(err)
+			}
+			var response Response
+			if strings.HasPrefix(action, "RUN_TASK") {
+				response = c.RunTask(ctx, "req-audit", "test-client", "termux-main", "MCP_Local", "build")
+			} else {
+				response = c.RunCommand(ctx, "req-audit", "test-client", "termux-main", "MCP_Local", "true", CommandRequest{})
+			}
+			if response.OK || response.Error.Code != "AUDIT_UNAVAILABLE" {
+				t.Fatalf("wrong response %+v", response)
+			}
+			want := 1
+			if strings.HasSuffix(action, "_ATTEMPT") {
+				want = 0
+			}
+			if f.runCalls != want {
+				t.Fatalf("execution calls=%d want=%d", f.runCalls, want)
+			}
+			if want == 1 && !strings.Contains(response.Error.Message, "Verify remote state before retrying") {
+				t.Fatal("missing uncertain outcome guidance")
+			}
+		})
+	}
+}
+func TestExecutionAuditSurvivesCallerCancellationWithoutReplay(t *testing.T) {
+	c, f, parent := seededExecutionCore(t)
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	f.afterRun = cancel
+	f.runErr = remote.NewError("SSH_TIMEOUT", "private-fixture-error", -1)
+	response := c.RunCommand(ctx, "req-cancel", "test-client", "termux-main", "MCP_Local", "true", CommandRequest{})
+	if response.OK || response.Error.Code != "SSH_TIMEOUT" || f.runCalls != 1 {
+		t.Fatalf("unexpected outcome %+v", response)
+	}
+	var n int
+	if err := c.store.DB().QueryRow("SELECT COUNT(*) FROM activity WHERE action='RUN_COMMAND' AND error_code='SSH_TIMEOUT'").Scan(&n); err != nil || n != 1 {
+		t.Fatalf("missing final audit %d %v", n, err)
+	}
+}
+func TestExecutionTimeoutUsesConfiguredDefaultAndTaskOverride(t *testing.T) {
+	c, f, ctx := seededExecutionCore(t)
+	if err := c.store.SetSetting(ctx, "default_timeout", "17"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		request int
+		want    time.Duration
+	}{{0, 17 * time.Second}, {1, time.Second}, {3600, time.Hour}} {
+		r := c.RunCommand(ctx, "req-limit", "test-client", "termux-main", "MCP_Local", "true", CommandRequest{Timeout: tc.request})
+		if !r.OK || f.lastTimeout != tc.want {
+			t.Fatalf("timeout=%s response=%+v", f.lastTimeout, r)
+		}
+	}
+	if _, err := c.store.DB().Exec("UPDATE project_tasks SET timeout=3600 WHERE task_name='build'"); err != nil {
+		t.Fatal(err)
+	}
+	if r := c.RunTask(ctx, "req-task-limit", "test-client", "termux-main", "MCP_Local", "build"); !r.OK || f.lastTimeout != time.Hour {
+		t.Fatalf("task limit changed %+v", r)
+	}
+	calls := f.runCalls
+	for _, value := range []int{-1, 3601} {
+		if r := c.RunCommand(ctx, "req-bad", "test-client", "termux-main", "MCP_Local", "true", CommandRequest{Timeout: value}); r.OK || r.Error.Code != "INVALID_EXECUTION_LIMIT" {
+			t.Fatal("invalid timeout accepted")
+		}
+	}
+	if err := c.store.SetSetting(ctx, "default_timeout", "400"); err != nil {
+		t.Fatal(err)
+	}
+	if r := c.RunCommand(ctx, "req-bad-setting", "test-client", "termux-main", "MCP_Local", "true", CommandRequest{}); r.OK || r.Error.Code != "INVALID_EXECUTION_LIMIT" {
+		t.Fatal("invalid default accepted")
+	}
+	if f.runCalls != calls {
+		t.Fatal("invalid limit executed")
+	}
+}
+
+func TestExecutionOutputLimitKeepsHistoricalMemoryCap(t *testing.T) {
+	c, f, ctx := seededExecutionCore(t)
+	for _, tc := range []struct {
+		setting string
+		want    int
+	}{{"1024", 1024}, {"131072", 131072}, {"10485760", 262144}} {
+		if err := c.store.SetSetting(ctx, "max_output_bytes", tc.setting); err != nil {
+			t.Fatal(err)
+		}
+		f.runResult = remote.CommandResult{Stdout: "partial", StdoutTruncated: true}
+		r := c.RunCommand(ctx, "req-output", "test-client", "termux-main", "MCP_Local", "true", CommandRequest{})
+		if !r.OK || f.lastOutputLimit != tc.want {
+			t.Fatalf("effective cap=%d response=%+v", f.lastOutputLimit, r)
+		}
+		data := r.Result.(map[string]any)
+		if data["stdout_truncated"] != true || data["output_limit_bytes_per_stream"] != tc.want {
+			t.Fatal("effective limits not exposed")
+		}
+		r = c.RunTask(ctx, "req-task-output", "test-client", "termux-main", "MCP_Local", "build")
+		if !r.OK || f.lastOutputLimit != tc.want {
+			t.Fatal("task did not honor same output budget")
+		}
+	}
+	calls := f.runCalls
+	if err := c.store.SetSetting(ctx, "max_output_bytes", "0"); err != nil {
+		t.Fatal(err)
+	}
+	if r := c.RunCommand(ctx, "req-bad-output", "test-client", "termux-main", "MCP_Local", "true", CommandRequest{}); r.OK || r.Error.Code != "INVALID_EXECUTION_LIMIT" || f.runCalls != calls {
+		t.Fatal("invalid output budget did not fail closed")
 	}
 }

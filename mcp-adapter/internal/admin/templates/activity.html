@@ -1,17 +1,18 @@
 {% extends "base.html" %}
-{% block title %}Activity Audit - MCP Gateway Admin{% endblock %}
+{% block title %}{{ tr("Activity Audit - MCP Gateway Admin") }}{% endblock %}
 {% block content %}
 <div class="space-y-6">
   <div class="page-header">
     <div>
-      <h1 class="page-title">Activity Audit Log</h1>
-      <p class="page-description">Immutable execution and access trail</p>
+      <h1 class="page-title">{{ tr("Activity Audit Log") }}</h1>
+      <p class="page-description">{{ tr("Execution and access records; coverage varies by version.") }}</p>
     </div>
+    <a class="btn-secondary" href="/activity/summary">{{ tr("Recent execution summary") }}</a>
     {% if page == 1 %}
       {% if live %}
-      <a href="{{ pause_live_url }}" class="btn-secondary" aria-pressed="true">Pause LIVE</a>
+      <a href="{{ pause_live_url }}" class="btn-secondary" aria-pressed="true">{{ tr("Pause LIVE") }}</a>
       {% else %}
-      <a href="{{ live_url }}" class="btn-secondary" aria-pressed="false">● LIVE</a>
+      <a href="{{ live_url }}" class="btn-secondary" aria-pressed="false">{{ tr("● LIVE") }}</a>
       {% endif %}
     {% endif %}
   </div>
@@ -19,41 +20,42 @@
   <form method="GET" action="{{ url_for('admin.activity_view') }}" class="card grid grid-cols-1 gap-3 p-4 md:grid-cols-2 xl:grid-cols-4">
     {% if live %}<input type="hidden" name="live" value="1">{% endif %}
     <div>
-      <label class="field-label" for="activity-actor">Actor contains</label>
-      <input id="activity-actor" class="field" name="actor" value="{{ filters.actor }}" placeholder="admin, client id...">
+      <label class="field-label" for="activity-actor">{{ tr("Actor contains") }}</label>
+      <input id="activity-actor" class="field" name="actor" value="{{ filters.actor }}" placeholder="{{ tr("admin, client id...") }}">
     </div>
     <div>
-      <label class="field-label" for="activity-action">Action contains</label>
-      <input id="activity-action" class="field font-mono" name="action" value="{{ filters.action }}" placeholder="write, grant, target...">
+      <label class="field-label" for="activity-action">{{ tr("Action contains") }}</label>
+      <input id="activity-action" class="field font-mono" name="action" value="{{ filters.action }}" placeholder="{{ tr("write, grant, target...") }}">
     </div>
     <div>
-      <label class="field-label" for="activity-target">Target</label>
+      <label class="field-label" for="activity-target">{{ tr("Target") }}</label>
       <input id="activity-target" class="field font-mono" name="target_id" value="{{ filters.target_id }}" placeholder="termux-main">
     </div>
     <div>
-      <label class="field-label" for="activity-project">Project</label>
+      <label class="field-label" for="activity-project">{{ tr("Project") }}</label>
       <input id="activity-project" class="field font-mono" name="project_id" value="{{ filters.project_id }}" placeholder="MCP_Local">
     </div>
     <div>
-      <label class="field-label" for="activity-result">Result</label>
+      <label class="field-label" for="activity-result">{{ tr("Result") }}</label>
       <select id="activity-result" class="field" name="result">
-        <option value="">Any result</option>
+        <option value="">{{ tr("Any result") }}</option>
         <option value="pass" {% if filters.result == 'pass' %}selected{% endif %}>PASS</option>
         <option value="deny" {% if filters.result == 'deny' %}selected{% endif %}>DENY</option>
+        <option value="failed" {% if filters.result == 'failed' %}selected{% endif %}>FAILED</option>
         <option value="attempt" {% if filters.result == 'attempt' %}selected{% endif %}>ATTEMPT</option>
       </select>
     </div>
     <div>
-      <label class="field-label" for="activity-from">From ({{ timezone }})</label>
+      <label class="field-label" for="activity-from">{{ tr("From (") }}{{ timezone }})</label>
       <input id="activity-from" class="field" type="datetime-local" name="from" value="{{ filters['from'] }}">
     </div>
     <div>
-      <label class="field-label" for="activity-to">To ({{ timezone }})</label>
+      <label class="field-label" for="activity-to">{{ tr("To (") }}{{ timezone }})</label>
       <input id="activity-to" class="field" type="datetime-local" name="to" value="{{ filters.to }}">
     </div>
     <div class="flex items-end gap-2">
-      <button type="submit" class="btn-primary">Apply filters</button>
-      <a href="{{ clear_url }}" class="btn-secondary">Clear</a>
+      <button type="submit" class="btn-primary">{{ tr("Apply filters") }}</button>
+      <a href="{{ clear_url }}" class="btn-secondary">{{ tr("Clear") }}</a>
     </div>
   </form>
 
@@ -61,26 +63,31 @@
        class="space-y-4"
        {% if live %}
        hx-get="{{ live_url }}"
-       hx-trigger="every 3s"
+       data-activity-live="true"
+       hx-trigger="every 10s"
        hx-select="#activity-results"
        hx-target="#activity-results"
        hx-swap="outerHTML show:none"
        hx-sync="this:drop"
        {% endif %}>
     <p class="text-sm text-slate-400">
-      Page {{ page }} of {{ total_pages }} · {{ total }} matching {% if total == 1 %}entry{% else %}entries{% endif %}
-      {% if live %}<span class="ml-2 text-emerald-300">LIVE</span>{% endif %}
+      {% if live %}
+        <span class="text-emerald-300">{{ tr("LIVE") }}</span> · {{ shown }} {{ tr("shown") }} · {{ tr("Matching the last audit rows only:") }} {{ recent_limit }}.
+        {{ tr("Refreshes every 10 seconds while visible. Pause LIVE to search the full history.") }}
+      {% else %}
+        {{ tr("Page") }} {{ page }} {{ tr("of") }} {{ total_pages }} · {{ total }} {{ tr("matching") }} {% if total == 1 %}{{ tr("entry") }}{% else %}{{ tr("entries") }}{% endif %}
+      {% endif %}
     </p>
-  <div class="table-region" role="region" aria-label="Activity audit log" tabindex="0">
+  <div class="table-region" role="region" aria-label="{{ tr("Activity audit log") }}" tabindex="0">
     <table class="data-table min-w-[64rem]">
       <thead class="text-slate-400 bg-slate-900/60 border-b border-slate-800 uppercase tracking-wider">
         <tr>
-          <th class="py-3 px-4">Timestamp ({{ timezone }})</th>
-          <th class="py-3 px-4">Actor</th>
-          <th class="py-3 px-4">Action</th>
-          <th class="py-3 px-4">Target / Project</th>
-          <th class="py-3 px-4">Result</th>
-          <th class="py-3 px-4">Detail</th>
+          <th class="py-3 px-4">{{ tr("Timestamp (") }}{{ timezone }})</th>
+          <th class="py-3 px-4">{{ tr("Actor") }}</th>
+          <th class="py-3 px-4">{{ tr("Action") }}</th>
+          <th class="py-3 px-4">{{ tr("Target / Project") }}</th>
+          <th class="py-3 px-4">{{ tr("Result") }}</th>
+          <th class="py-3 px-4">{{ tr("Detail") }}</th>
         </tr>
       </thead>
       <tbody class="divide-y divide-slate-800 text-slate-300">
@@ -114,14 +121,14 @@
                 <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-950 text-emerald-300 border border-emerald-800">PASS</span>
               {% endif %}
             {% else %}
-              <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-950 text-rose-300 border border-rose-800">DENY</span>
+              <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-950 text-rose-300 border border-rose-800">{{ a.result }}</span>
               {% if a.error_code %}<span class="text-[10px] font-mono text-rose-400 ml-1">{{ a.error_code }}</span>{% endif %}
             {% endif %}
           </td>
           <td class="py-3 px-4 text-slate-400 truncate max-w-xs">{% if a.detail %}{{ a.detail }}{% else %}—{% endif %}</td>
         </tr>
         {% empty %}
-        <tr><td colspan="6" class="py-6 text-center text-slate-500">No activity matches the current filters.</td></tr>
+        <tr><td colspan="6" class="py-6 text-center text-slate-500">{% if live %}{{ tr("No matching activity in the recent window.") }}{% else %}{{ tr("No activity matches the current filters.") }}{% endif %}</td></tr>
         {% endfor %}
       </tbody>
     </table>
@@ -129,13 +136,13 @@
 
   {% if total_pages > 1 and not live %}
   <div class="flex flex-col gap-3 pt-2 text-sm text-slate-400 sm:flex-row sm:items-center sm:justify-between">
-    <div>Showing page {{ page }} of {{ total_pages }}</div>
+    <div>{{ tr("Showing page") }} {{ page }} {{ tr("of") }} {{ total_pages }}</div>
     <div class="space-x-2">
       {% if page > 1 %}
-        <a href="{{ prev_url }}" class="btn-secondary">&larr; Previous</a>
+        <a href="{{ prev_url }}" class="btn-secondary">{{ tr("← Previous") }}</a>
       {% endif %}
       {% if page < total_pages %}
-        <a href="{{ next_url }}" class="btn-secondary">Next &rarr;</a>
+        <a href="{{ next_url }}" class="btn-secondary">{{ tr("Next →") }}</a>
       {% endif %}
     </div>
   </div>

@@ -179,11 +179,13 @@ type FlashMessage struct {
 }
 
 type SessionData struct {
-	Username   string                 `json:"username"`
-	CSRFToken  string                 `json:"csrf_token"`
-	LastActive time.Time              `json:"last_active"`
-	Flashes    []FlashMessage         `json:"flashes,omitempty"`
-	Pending    map[string]interface{} `json:"pending,omitempty"`
+	PendingLanguage   string                 `json:"pending_language,omitempty"`
+	CredentialBinding string                 `json:"credential_binding,omitempty"`
+	Username          string                 `json:"username"`
+	CSRFToken         string                 `json:"csrf_token"`
+	LastActive        time.Time              `json:"last_active"`
+	Flashes           []FlashMessage         `json:"flashes,omitempty"`
+	Pending           map[string]interface{} `json:"pending,omitempty"`
 }
 
 func (s *SessionData) Flash(msg, category string) {
@@ -208,6 +210,7 @@ func (s *SessionData) PopFlashes() []FlashMessage {
 type SessionManager struct {
 	sc         *securecookie.SecureCookie
 	secretPath string
+	bindingKey []byte
 }
 
 func NewSessionManager(secretFile string) (*SessionManager, error) {
@@ -249,7 +252,15 @@ func NewSessionManager(secretFile string) (*SessionManager, error) {
 
 	sc := securecookie.New(hashKey, blockKey)
 	sc.MaxAge(int(SessionTimeout.Seconds()))
-	return &SessionManager{sc: sc, secretPath: secretFile}, nil
+	return &SessionManager{sc: sc, secretPath: secretFile, bindingKey: hashKey}, nil
+}
+
+// CredentialBinding is a domain-separated keyed proof of the current
+// credential. Never put the password or password hash in session state.
+func (sm *SessionManager) CredentialBinding(username, passwordHash string) string {
+	mac := hmac.New(sha256.New, sm.bindingKey)
+	_, _ = mac.Write([]byte("mcp-admin-credential-v1\x00" + username + "\x00" + passwordHash))
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 func (sm *SessionManager) Encode(data SessionData) (string, error) {

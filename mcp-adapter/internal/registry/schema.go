@@ -190,6 +190,7 @@ var defaultSettings = [][2]string{
 	{"max_diff_bytes", "65536"},
 	{"activity_retention", "5000"},
 	{"admin_timezone", "UTC"},
+	{"admin_language", "en"},
 }
 
 // Open opens an existing Registry for normal runtime use. It is deliberately
@@ -565,12 +566,14 @@ func migrateV5ToV6Tx(ctx context.Context, tx *sql.Tx) error {
 // reject the new schema, even though existing SSH rows remain unchanged.
 func migrateV6ToV7Tx(ctx context.Context, tx *sql.Tx) error {
 	if _, err := tx.ExecContext(ctx, `
+ALTER TABLE targets ADD COLUMN adb_enabled INTEGER NOT NULL DEFAULT 0 CHECK (adb_enabled IN (0,1));
 ALTER TABLE targets ADD COLUMN adb_serial TEXT NOT NULL DEFAULT '' CHECK (
- (platform = 'android-adb' AND length(adb_serial)>0 AND host='' AND port=0 AND user='shell'
-  AND COALESCE(ssh_alias,'')='' AND privilege_user='' AND privilege_policy='never')
- OR (platform <> 'android-adb' AND adb_serial='')
-);
-CREATE UNIQUE INDEX idx_targets_adb_serial ON targets(adb_serial) WHERE platform='android-adb';
+ (platform IN ('android-adb','android-termux') AND
+  ((adb_serial='' AND adb_enabled=0) OR (adb_serial GLOB 'adb-?*._adb-tls-connect._tcp' AND length(adb_serial)<=128)))
+ OR (platform NOT IN ('android-adb','android-termux') AND adb_serial='' AND adb_enabled=0)
+) CHECK (platform <> 'android-adb' OR (host='' AND port=0 AND user='shell'
+ AND COALESCE(ssh_alias,'')='' AND privilege_user='' AND privilege_policy='never'));
+CREATE UNIQUE INDEX idx_targets_adb_serial ON targets(adb_serial) WHERE adb_serial<>'';
 PRAGMA user_version = 7;
 `); err != nil {
 		return fmt.Errorf("add v7 ADB target identity: %w", err)

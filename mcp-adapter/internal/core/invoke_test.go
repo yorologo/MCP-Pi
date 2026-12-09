@@ -162,7 +162,7 @@ func TestInvokeSearchRecordsBestEffortAudit(t *testing.T) {
 	if err := json.Unmarshal([]byte(detail), &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if decoded["pattern"] != "needle" || decoded["count"] != float64(2) || decoded["request_id"] != "req-search" {
+	if decoded["pattern"] != nil || decoded["count"] != float64(2) || decoded["request_id"] != "req-search" {
 		t.Fatalf("audit detail=%#v", decoded)
 	}
 }

@@ -11,6 +11,10 @@ import (
 	"mcp-gateway-adapter/internal/registry"
 )
 
+// InvocationConcurrencyLimit bounds admitted non-health MCP operations per Core.
+// Independent service processes and direct Admin/CLI operations are not included.
+const InvocationConcurrencyLimit = 2
+
 type Invocation struct {
 	ClientID  string
 	RequestID string
@@ -47,6 +51,27 @@ func (c *Core) Invoke(ctx context.Context, invocation Invocation, toolName strin
 		// bridge.py intentionally wraps authorization failures with the
 		// public TOOL_NOT_ALLOWED code while retaining the specific reason.
 		return directError(toolName, "TOOL_NOT_ALLOWED", message)
+	}
+
+	// Admission follows authorization: an overloaded Core never changes
+	// who is allowed to call a tool. Health remains a cheap diagnostic.
+	if toolName != "health" {
+		if ctx.Err() != nil {
+			return directError(toolName, "REQUEST_CANCELLED", "Request cancelled before execution.")
+		}
+		select {
+		case c.invocationSlots <- struct{}{}:
+			defer func() { <-c.invocationSlots }()
+		default:
+			response := directError(toolName, "GATEWAY_BUSY", "Concurrent MCP operation limit reached. No operation was started. Retry after another operation finishes.")
+			if invocation.RequestID != "" {
+				response["request_id"] = invocation.RequestID
+			}
+			return response
+		}
+		if ctx.Err() != nil {
+			return directError(toolName, "REQUEST_CANCELLED", "Request cancelled before execution.")
+		}
 	}
 
 	switch toolName {
@@ -202,7 +227,7 @@ func (c *Core) Invoke(ctx context.Context, invocation Invocation, toolName strin
 		}
 		response := c.Search(ctx, invocation.RequestID, target, project, patternText, relativePath, isRegex)
 		if response.OK {
-			c.auditSearchBestEffort(ctx, clientID, invocation.RequestID, target, project, patternText, response)
+			c.auditSearchBestEffort(ctx, clientID, invocation.RequestID, target, project, response)
 		}
 		return responseMap(response)
 
@@ -223,10 +248,21 @@ func (c *Core) Invoke(ctx context.Context, invocation Invocation, toolName strin
 			}
 		}
 		timeout := 0
-		if tVal, ok := args["timeout"].(float64); ok {
-			timeout = int(tVal)
-		} else if tVal, ok := args["timeout"].(int); ok {
-			timeout = tVal
+		if raw, exists := args["timeout"]; exists {
+			switch v := raw.(type) {
+			case float64:
+				if !(v >= 0 && v <= 3600) || v != float64(int(v)) {
+					return directError(toolName, "INVALID_EXECUTION_LIMIT", "timeout must be an integer from 0 to 3600; 0 uses Settings")
+				}
+				timeout = int(v)
+			case int:
+				if v < 0 || v > 3600 {
+					return directError(toolName, "INVALID_EXECUTION_LIMIT", "timeout must be an integer from 0 to 3600; 0 uses Settings")
+				}
+				timeout = v
+			default:
+				return directError(toolName, "INVALID_EXECUTION_LIMIT", "timeout must be an integer from 0 to 3600; 0 uses Settings")
+			}
 		}
 		return responseMap(c.RunCommand(ctx, invocation.RequestID, clientID, target, project, command, CommandRequest{
 			CWD:       cwd,
@@ -301,12 +337,12 @@ func (c *Core) operationalGate(ctx context.Context, tool, requestID, targetID, p
 
 func (c *Core) auditSearchBestEffort(
 	ctx context.Context,
-	clientID, requestID, targetID, projectID, patternText string,
+	clientID, requestID, targetID, projectID string,
 	response Response,
 ) {
 	result, _ := response.Result.(map[string]any)
 	count, _ := result["count"].(int)
-	detail := map[string]any{"pattern": patternText, "count": count}
+	detail := map[string]any{"count": count}
 	if requestID != "" {
 		detail["request_id"] = requestID
 	}

@@ -1,37 +1,98 @@
 {% extends "base.html" %}
-{% block title %}System Info - MCP Gateway Admin{% endblock %}
+{% block title %}{{ tr("System Info - MCP Gateway Admin") }}{% endblock %}
 {% block content %}
 <div class="space-y-6">
   <div class="page-header">
     <div>
-      <h1 class="page-title">System & Diagnostics</h1>
-      <p class="page-description">Read-only hardware metrics, operating system, and database status</p>
+      <h1 class="page-title">{{ tr("System & Diagnostics") }}</h1>
+      <p class="page-description">{{ tr("Read-only hardware metrics, operating system, and database status") }}</p>
     </div>
   </div>
+
+  <section class="card space-y-3 p-4 sm:p-5">
+    <h2 class="text-base font-semibold text-white">{{ tr("Admin access and runtime configuration") }}</h2>
+    <dl class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+      <div><dt class="text-slate-400">{{ tr("Effective bind") }}</dt><dd class="font-mono break-all">{{ admin_bind }}</dd></div>
+      <div><dt class="text-slate-400">{{ tr("Allowed HTTP hosts") }}</dt><dd class="font-mono break-all">{{ admin_hosts }}</dd></div>
+      <div><dt class="text-slate-400">{{ tr("Session inactivity limit") }}</dt><dd>{{ session_minutes }} {{ tr("minutes") }}</dd></div>
+      <div><dt class="text-slate-400">{{ tr("Configuration authority") }}</dt><dd>{{ tr("Service configuration · restart required") }}</dd></div>
+    </dl>
+    <p class="field-help">{{ tr("Host allowlists are not network authentication or TLS. Keep Admin on a trusted access path. Operational limits and account settings are under") }} <a class="underline" href="/settings">{{ tr("Settings") }}</a>{{ tr(". Bind and service lifecycle settings currently require the appliance administrator; arbitrary root commands are not exposed here.") }}</p>
+  </section>
+  {% if observation_failed %}
+  <p class="text-sm text-amber-300">{{ tr("Live appliance observations unavailable. Do not interpret missing values as healthy.") }}</p>
+  {% else %}
+  <section class="card space-y-3 p-4 sm:p-5">
+    <h2 class="text-base font-semibold text-white">{{ tr("Live appliance observations") }}</h2>
+    <dl class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+      <div><dt class="text-slate-400">{{ tr("Uptime (seconds)") }}</dt><dd>{{ observation.uptime_seconds }}</dd></div>
+      <div><dt class="text-slate-400">{{ tr("CPU load (1 / 5 / 15 min)") }}</dt><dd>{{ observation.cpu_load.get('1m') }} / {{ observation.cpu_load.get('5m') }} / {{ observation.cpu_load.get('15m') }}</dd></div>
+      <div><dt class="text-slate-400">{{ tr("Temperature (°C)") }}</dt><dd>{% if observation.temperature_c %}{{ observation.temperature_c }}{% else %}{{ tr("Unknown") }}{% endif %}</dd></div>
+      <div><dt class="text-slate-400">{{ tr("Throttling") }}</dt><dd>{{ observation.throttled }}</dd></div>
+      <div><dt class="text-slate-400">{{ tr("zram0 allocated memory (MiB)") }}</dt><dd>{% if observation.zram.available %}{{ observation.zram.allocated_mib }}{% else %}{{ tr("Unknown") }}{% endif %}</dd></div>
+      {% if observation.zram.available %}
+      <div><dt class="text-slate-400">{{ tr("zram0 original data (MiB)") }}</dt><dd>{{ observation.zram.original_mib }}</dd></div>
+      <div><dt class="text-slate-400">{{ tr("zram0 peak memory (MiB)") }}</dt><dd>{{ observation.zram.peak_mib }}</dd></div>
+      <div><dt class="text-slate-400">{{ tr("Compression algorithm") }}</dt><dd>{% if observation.zram.algorithm %}{{ observation.zram.algorithm }}{% else %}{{ tr("Unknown") }}{% endif %}</dd></div>
+      {% endif %}
+      <div><dt class="text-slate-400">{{ tr("Deployment verification") }}</dt><dd>{% if observation.deployment.verified %}{{ tr("Verified") }}{% else %}{{ tr("Not verified") }}{% endif %}</dd></div>
+    </dl>
+    {% if observation.deployment.available %}
+      <p class="field-help break-all">Commit: {{ observation.deployment.commit }}</p>
+      <p class="field-help break-all">{{ tr("Live adapter SHA-256:") }} {{ observation.deployment.live_adapter_sha256 }}</p>
+      <p class="field-help break-all">{{ tr("Package SHA-256:") }} {{ observation.deployment.package_sha256 }}</p>
+      <p class="field-help">{{ observation.deployment.verification_message }}</p>
+    {% endif %}
+  </section>
+  <section class="card space-y-3 p-4 sm:p-5">
+    <h2 class="text-base font-semibold text-white">{{ tr("Service status") }}</h2>
+    <p class="field-help">{{ tr("Active is not end-to-end client readiness. Inactive scheduled one-shot jobs can be normal. Unknown is not verified.") }}</p>
+    <dl class="space-y-2 text-sm">
+      {% for unit,state in observation.services %}<div class="flex flex-wrap gap-2 justify-between"><dt class="font-mono break-all">{{ unit }}</dt><dd>{{ state }}</dd></div>{% endfor %}
+    </dl>
+    <p class="field-help">{{ tr("Use") }} <a class="underline" href="/maintenance">{{ tr("Maintenance & Diagnostics") }}</a> {{ tr("for readiness and connector prerequisites. External connectors require provider-issued credentials and a trusted installation; their activation remains an appliance-administrator action.") }}</p>
+  </section>
+  {% endif %}
+
+  <section class="card space-y-3 p-4 sm:p-5">
+    <h2 class="text-base font-semibold text-white">{{ tr("Connections · Local prerequisites") }}</h2>
+    <a href="/connections/chatgpt" class="btn-secondary">{{ tr("Configure ChatGPT tunnel") }}</a>
+    <p class="field-help">{{ tr("These checks inspect only local metadata. Credentials are never displayed. A present file or open socket does not prove external access, correct credentials, TLS or device identity.") }}</p>
+    <dl class="space-y-2 text-sm">
+      {% for item in connection_prerequisites %}
+      <div class="border-b border-slate-800 pb-2">
+        <dt class="font-medium">{{ tr(item.name) }}</dt>
+        <dd class="text-slate-300">{{ tr(item.state) }}</dd>
+        <dd class="field-help break-all">{{ item.source }}</dd>
+      </div>
+      {% endfor %}
+    </dl>
+    <p class="field-help">{{ tr("Manage client identity and grants in") }} <a class="underline" href="/clients">{{ tr("AI Clients") }}</a>{{ tr("; configure Android links in") }} <a class="underline" href="/targets">{{ tr("Targets") }}</a>. {{ tr("Provision ChatGPT tunnel credentials from AI Clients. Installing binaries and controlling services still require the trusted appliance administrator.") }}</p>
+  </section>
 
   <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
     <!-- Gateway & Runtime -->
     <div class="card space-y-4 p-4 sm:p-5">
-      <h2 class="text-sm font-semibold text-white uppercase tracking-wider text-slate-400">Gateway Runtime</h2>
+      <h2 class="text-sm font-semibold text-white uppercase tracking-wider text-slate-400">{{ tr("Gateway Runtime") }}</h2>
       <div class="divide-y divide-slate-900 text-xs">
         <div class="flex flex-col gap-1 py-2.5 sm:flex-row sm:justify-between">
-          <span class="text-slate-400">Gateway Version</span>
+          <span class="text-slate-400">{{ tr("Gateway Version") }}</span>
           <span class="font-mono text-white font-semibold">v{{ gateway_version }}</span>
         </div>
         <div class="flex flex-col gap-1 py-2.5 sm:flex-row sm:justify-between">
-          <span class="text-slate-400">Registry Backend</span>
+          <span class="text-slate-400">{{ tr("Registry Backend") }}</span>
           <span class="font-mono text-indigo-400">{{ backend_type }}</span>
         </div>
         <div class="flex flex-col gap-1 py-2.5 sm:flex-row sm:justify-between">
-          <span class="text-slate-400">Database Path</span>
+          <span class="text-slate-400">{{ tr("Database Path") }}</span>
           <span class="max-w-xs break-all font-mono text-slate-300 sm:text-right">{{ db_path }}</span>
         </div>
         <div class="flex flex-col gap-1 py-2.5 sm:flex-row sm:justify-between">
-          <span class="text-slate-400">Database File Size</span>
+          <span class="text-slate-400">{{ tr("Database File Size") }}</span>
           <span class="font-mono text-slate-200">{{ db_size_kb }} KB</span>
         </div>
         <div class="flex flex-col gap-1 py-2.5 sm:flex-row sm:justify-between">
-          <span class="text-slate-400">Go Runtime</span>
+          <span class="text-slate-400">{{ tr("Go Runtime") }}</span>
           <span class="font-mono text-slate-300">{{ go_ver }}</span>
         </div>
       </div>
@@ -39,31 +100,31 @@
 
     <!-- Host Hardware -->
     <div class="card space-y-4 p-4 sm:p-5">
-      <h2 class="text-sm font-semibold text-white uppercase tracking-wider text-slate-400">Host Environment</h2>
+      <h2 class="text-sm font-semibold text-white uppercase tracking-wider text-slate-400">{{ tr("Host Environment") }}</h2>
       <div class="divide-y divide-slate-900 text-xs">
         <div class="flex flex-col gap-1 py-2.5 sm:flex-row sm:justify-between">
-          <span class="text-slate-400">Hostname</span>
+          <span class="text-slate-400">{{ tr("Hostname") }}</span>
           <span class="font-mono text-white">{{ hostname }}</span>
         </div>
         <div class="flex flex-col gap-1 py-2.5 sm:flex-row sm:justify-between">
-          <span class="text-slate-400">Hardware Model</span>
+          <span class="text-slate-400">{{ tr("Hardware Model") }}</span>
           <span class="text-slate-200">{{ model }}</span>
         </div>
         <div class="flex flex-col gap-1 py-2.5 sm:flex-row sm:justify-between">
-          <span class="text-slate-400">Architecture</span>
+          <span class="text-slate-400">{{ tr("Architecture") }}</span>
           <span class="font-mono text-slate-200">{{ arch }}</span>
         </div>
         <div class="flex flex-col gap-1 py-2.5 sm:flex-row sm:justify-between">
-          <span class="text-slate-400">Kernel Release</span>
+          <span class="text-slate-400">{{ tr("Kernel Release") }}</span>
           <span class="font-mono text-slate-300">{{ kernel }}</span>
         </div>
         <div class="flex flex-col gap-1 py-2.5 sm:flex-row sm:justify-between">
-          <span class="text-slate-400">Memory (RAM)</span>
-          <span class="font-mono text-slate-200">{{ mem_available }} MB free / {{ mem_total }} MB total</span>
+          <span class="text-slate-400">{{ tr("Memory (RAM)") }}</span>
+          <span class="font-mono text-slate-200">{% if observation.memory.total_mb %}{{ observation.memory.available_mb }} {{ tr("MiB free /") }} {{ observation.memory.total_mb }} {{ tr("MiB total") }}{% else %}{{ tr("Unknown") }}{% endif %}</span>
         </div>
         <div class="flex flex-col gap-1 py-2.5 sm:flex-row sm:justify-between">
-          <span class="text-slate-400">Root Disk Space</span>
-          <span class="font-mono text-slate-200">{{ free_disk }} MB free / {{ total_disk }} MB total ({{ used_disk }} MB used)</span>
+          <span class="text-slate-400">{{ tr("Root Disk Space") }}</span>
+          <span class="font-mono text-slate-200">{% if observation.storage.root_total_gb %}{{ observation.storage.root_free_gb }} {{ tr("GiB free /") }} {{ observation.storage.root_total_gb }} {{ tr("GiB total") }}{% else %}{{ tr("Unknown") }}{% endif %}</span>
         </div>
       </div>
     </div>

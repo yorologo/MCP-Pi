@@ -1,13 +1,13 @@
 {% extends "base.html" %}
-{% block title %}{% if is_edit %}Edit Client{% else %}Add Client{% endif %} - MCP Gateway Admin{% endblock %}
+{% block title %}{% if is_edit %}{{ tr("Edit Client") }}{% else %}{{ tr("Add Client") }}{% endif %} {{ tr("- MCP Gateway Admin") }}{% endblock %}
 {% block content %}
 <div class="max-w-2xl mx-auto space-y-6">
   <div class="page-header">
     <h1 class="page-title">
-      {% if is_edit %}Edit AI Client: {{ client.id }}{% else %}Register AI Client{% endif %}
+      {% if is_edit %}{{ tr("Edit AI Client:") }} {{ client.id }}{% else %}{{ tr("Register AI Client") }}{% endif %}
     </h1>
     <a href="{{ url_for('admin.clients_list') }}" class="btn-secondary w-full sm:w-auto">
-      &larr; Back to Clients
+      {{ tr("← Back to Clients") }}
     </a>
   </div>
 
@@ -16,43 +16,43 @@
 
     {% if not is_edit %}
     <div>
-      <label for="client-id" class="field-label">Client key (stable identifier)</label>
-      <input id="client-id" type="text" name="id" value="{% if client %}{{ client.id }}{% endif %}" required class="field font-mono" placeholder="e.g. chatgpt-principal">
+      <label for="client-id" class="field-label">{{ tr("Client key (stable identifier)") }}</label>
+      <input id="client-id" type="text" name="id" value="{% if client %}{{ client.id }}{% endif %}" required class="field font-mono" placeholder="{{ tr("e.g. chatgpt-principal") }}">
     </div>
     {% endif %}
 
     <div>
-      <label for="client-display-name" class="field-label">Display Name</label>
-      <input id="client-display-name" type="text" name="display_name" value="{% if client %}{{ client.display_name }}{% endif %}" required class="field" placeholder="e.g. ChatGPT Principal Assistant">
+      <label for="client-display-name" class="field-label">{{ tr("Display Name") }}</label>
+      <input id="client-display-name" type="text" name="display_name" value="{% if client %}{{ client.display_name }}{% endif %}" required class="field" placeholder="{{ tr("e.g. ChatGPT Principal Assistant") }}">
     </div>
 
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
       <div>
-        <label for="client-provider" class="field-label">Provider</label>
+        <label for="client-provider" class="field-label">{{ tr("Provider") }}</label>
         <input id="client-provider" type="text" name="provider" value="{% if client %}{{ client.provider }}{% endif %}" class="field" placeholder="OpenAI">
       </div>
       <div>
-        <label for="client-protocol" class="field-label">Protocol</label>
+        <label for="client-protocol" class="field-label">{{ tr("Protocol") }}</label>
         <input id="client-protocol" type="text" name="protocol" value="{% if client %}{{ client.protocol }}{% else %}mcp{% endif %}" class="field font-mono" placeholder="mcp">
       </div>
     </div>
 
     <div>
-      <label for="client-notes" class="field-label">Notes / Description</label>
-      <textarea id="client-notes" name="notes" rows="4" class="field resize-y" placeholder="Operational notes or purpose...">{% if client %}{{ client.notes }}{% endif %}</textarea>
+      <label for="client-notes" class="field-label">{{ tr("Notes / Description") }}</label>
+      <textarea id="client-notes" name="notes" rows="4" class="field resize-y" placeholder="{{ tr("Operational notes or purpose...") }}">{% if client %}{{ client.notes }}{% endif %}</textarea>
     </div>
 
     <div class="flex items-center gap-2 pt-2">
       <input type="checkbox" id="enabled" name="enabled" class="rounded bg-slate-900 border-slate-800 text-indigo-600 focus:ring-indigo-500" {% if not client or client.enabled %}checked{% endif %}>
-      <label for="enabled" class="text-xs text-slate-300">Client is Enabled</label>
+      <label for="enabled" class="text-xs text-slate-300">{{ tr("Client is Enabled") }}</label>
     </div>
 
     <div class="flex flex-col-reverse gap-3 border-t border-slate-800 pt-5 sm:flex-row sm:justify-end">
       <a href="{{ url_for('admin.clients_list') }}" class="btn-secondary">
-        Cancel
+        {{ tr("Cancel") }}
       </a>
       <button type="submit" class="btn-primary">
-        Save Client
+        {{ tr("Save Client") }}
       </button>
     </div>
   </form>

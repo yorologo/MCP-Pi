@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
@@ -25,6 +24,7 @@ import (
 	"mcp-gateway-adapter/internal/discovery"
 	"mcp-gateway-adapter/internal/policy"
 	"mcp-gateway-adapter/internal/registry"
+	"mcp-gateway-adapter/internal/remote"
 )
 
 func parseProjectTaskForm(r *http.Request) (string, registry.Task, error) {
@@ -108,12 +108,14 @@ func parseTargetForm(r *http.Request, targetID string) (registry.Target, error) 
 		DisplayName:     strings.TrimSpace(r.FormValue("display_name")),
 		Platform:        strings.ToLower(strings.TrimSpace(r.FormValue("platform"))),
 		Host:            strings.TrimSpace(r.FormValue("host")),
-		ADBSerial:       strings.TrimSpace(r.FormValue("adb_serial")),
 		User:            strings.TrimSpace(r.FormValue("user")),
 		SSHAlias:        strings.TrimSpace(r.FormValue("ssh_alias")),
 		PrivilegeUser:   strings.TrimSpace(r.FormValue("privilege_user")),
 		PrivilegePolicy: strings.TrimSpace(r.FormValue("privilege_policy")),
 		Enabled:         r.FormValue("enabled") == "on",
+	}
+	if r.Form.Has("adb_serial") || r.Form.Has("adb_enabled") {
+		return target, fmt.Errorf("Use the dedicated Android ADB configuration form")
 	}
 	if target.ID == "" {
 		return target, fmt.Errorf("target id is required")
@@ -394,6 +396,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	s.loginLimiter.ResetFailures(username)
 
 	sess.Username = username
+	sess.CredentialBinding = s.sessionMgr.CredentialBinding(username, adminUser.PasswordHash)
 	sess.LastActive = time.Now()
 	sess.CSRFToken = GenerateCSRFToken()
 
@@ -401,6 +404,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.RecordAudit(r, "admin_login_metadata", "", "", false, "STORE_ERROR", err.Error(), false)
 	}
 	s.RecordAudit(r, "admin_login_success", "", "", true, "", fmt.Sprintf("Admin '%s' logged in", username), false)
+	s.persistLoginLanguage(r)
 
 	http.Redirect(w, r, safeLocalRedirect(next), http.StatusFound)
 }
@@ -530,6 +534,7 @@ func (s *Server) handleTargetsList(w http.ResponseWriter, r *http.Request) {
 			"platform":         t.Platform,
 			"privilege_policy": t.PrivilegePolicy,
 			"enabled":          t.Enabled,
+			"adb_enabled":      t.ADBEnabled,
 			"project_count":    len(projects),
 		})
 	}
@@ -588,7 +593,7 @@ func (s *Server) handleTargetAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	sess := getSession(r)
 	if target.Platform == registry.AndroidADBPlatform {
-		sess.Flash("Android USB Target created. Authorize the device on Android, start local ADB as the service user, then Check Connection. Grant android_status for this exact Target only.", "success")
+		sess.Flash("Android Wi-Fi Target created. Configure the paired Wi-Fi service selector and enable ADB in Edit Target, then Check ADB Connection. Grant android_status for this exact Target only.", "success")
 	} else {
 		sess.Flash(
 			fmt.Sprintf("Target '%s' created. Next: verify its pinned SSH host identity, install the gateway public key on the Target account, then Check Connection.", target.ID),
@@ -606,6 +611,18 @@ func (s *Server) handleTargetSubroutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	targetID := parts[0]
+	if len(parts) == 2 && parts[1] == "adb" {
+		s.handleTargetADB(w, r, targetID)
+		return
+	}
+	if len(parts) == 3 && parts[1] == "adb" && parts[2] == "inventory" {
+		s.handleADBInventory(w, r, targetID, remote.AndroidCandidates)
+		return
+	}
+	if len(parts) == 3 && parts[1] == "adb" && parts[2] == "test" {
+		s.testTargetConnection(w, r, targetID, true)
+		return
+	}
 	if len(parts) >= 2 && parts[1] != "edit" && parts[1] != "toggle" && parts[1] != "test" {
 		target, err := s.cfg.Store.GetTarget(r.Context(), targetID, true)
 		if err != nil {
@@ -765,6 +782,10 @@ func targetPrivilegeStatusView(target registry.Target, approval *registry.Privil
 }
 
 func (s *Server) renderTargetEdit(w http.ResponseWriter, r *http.Request, formTarget, persistedTarget registry.Target, status int) bool {
+	formTarget.ADBSerial = persistedTarget.ADBSerial
+	formTarget.ADBEnabled = persistedTarget.ADBEnabled
+	formTarget.Platform = persistedTarget.Platform
+
 	if persistedTarget.Platform == registry.AndroidADBPlatform {
 		s.renderStatus(w, r, "target_form.html", pongo2.Context{"target": formTarget, "is_edit": true, "section": "targets"}, status)
 		return true
@@ -835,11 +856,14 @@ func (s *Server) handleTargetEdit(w http.ResponseWriter, r *http.Request, target
 		s.renderTargetEdit(w, r, updated, target, http.StatusUnprocessableEntity)
 		return
 	}
-	if (target.Platform == registry.AndroidADBPlatform || updated.Platform == registry.AndroidADBPlatform) && (target.Platform != updated.Platform || target.ADBSerial != updated.ADBSerial) {
-		getSession(r).Flash("ADB identity and transport cannot be changed; create a separate Target.", "danger")
+	updated.ADBSerial = target.ADBSerial
+	updated.ADBEnabled = target.ADBEnabled
+	if (target.Platform == registry.AndroidADBPlatform || updated.Platform == registry.AndroidADBPlatform || target.ADBSerial != "") && target.Platform != updated.Platform {
+		getSession(r).Flash("Linked Android identity and transport cannot be changed; create a separate Target.", "danger")
 		s.renderTargetEdit(w, r, target, target, http.StatusUnprocessableEntity)
 		return
 	}
+
 	if target.PrivilegePolicy != "always_allow" && updated.PrivilegePolicy == "always_allow" {
 		sess := getSession(r)
 		if sess.Pending == nil {
@@ -927,7 +951,117 @@ func (s *Server) handleTargetToggle(w http.ResponseWriter, r *http.Request, targ
 	http.Redirect(w, r, "/targets", http.StatusFound)
 }
 
+// Inventory is an explicit authenticated POST, never an automatic page-load
+// probe. Return only filtered choices in a no-store response, not session or
+// Activity payloads. Selecting one is a separate configuration operation.
+func (s *Server) handleADBInventory(w http.ResponseWriter, r *http.Request, targetID string, probe func(context.Context) ([]remote.ADBCandidate, error)) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if getSession(r).Username == "" {
+		http.Error(w, "Admin authentication required", http.StatusUnauthorized)
+		return
+	}
+	target, err := s.cfg.Store.GetTarget(r.Context(), targetID, false)
+	if err != nil {
+		http.Error(w, "Target unavailable or disabled", http.StatusBadRequest)
+		return
+	}
+	if !registry.IsAndroidPlatform(target.Platform) || target.ADBSerial != "" {
+		http.Error(w, "Inventory selection requires an unlinked Android Target", http.StatusBadRequest)
+		return
+	}
+	enabled, err := s.cfg.Store.GetRequiredBoolSetting(r.Context(), "gateway_enabled")
+	if err != nil || !enabled {
+		http.Error(w, "Gateway unavailable or disabled", http.StatusServiceUnavailable)
+		return
+	}
+	if err := s.cfg.Store.RecordActivity(r.Context(), s.auditEntry(r, "adb_inventory_attempt", targetID, "", true, "", "Read local ADB inventory for explicit device selection")); err != nil {
+		http.Error(w, "Required audit unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	candidates, err := probe(r.Context())
+	var reserved map[string]bool
+	if err == nil {
+		reserved, err = s.cfg.Store.RegisteredADBSelectors(r.Context())
+	}
+	// Recheck the conditions after inventory I/O. Do not disclose observations
+	// if the operator's Target or the gateway was disabled during the read.
+	current, targetErr := s.cfg.Store.GetTarget(r.Context(), targetID, false)
+	enabled, settingErr := s.cfg.Store.GetRequiredBoolSetting(r.Context(), "gateway_enabled")
+	if targetErr != nil || !registry.IsAndroidPlatform(current.Platform) || current.ADBSerial != "" || settingErr != nil || !enabled {
+		err = remote.NewError("ADB_ACCESS_CHANGED", "Inventory access no longer verified", -1)
+	}
+	code := ""
+	if err != nil {
+		code = remote.ErrorCode(err)
+		if code == "" {
+			code = "ADB_FAILED"
+		}
+	}
+	if err := s.cfg.Store.RecordActivity(r.Context(), s.auditEntry(r, "adb_inventory", targetID, "", code == "", code, "Local ADB inventory selection; contents not retained")); err != nil {
+		http.Error(w, "Required audit unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if code != "" {
+		s.renderStatus(w, r, "target_adb_inventory.html", pongo2.Context{"target": target, "inventory_failed": true, "section": "targets"}, http.StatusServiceUnavailable)
+		return
+	}
+	// Candidate structs are rendered through existing template conversion.
+	// The database unique index also prevents a race at registration.
+	choices := make([]map[string]string, 0, len(candidates))
+	for _, item := range candidates {
+		if reserved[item.Selector] {
+			continue
+		}
+		choices = append(choices, map[string]string{"selector": item.Selector, "model": item.Model})
+	}
+	s.render(w, r, "target_adb_inventory.html", pongo2.Context{"target": target, "choices": choices, "section": "targets"})
+}
+
+func (s *Server) handleTargetADB(w http.ResponseWriter, r *http.Request, targetID string) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	target, err := s.cfg.Store.GetTarget(r.Context(), targetID, true)
+	if s.failStoreRead(w, r, "load_adb_target", err) {
+		return
+	}
+	if !registry.IsAndroidPlatform(target.Platform) {
+		http.Error(w, "ADB is available only for Android Targets", http.StatusBadRequest)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Invalid ADB configuration", http.StatusBadRequest)
+		return
+	}
+	selector := strings.TrimSpace(r.PostForm.Get("adb_serial"))
+	enabled := r.PostForm.Get("adb_enabled") == "on"
+	if (selector != "" && !registry.ValidADBSerial(selector)) || (enabled && selector == "") || (target.ADBSerial != "" && target.ADBSerial != selector) {
+		getSession(r).Flash("Use the exact paired Wi-Fi service selector. Existing device identity cannot be replaced.", "danger")
+		s.renderTargetEdit(w, r, target, target, http.StatusUnprocessableEntity)
+		return
+	}
+	detail := "ADB access disabled; selector retained if configured"
+	if enabled {
+		detail = "ADB access enabled for registered selector"
+	}
+	activity := s.auditEntry(r, "configure_adb", targetID, "", true, "", detail)
+	if s.failStoreMutation(w, r, "configure_adb", targetID, "", s.cfg.Store.ConfigureADBAudited(r.Context(), targetID, selector, enabled, activity)) {
+		return
+	}
+	getSession(r).Flash(detail+". This does not start or stop the underlying ADB daemon.", "success")
+	http.Redirect(w, r, fmt.Sprintf("/targets/%s/edit", targetID), http.StatusFound)
+}
+
 func (s *Server) handleTargetTest(w http.ResponseWriter, r *http.Request, targetID string) {
+	s.testTargetConnection(w, r, targetID, false)
+}
+
+func (s *Server) testTargetConnection(w http.ResponseWriter, r *http.Request, targetID string, adb bool) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 		return
@@ -944,7 +1078,11 @@ func (s *Server) handleTargetTest(w http.ResponseWriter, r *http.Request, target
 		return
 	}
 	var res core.Response
-	if target.Platform == registry.AndroidADBPlatform {
+	if adb && !registry.IsAndroidPlatform(target.Platform) {
+		http.Error(w, "ADB is available only for Android Targets", http.StatusBadRequest)
+		return
+	}
+	if adb || target.Platform == registry.AndroidADBPlatform {
 		res = s.cfg.Core.AndroidStatusForAdmin(ctx, "", sess.Username, targetID)
 	} else {
 		res = s.cfg.Core.TargetStatus(ctx, "", targetID)
@@ -952,12 +1090,16 @@ func (s *Server) handleTargetTest(w http.ResponseWriter, r *http.Request, target
 
 	returnTo := r.FormValue("return_to")
 	dest := "/targets"
-	if returnTo == "edit" {
+	if adb || returnTo == "edit" {
 		dest = fmt.Sprintf("/targets/%s/edit", targetID)
 	}
 
 	if ok, errMsg := coreResponseStatus(res); ok {
-		sess.Flash(fmt.Sprintf("Connection test passed for Target '%s'.", targetID), "success")
+		if adb || target.Platform == registry.AndroidADBPlatform {
+			sess.Flash(fmt.Sprintf("ADB daemon reports Wi-Fi transport for Target '%s'. Peer identity, TLS and boot are not independently verified.", targetID), "success")
+		} else {
+			sess.Flash(fmt.Sprintf("Connection test passed for Target '%s'.", targetID), "success")
+		}
 	} else {
 		sess.Flash(fmt.Sprintf("Connection test failed for Target '%s': %s", targetID, errMsg), "danger")
 	}
@@ -1737,7 +1879,7 @@ func grantCapabilityDescription(capability string) string {
 	case "admin":
 		return "Gateway administrative operations such as status, Doctor, backup, maintenance and reboot."
 	case "android_status":
-		return "USB ADB diagnostic only. Requires an explicit exact Target grant with all Projects (*) and does not authorize shell or mutations."
+		return "Wi-Fi ADB diagnostic only. Requires an explicit exact Target grant with all Projects (*) and does not authorize shell or mutations."
 	case "*":
 		return "All compatible ordinary capabilities. Never grants target_admin or android_status."
 	}
@@ -2336,10 +2478,35 @@ func (s *Server) handleClientGrants(w http.ResponseWriter, r *http.Request, clie
 // Activity Audit
 // ---------------------------------------------------------------------------
 
+// Explicit request only; independent of live polling and full-table counts.
+func (s *Server) handleActivitySummary(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	summary, err := s.cfg.Store.RecentExecutionSummary(ctx)
+	if err != nil {
+		s.renderStatus(w, r, "activity_summary.html", pongo2.Context{"section": "activity", "unavailable": true}, http.StatusServiceUnavailable)
+		return
+	}
+	s.render(w, r, "activity_summary.html", pongo2.Context{"section": "activity", "summary": summary, "sample_limit": registry.RecentActivityLimit})
+}
+
 func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	live := r.URL.Query().Get("live") == "1"
+	if live {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+	}
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	if page > 1000000 {
+		http.Error(w, "Page number out of range.", http.StatusBadRequest)
+		return
+	}
 	if page < 1 || live {
 		page = 1
 	}
@@ -2356,7 +2523,7 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
 	targetFilter := r.URL.Query().Get("target_id")
 	projectFilter := r.URL.Query().Get("project_id")
 	resultFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("result")))
-	if resultFilter != "" && resultFilter != "pass" && resultFilter != "deny" && resultFilter != "attempt" {
+	if resultFilter != "" && resultFilter != "pass" && resultFilter != "deny" && resultFilter != "failed" && resultFilter != "attempt" {
 		http.Error(w, "Invalid result filter.", http.StatusBadRequest)
 		return
 	}
@@ -2379,13 +2546,14 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
 	}
 
 	filter := registry.ActivityFilter{
-		Actor:     actorFilter,
-		Action:    actionFilter,
-		TargetID:  targetFilter,
-		ProjectID: projectFilter,
-		Result:    strings.ToUpper(resultFilter),
-		From:      fromUTC,
-		To:        toUTC,
+		RecentOnly: live,
+		Actor:      actorFilter,
+		Action:     actionFilter,
+		TargetID:   targetFilter,
+		ProjectID:  projectFilter,
+		Result:     strings.ToUpper(resultFilter),
+		From:       fromUTC,
+		To:         toUTC,
 	}
 	displayFilters := map[string]string{
 		"actor":      actorFilter,
@@ -2397,14 +2565,14 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
 		"to":         toFilter,
 	}
 
-	total, err := s.cfg.Store.GetActivityCountFiltered(ctx, filter)
-	if err != nil {
-		http.Error(w, "Failed to count activity.", http.StatusInternalServerError)
-		return
-	}
-	totalPages := int(math.Ceil(float64(total) / float64(limit)))
-	if totalPages < 1 {
-		totalPages = 1
+	total, totalPages := 0, 1
+	if !live {
+		total, err = s.cfg.Store.GetActivityCountFiltered(ctx, filter)
+		if err != nil {
+			http.Error(w, "Failed to count activity.", http.StatusInternalServerError)
+			return
+		}
+		totalPages = max(1, int(math.Ceil(float64(total)/float64(limit))))
 	}
 
 	items, err := s.cfg.Store.ListActivity(ctx, limit, offset, filter)
@@ -2456,6 +2624,8 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
 		"page":           page,
 		"total_pages":    totalPages,
 		"total":          total,
+		"recent_limit":   registry.RecentActivityLimit,
+		"shown":          len(items),
 		"prev_url":       prevURL,
 		"next_url":       nextURL,
 		"live":           live,
@@ -2477,11 +2647,11 @@ func (s *Server) loadSettingsView(ctx context.Context) (map[string]interface{}, 
 	if err != nil {
 		return nil, err
 	}
-	writesEnabled, err := s.cfg.Store.GetSetting(ctx, "writes_enabled", "false")
+	writesEnabled, err := s.cfg.Store.GetRequiredBoolSetting(ctx, "writes_enabled")
 	if err != nil {
 		return nil, err
 	}
-	shellEnabled, err := s.cfg.Store.GetSetting(ctx, "shell_enabled", "false")
+	shellEnabled, err := s.cfg.Store.GetRequiredBoolSetting(ctx, "shell_enabled")
 	if err != nil {
 		return nil, err
 	}
@@ -2501,6 +2671,10 @@ func (s *Server) loadSettingsView(ctx context.Context) (map[string]interface{}, 
 	if err != nil {
 		return nil, err
 	}
+	maxDiff, err := getIntSetting(ctx, s.cfg.Store, "max_diff_bytes", 65536)
+	if err != nil {
+		return nil, err
+	}
 	retention, err := getIntSetting(ctx, s.cfg.Store, "activity_retention", 5000)
 	if err != nil {
 		return nil, err
@@ -2510,14 +2684,23 @@ func (s *Server) loadSettingsView(ctx context.Context) (map[string]interface{}, 
 		return nil, err
 	}
 
+	language, err := s.cfg.Store.GetSetting(ctx, "admin_language", "en")
+	if err != nil {
+		return nil, err
+	}
+	if !supportedAdminLanguage(language) {
+		language = "en"
+	}
 	return map[string]interface{}{
+		"admin_language":      language,
 		"gateway_enabled":     gatewayEnabled,
-		"writes_enabled":      writesEnabled == "true",
-		"shell_enabled":       shellEnabled == "true",
+		"writes_enabled":      writesEnabled,
+		"shell_enabled":       shellEnabled,
 		"default_timeout":     defaultTimeout,
 		"max_output_bytes":    maxOutput,
 		"max_file_read_bytes": maxRead,
 		"max_write_bytes":     maxWrite,
+		"max_diff_bytes":      maxDiff,
 		"activity_retention":  retention,
 		"admin_timezone":      adminTimezone,
 	}, nil
@@ -2533,6 +2716,7 @@ func submittedSettingsView(r *http.Request, persisted map[string]interface{}) ma
 		"max_output_bytes",
 		"max_file_read_bytes",
 		"max_write_bytes",
+		"max_diff_bytes",
 		"activity_retention",
 		"admin_timezone",
 	} {
@@ -2549,8 +2733,9 @@ func (s *Server) renderSettingsValidationError(w http.ResponseWriter, r *http.Re
 	}
 	getSession(r).Flash(message, "danger")
 	s.renderStatus(w, r, "settings.html", pongo2.Context{
-		"settings": submittedSettingsView(r, settings),
-		"section":  "settings",
+		"settings":                       submittedSettingsView(r, settings),
+		"section":                        "settings",
+		"effective_command_output_bytes": min(settings["max_output_bytes"].(int), remote.CommandOutputHardLimit),
 	}, http.StatusUnprocessableEntity)
 }
 
@@ -2581,6 +2766,11 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			s.renderSettingsValidationError(w, r, err.Error())
 			return
 		}
+		maxDiff, err := parseBoundedFormInt(r, "max_diff_bytes", 1024, 10485760)
+		if err != nil {
+			s.renderSettingsValidationError(w, r, err.Error())
+			return
+		}
 		retention, err := parseBoundedFormInt(r, "activity_retention", 100, 50000)
 		if err != nil {
 			s.renderSettingsValidationError(w, r, err.Error())
@@ -2598,6 +2788,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			"max_output_bytes":    strconv.Itoa(maxOutput),
 			"max_file_read_bytes": strconv.Itoa(maxRead),
 			"max_write_bytes":     strconv.Itoa(maxWrite),
+			"max_diff_bytes":      strconv.Itoa(maxDiff),
 			"activity_retention":  strconv.Itoa(retention),
 			"admin_timezone":      adminTimezone,
 		}
@@ -2616,62 +2807,108 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.render(w, r, "settings.html", pongo2.Context{
-		"settings": settings,
-		"section":  "settings",
+		"settings":                       settings,
+		"section":                        "settings",
+		"effective_command_output_bytes": min(settings["max_output_bytes"].(int), remote.CommandOutputHardLimit),
 	})
 }
 
-func (s *Server) handleSettingsKillSwitch(w http.ResponseWriter, r *http.Request) {
+// Authenticated self-service: never create accounts, bypass reauthentication
+// or expose credentials through the template, session or audit.
+func (s *Server) handleAdminPassword(w http.ResponseWriter, r *http.Request) {
+	sess := getSession(r)
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		s.render(w, r, "admin_password.html", pongo2.Context{"section": "settings", "username": sess.Username})
+		return
+	}
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	current, err := s.cfg.Store.GetRequiredBoolSetting(r.Context(), "gateway_enabled")
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Invalid form data", http.StatusBadRequest)
+		return
+	}
+	renderError := func(message string, status int) {
+		s.renderStatus(w, r, "admin_password.html", pongo2.Context{"section": "settings", "username": sess.Username, "error": message}, status)
+	}
+	if sess.Username == "" {
+		http.Error(w, "Authentication required", http.StatusUnauthorized)
+		return
+	}
+	current, next, confirm := r.PostForm.Get("current_password"), r.PostForm.Get("new_password"), r.PostForm.Get("password_confirm")
+	if len(current) == 0 || len(current) > 1024 || len(next) < 12 || len(next) > 1024 || next != confirm || next == current {
+		renderError("Enter your current password and a different new password of 12–1024 bytes, confirmed exactly.", http.StatusUnprocessableEntity)
+		return
+	}
+	key := "password-change:" + sess.Username
+	if s.loginLimiter.IsRateLimited(key) {
+		renderError("Too many failed attempts. Try again later.", http.StatusTooManyRequests)
+		return
+	}
+	user, err := s.cfg.Store.GetAdminUser(r.Context(), sess.Username)
+	if err != nil || user == nil || !user.Enabled {
+		http.Error(w, "Account unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if !CheckPasswordHash(user.PasswordHash, current) {
+		s.loginLimiter.RecordFailure(key)
+		s.RecordAudit(r, "admin_password_change_denied", "", "", false, "AUTH_FAILED", "Current Admin password rejected", false)
+		renderError("Current password incorrect.", http.StatusForbidden)
+		return
+	}
+	hash, err := GeneratePasswordHash(next)
 	if err != nil {
-		http.Error(w, "Failed to load gateway state.", http.StatusInternalServerError)
+		http.Error(w, "Could not prepare credentials", http.StatusInternalServerError)
 		return
 	}
-	newVal := strconv.FormatBool(!current)
-	s.RecordAudit(r, "kill_switch_toggle_attempt", "", "", true, "", fmt.Sprintf("gateway_enabled -> %s", newVal), true)
-	activity := s.auditEntry(r, "kill_switch_toggle", "", "", true, "", fmt.Sprintf("gateway_enabled set to %s", newVal))
-	if s.failStoreMutation(w, r, "kill_switch_toggle", "", "", s.cfg.Store.SetSettingAudited(r.Context(), "gateway_enabled", newVal, activity)) {
+	activity := s.auditEntry(r, "admin_password_change", "", "", true, "", "Admin password changed; previous credential sessions invalidated")
+	if err := s.cfg.Store.ChangeAdminPasswordAudited(r.Context(), user.Username, user.PasswordHash, hash, activity); err != nil {
+		http.Error(w, "Password change not committed; sign in again and retry", http.StatusConflict)
 		return
 	}
+	s.loginLimiter.ResetFailures(key)
+	*sess = SessionData{CSRFToken: GenerateCSRFToken()}
+	sess.Flash("Password changed. All previous sessions must sign in again.", "success")
+	http.Redirect(w, r, "/login", http.StatusFound)
+}
 
-	sess := getSession(r)
-	if newVal == "true" {
-		sess.Flash("Global gateway enabled: client traffic permitted.", "success")
-	} else {
-		sess.Flash("KILL SWITCH ACTIVATED: all client requests blocked immediately.", "danger")
-	}
-	http.Redirect(w, r, "/settings", http.StatusFound)
+func (s *Server) handleSettingsKillSwitch(w http.ResponseWriter, r *http.Request) {
+	s.handleSecuritySwitch(w, r, "gateway_enabled", "kill_switch_toggle", "Gateway enabled for authorized operations.", "Kill switch active: new operational requests blocked; health remains available.")
 }
 
 func (s *Server) handleSettingsToggleWrites(w http.ResponseWriter, r *http.Request) {
+	s.handleSecuritySwitch(w, r, "writes_enabled", "toggle_writes", "Controlled writes enabled for authorized projects.", "Structured filesystem writes disabled.")
+}
+
+func (s *Server) handleSecuritySwitch(w http.ResponseWriter, r *http.Request, key, action, onMessage, offMessage string) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	currStr, err := s.cfg.Store.GetSetting(r.Context(), "writes_enabled", "false")
-	if err != nil {
-		http.Error(w, "Failed to load writes state.", http.StatusInternalServerError)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Invalid form data", http.StatusBadRequest)
 		return
 	}
-	newVal := "true"
-	if currStr == "true" {
-		newVal = "false"
-	}
-	s.RecordAudit(r, "toggle_writes_attempt", "", "", true, "", fmt.Sprintf("writes_enabled -> %s", newVal), true)
-	activity := s.auditEntry(r, "toggle_writes", "", "", true, "", fmt.Sprintf("writes_enabled set to %s", newVal))
-	if s.failStoreMutation(w, r, "toggle_writes", "", "", s.cfg.Store.SetSettingAudited(r.Context(), "writes_enabled", newVal, activity)) {
+	expected, desired := r.PostForm.Get("expected"), r.PostForm.Get("desired")
+	if (expected != "true" && expected != "false") || (desired != "true" && desired != "false") || expected == desired {
+		http.Error(w, "Explicit expected and desired switch state required. Refresh Settings.", http.StatusBadRequest)
 		return
 	}
-
-	sess := getSession(r)
-	if newVal == "true" {
-		sess.Flash("Controlled writes enabled for authorized projects.", "warning")
+	activity := s.auditEntry(r, action, "", "", true, "", fmt.Sprintf("%s set to %s", key, desired))
+	err := s.cfg.Store.SetSwitchAudited(r.Context(), key, expected == "true", desired == "true", activity)
+	if registry.ErrorCode(err) == "STALE_SETTING" {
+		getSession(r).Flash("Security state changed in another request. Review the current settings before retrying.", "warning")
+		http.Redirect(w, r, "/settings", http.StatusFound)
+		return
+	}
+	if s.failStoreMutation(w, r, action, "", "", err) {
+		return
+	}
+	if desired == "true" {
+		getSession(r).Flash(onMessage, "warning")
 	} else {
-		sess.Flash("Structured filesystem writes disabled globally.", "info")
+		getSession(r).Flash(offMessage, "info")
 	}
 	http.Redirect(w, r, "/settings", http.StatusFound)
 }
@@ -2691,47 +2928,25 @@ func (s *Server) handleSettingsDisableWrites(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) handleSettingsToggleShell(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	currStr, err := s.cfg.Store.GetSetting(r.Context(), "shell_enabled", "false")
-	if err != nil {
-		http.Error(w, "Failed to load shell state.", http.StatusInternalServerError)
-		return
-	}
-	newVal := "true"
-	if currStr == "true" {
-		newVal = "false"
-	}
-	s.RecordAudit(r, "toggle_shell_attempt", "", "", true, "", fmt.Sprintf("shell_enabled -> %s", newVal), true)
-	activity := s.auditEntry(r, "toggle_shell", "", "", true, "", fmt.Sprintf("shell_enabled set to %s", newVal))
-	if s.failStoreMutation(w, r, "toggle_shell", "", "", s.cfg.Store.SetSettingAudited(r.Context(), "shell_enabled", newVal, activity)) {
-		return
-	}
-
-	sess := getSession(r)
-	if newVal == "true" {
-		sess.Flash("High-risk trusted target shell enabled for authorized clients.", "warning")
-	} else {
-		sess.Flash("Target shell disabled globally.", "info")
-	}
-	http.Redirect(w, r, "/settings", http.StatusFound)
+	s.handleSecuritySwitch(w, r, "shell_enabled", "toggle_shell", "High-risk trusted Target shell enabled for authorized clients.", "Trusted Target shell disabled.")
 }
 
 func (s *Server) handleMaintenance(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	s.renderMaintenance(w, r, core.Response{}, false)
+}
+
+func (s *Server) renderMaintenance(w http.ResponseWriter, r *http.Request, doctor core.Response, checkedTargets bool) {
 	ctx := r.Context()
 	loc, timezoneName, err := loadAdminLocation(ctx, s.cfg.Store)
 	if err != nil {
 		http.Error(w, "Failed to load display time zone.", http.StatusInternalServerError)
 		return
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		http.Error(w, "Failed to resolve gateway home.", http.StatusInternalServerError)
-		return
-	}
-	backupDir := filepath.Join(home, ".local", "share", "mcp-gateway", "backups")
+	backupDir := s.cfg.Core.BackupDirectory()
 	entries, err := os.ReadDir(backupDir)
 	backupError := ""
 	if err != nil && !os.IsNotExist(err) {
@@ -2740,7 +2955,7 @@ func (s *Server) handleMaintenance(w http.ResponseWriter, r *http.Request) {
 
 	var backups []map[string]interface{}
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".db") {
+		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".db") {
 			continue
 		}
 		info, err := entry.Info()
@@ -2755,17 +2970,17 @@ func (s *Server) handleMaintenance(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	doctor := s.cfg.Core.GatewayDoctor(ctx, "", core.DoctorOptions{CheckTargets: false})
-	overallStatus := "ERROR"
+	overallStatus := "NOT RUN"
+	if doctor.Error != nil {
+		overallStatus = "ERROR"
+	}
 	var checks []core.DoctorCheck
-	if doctor.OK {
-		if result, ok := doctor.Result.(map[string]any); ok {
-			if status, ok := result["status"].(string); ok && status != "" {
-				overallStatus = status
-			}
-			if doctorChecks, ok := result["checks"].([]core.DoctorCheck); ok {
-				checks = doctorChecks
-			}
+	if result, ok := doctor.Result.(map[string]any); ok {
+		if status, ok := result["status"].(string); ok && status != "" {
+			overallStatus = status
+		}
+		if doctorChecks, ok := result["checks"].([]core.DoctorCheck); ok {
+			checks = doctorChecks
 		}
 	}
 
@@ -2788,14 +3003,16 @@ func (s *Server) handleMaintenance(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.render(w, r, "maintenance.html", pongo2.Context{
-		"overall_status": overallStatus,
-		"checks":         checks,
-		"compat":         compat,
-		"tool_count":     len(core.CatalogTools()),
-		"backups":        backups,
-		"backup_error":   backupError,
-		"timezone":       timezoneName,
-		"section":        "maintenance",
+		"overall_status":  overallStatus,
+		"checked_targets": checkedTargets,
+		"backup_dir":      backupDir,
+		"checks":          checks,
+		"compat":          compat,
+		"tool_count":      len(core.CatalogTools()),
+		"backups":         backups,
+		"backup_error":    backupError,
+		"timezone":        timezoneName,
+		"section":         "maintenance",
 	})
 }
 
@@ -2804,17 +3021,20 @@ func (s *Server) handleMaintenanceDoctor(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	sess := getSession(r)
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	defer cancel()
-
-	res := s.cfg.Core.GatewayDoctor(ctx, "", core.DoctorOptions{CheckTargets: true})
-	if ok, errMsg := coreResponseStatus(res); ok {
-		sess.Flash("Doctor diagnostics completed successfully.", "success")
-	} else {
-		sess.Flash(fmt.Sprintf("Doctor reported issues: %s", errMsg), "danger")
+	ctx, release, ok := s.beginMaintenanceRequest(w, r)
+	if !ok {
+		return
 	}
-	http.Redirect(w, r, "/maintenance", http.StatusFound)
+	defer release()
+	scope := r.PostFormValue("scope")
+	if scope != "local" && scope != "targets" {
+		http.Error(w, "Choose diagnostic scope", http.StatusBadRequest)
+		return
+	}
+	res := s.cfg.Core.GatewayDoctor(ctx, "", core.DoctorOptions{CheckTargets: scope == "targets"})
+	// Render this exact run, including warnings and required failures.
+	// No redirect that executes a different, local-only Doctor.
+	s.renderMaintenance(w, r, res, scope == "targets")
 }
 
 func (s *Server) handleMaintenanceBackup(w http.ResponseWriter, r *http.Request) {
@@ -2823,8 +3043,11 @@ func (s *Server) handleMaintenanceBackup(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	sess := getSession(r)
-	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
-	defer cancel()
+	ctx, release, ok := s.beginMaintenanceRequest(w, r)
+	if !ok {
+		return
+	}
+	defer release()
 
 	res := s.cfg.Core.GatewayBackup(ctx, "", sess.Username, "")
 	if ok, errMsg := coreResponseStatus(res); ok {
@@ -2841,8 +3064,11 @@ func (s *Server) handleMaintenanceRepair(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	sess := getSession(r)
-	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
-	defer cancel()
+	ctx, release, ok := s.beginMaintenanceRequest(w, r)
+	if !ok {
+		return
+	}
+	defer release()
 
 	res := s.cfg.Core.GatewayMaintenance(ctx, "", sess.Username)
 	if ok, errMsg := coreResponseStatus(res); ok {
@@ -2883,47 +3109,18 @@ func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
 		kernel = b.String()
 	}
 
-	memTotal := 0
-	memAvailable := 0
-	if data, err := os.ReadFile("/proc/meminfo"); err == nil {
-		lines := strings.Split(string(data), "\n")
-		for _, l := range lines {
-			if strings.HasPrefix(l, "MemTotal:") {
-				fields := strings.Fields(l)
-				if len(fields) >= 2 {
-					val, _ := strconv.Atoi(fields[1])
-					memTotal = val / 1024
-				}
-			}
-			if strings.HasPrefix(l, "MemAvailable:") {
-				fields := strings.Fields(l)
-				if len(fields) >= 2 {
-					val, _ := strconv.Atoi(fields[1])
-					memAvailable = val / 1024
-				}
-			}
-		}
-	}
-
-	var statfs syscall.Statfs_t
-	totalDisk := 0
-	freeDisk := 0
-	usedDisk := 0
-	if err := syscall.Statfs("/", &statfs); err == nil {
-		totalDisk = int(uint64(statfs.Blocks) * uint64(statfs.Bsize) / (1024 * 1024))
-		freeDisk = int(uint64(statfs.Bavail) * uint64(statfs.Bsize) / (1024 * 1024))
-		usedDisk = totalDisk - freeDisk
-	}
-
 	dbPath := s.cfg.Store.Path()
 	var dbSizeKB int64
 	if fi, err := os.Stat(dbPath); err == nil {
 		dbSizeKB = fi.Size() / 1024
 	}
 
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	observation, observeErr := s.cfg.Core.ApplianceSnapshot(ctx)
 	s.render(w, r, "system.html", pongo2.Context{
 		"gateway_version": s.cfg.Version,
-		"backend_type":    "sqlite (schema v5)",
+		"backend_type":    fmt.Sprintf("sqlite (schema v%d)", registry.SchemaVersion),
 		"db_path":         dbPath,
 		"db_size_kb":      dbSizeKB,
 		"go_ver":          runtime.Version(),
@@ -2931,11 +3128,13 @@ func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
 		"model":           model,
 		"arch":            runtime.GOARCH,
 		"kernel":          kernel,
-		"mem_total":       memTotal,
-		"mem_available":   memAvailable,
-		"total_disk":      totalDisk,
-		"free_disk":       freeDisk,
-		"used_disk":       usedDisk,
-		"section":         "system",
+
+		"section":                  "system",
+		"observation":              observation,
+		"observation_failed":       observeErr != nil,
+		"admin_bind":               net.JoinHostPort(s.cfg.Host, strconv.Itoa(s.cfg.Port)),
+		"admin_hosts":              strings.Join(s.cfg.AllowedHosts, ", "),
+		"session_minutes":          int(SessionTimeout.Minutes()),
+		"connection_prerequisites": connectionPrerequisites(ctx, s.cfg.ConfigDir),
 	})
 }

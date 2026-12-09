@@ -28,6 +28,8 @@ Local first-time setup:
 
 Interactive first-time setup requires matching password entry and confirmation. Re-running `setup` with an existing Admin is intentionally idempotent and leaves its password unchanged. Automation or deliberate local credential recovery may use `--password-stdin` with a protected stdin source to replace the configured password explicitly.
 
+After signing in, use **Settings → Admin account → Change password** instead of local recovery for routine password changes. The current password is required, the new password must be different and 12–1024 bytes, and credential replacement commits with the audit record. All previously issued sessions (including those from other tabs or devices) must sign in again on their next authenticated request. This also applies after local credential recovery; upgrading from a build without credential-bound sessions requires signing in again. Use a confidential connection such as the trusted SSH forward; plain LAN HTTP does not protect credentials in transit.
+
 Common Admin environment overrides are:
 
 - `MCP_ADMIN_HOST` — bind override; Go supplies the default;
@@ -38,6 +40,24 @@ Common Admin environment overrides are:
 Regenerating the signing secret invalidates existing Admin sessions.
 
 `admin_timezone` is the Admin Console display time zone and uses an IANA time zone name. Settings offers common zones as suggestions while still accepting any valid IANA name; server-side validation remains authoritative. It changes presentation and date filters only; audit timestamps remain stored in UTC.
+
+The interface language (`admin_language`) supports English (`en`, default), Spanish (`es`) and Portuguese (`pt`). Choose it during Web setup or on the login page; the pre-authentication selection is session-local and is persisted in the Registry only after successful authentication. Change it afterward under **Settings → Language and display**. The preference survives restarts and is shared by Admin sessions. Localization is local to the binary; technical identifiers and untranslated diagnostic messages retain their original text. It does not change permissions, protocol fields or audit contents.
+
+## Web administration coverage
+
+The Admin Console is the primary operator interface after installation and trusted first access. It distinguishes editable settings, immutable identities, read-only observations and host-level prerequisites.
+
+| Area | Web control | Boundary |
+| --- | --- | --- |
+| Registry global switches and limits | Settings: all current default Registry settings, including dry-run diff bytes, display time zone, interface language and audit retention | Security switches use explicit expected/desired state; stale submissions cannot invert current policy |
+| Admin account | Change own password with current-password verification; session revocation | First bootstrap token retrieval and forgotten-password recovery remain local |
+| Targets and Projects | SSH identity review, host/port/user/alias, privilege policy, Project root/read/write, Tasks and enabled state | Stable IDs and registered ADB selectors are not silently replaced |
+| AI Clients and Grants | Client metadata, exact scopes, grouped grants, Check Effective Access and write-only ChatGPT tunnel credential configuration | Provider provisioning, service activation and live verification are separate |
+| Android | Target-specific ADB enable/disable, selector, transient inventory and diagnostic | Daemon installation, confidential pairing and underlying connection lifecycle are not yet Web actions |
+| System | Effective Admin bind/allowed hosts, service states, deployment identity, hardware observations and optional connector prerequisite metadata | No credential values, generic root shell or arbitrary environment editing |
+| Maintenance | Explicit local/Target Doctor, backup creation and verification, safe maintenance | Restore, package upgrade/rollback and privileged service control still require canonical host lifecycle |
+
+For connector prerequisites, System reports only fixed executable and private file metadata plus bounded local ADB socket reachability. Presence is not proof of correct contents, a trusted daemon, an active session or external client access. No secret is displayed or fingerprinted. Use Maintenance for readiness checks and a real client call for final acceptance.
 
 ## Initial model
 
@@ -92,6 +112,8 @@ Enable structured writes or trusted shell only after Project boundaries and gran
 
 Target administrative privilege is separate from ordinary shell access; see [security.md](security.md).
 
+Command execution uses the configured default_timeout (5–300 seconds) when run_command omits timeout or supplies 0. Explicit execution timeout must be 1–3600 seconds; allowlisted tasks retain their own timeout. The budget applies to execution, not the whole MCP exchange or earlier authorization probes. Transport deadlines may be shorter. For run_command/run_task, the max_output_bytes setting is enforced per captured stream, capped at the historical 262144-byte limit to avoid increasing appliance memory use. Settings and successful execution results expose the effective limit. Result truncation flags report discarded captured bytes; UTF-8 conversion and protocol serialization may use additional memory. These limits do not certify all other tool families or bound concurrent requests globally.
+
 ## Optional MCP ingress
 
 Private tokens/configuration live under the service config directory and never in Git or release artifacts.
@@ -104,23 +126,22 @@ The packaged Cloudflare connector is also disabled by default. Its token remains
 
 Admin is not part of the external MCP path and should remain loopback unless the operator deliberately establishes another trusted access model.
 
-## Android USB diagnostics
+## Android Wi-Fi diagnostics
 
-Available in the v1.7.0 development candidate (Registry schema 7, catalog 6). This is an optional, read-only USB inventory integration; it does not replace the SSH/Termux transport and is not a general Android management or Shizuku replacement.
+Available in the v1.7.0 development candidate (Registry schema 7, catalog 6). The schema 7 contract was refined before release; disposable databases created by earlier unpublished schema 7 builds must be recreated from a verified schema 6 snapshot or fresh migration, not edited manually. This optional, read-only integration uses Android Wireless debugging (Android 11+), not USB or legacy ADB TCP/IP on port 5555. Existing Android Termux Targets can optionally enable ADB without changing SSH settings, Projects or grants. All migrated Targets have ADB disabled by default. The Android device does not need Shizuku or Termux for inventory.
 
-Prerequisites: a Linux appliance with a compatible ADB host package and supported USB host hardware, an Android device with USB debugging enabled by its owner, and explicit physical authorization of the appliance's ADB key. Keep the existing Admin authentication, Target registration and Client Grants. Do not expose ADB to the Internet or other hosts.
+1. Check that a trusted, supported ADB host package with `adb pair` and mDNS support actually runs on the appliance architecture. Do not assume an ARMhf package runs on ARMv6. No daemon is installed by MCP-Pi automatically. Use a dedicated service account and an administrator-approved private LAN; do not expose the smart socket or device debugging ports to other networks.
+2. As the appliance administrator, start the approved host daemon under the dedicated `mcp-gateway` account, bound to loopback: `sudo -H -u mcp-gateway env ADB_MDNS_AUTO_CONNECT=adb-tls-connect adb -L tcp:127.0.0.1:5037 start-server`. Confirm the listener is restricted to loopback and inspect `adb mdns check`. Reject an unknown daemon or unsupported binary. Do not use `-a`, forward port 5037, or run ADB as root.
+3. On the intended phone, open Developer options → Wireless debugging → Pair device with pairing code. At the appliance's trusted local terminal, run `sudo -H -u mcp-gateway adb pair PHONE_IP:PAIRING_PORT` and enter the temporary code at the prompt. Do not put the code in command arguments, MCP calls, Registry or logs. Confirm the host appears in the device's paired-device list. The pairing port and connection port are distinct and can change.
+4. From the same account, inspect `adb mdns services` and `adb devices -l`. Use the exact, operator-confirmed full transport selector `adb-…._adb-tls-connect._tcp` from the connected inventory. Do not accept a pairing-service name, raw IP:port, emulator or legacy service as a substitute. If mDNS fails or the service name changes, stop and review rather than guessing a replacement. The upstream daemon may reconnect known paired devices automatically when the LAN and Android permit it.
+5. In Admin → Targets → Edit Target, open **Android Wi-Fi diagnostics** for an existing android-termux Target. For an Android device without SSH, create an Android ADB (Wi-Fi diagnostics) Target first. Use Find connected Wi-Fi devices to view eligible inventory entries, explicitly choose the intended device and register its selector with ADB still disabled. Alternatively enter the exact selector manually. Enable ADB access separately, save and use Check ADB Connection. This section is unavailable for Linux and Windows. The selector cannot be changed in place; a changed selector requires fresh operator review and a new Target/grant. ADB configuration is separate from SSH and does not start or stop the daemon.
+6. In AI Clients → Grants choose the exact Target, All Projects (*) and the explicit `android_status` capability. Check Effective Access and invoke `{"target":"your-android-target"}`. Inspect the response and Activity. Neither wildcard capability nor existing SSH grants confer this access.
 
-1. As the appliance administrator, check the distribution's package availability and architecture. On Debian/Raspberry Pi OS, install the distribution's `adb` package only if it supports the appliance; this is an optional administrator action, never an installer requirement. Ensure the dedicated `mcp-gateway` account has appropriate, narrowly scoped USB permissions. Do not run ADB as root or make USB devices world-writable.
-2. Start the host daemon as the dedicated service account, bound to loopback: `sudo -u mcp-gateway env ADB_LIBUSB=0 ADB_MDNS_AUTO_CONNECT=0 adb -L tcp:127.0.0.1:5037 start-server`. Confirm with `ss -ltn` that port 5037 is bound only to 127.0.0.1, not a wildcard address. Do not use `-a`, forward the ADB server, or share the service account/key with other users. The native USB backend is required because libusb may omit the usb: inventory field; missing USB evidence fails closed. Disable mDNS auto-connect for this USB-only contract. If another server occupies the port, stop and investigate; do not reuse an untrusted daemon.
-3. Connect the device using a USB data cable. Accept the USB debugging RSA confirmation on the device only after reviewing the host identity. On the appliance run `sudo -u mcp-gateway adb -H 127.0.0.1 -P 5037 devices -l`. Expect exactly one row for the intended serial with state `device` and USB path evidence. Treat serials as private operational identifiers.
-4. In Admin → Targets → Add Target choose **Android ADB (USB diagnostics)**. Use a unique Target ID and the exact USB serial in the Android USB serial field. Leave SSH host, username, alias and privileged user blank; select Never allow. Enable only the intended Target, save and use Check Connection. The serial and transport cannot be changed in place; a replacement device requires a new Target and grants.
-5. In AI Clients → Grants select that exact Target, All Projects (*) and only the explicit `android_status` capability. This scope denotes device-level diagnostics; there is no SSH Project. Wildcard capabilities, wildcard Target scope and existing SSH permissions do not authorize ADB. Check Effective Access for `android_status` and request the actual tool call `{"target":"your-android-target"}` from the intended client. Verify the response and both Activity events.
+The gateway queries only `host:devices-l` on the local daemon, with a bounded deadline and response size. It requires an exact unique Wi-Fi selector, device state, a positive transport ID and no USB marker. Results are daemon inventory claims, not proof of TLS negotiation, peer identity or Android boot completion; `tls_verified`, `peer_identity_verified` and `boot_verified` are false. Even a TLS-looking service name is not cryptographic identity. The Admin inventory picker is an authenticated, explicit POST, capped at 32 eligible entries and delivered with no-store; its results are not stored in session or Activity. USB, raw endpoints, unready, ambiguous and already registered entries are omitted, including bindings on disabled Targets. Device commands, APK installation, Shizuku replacement, auto-enrollment and in-gateway pairing are not implemented. Keep temporary pairing codes out of the HTTP console until its confidential transport and the deployed daemon's logging behavior are verified. Do not broaden the capability without identity and physical acceptance evidence.
 
-The tool reports the selected device's authorized ADB inventory state and bounded model/product/device fields. It does not expose the other devices in the daemon's inventory or verify full Android boot. It does not pair, connect, start or stop the daemon, execute device shell, install APKs, collect logs/screenshots, modify settings or transfer files. Wi-Fi ADB, automatic reconnection and further operations require separate identity, policy and physical acceptance work.
+Keep the daemon and its keys under the trusted service account. Local processes able to access its smart socket could bypass gateway policy, so the appliance remains a trusted single-administrator boundary. Disable ADB access in the Target's separate configuration to block new ADB requests without affecting SSH. An inventory response is also withheld when a concurrent Target/ADB disable, global kill switch, Client disable or Grant revocation is observed by the post-probe authorization check. The Admin inventory picker rechecks the unlinked Target and kill switch before displaying candidates. These are point-in-time checks, not a guarantee of cancellation or an atomic revocation barrier for already-started probes. Re-enabling the same selector restores only previously granted access. Disabling the whole Target or revoking its Grant also blocks gateway access; forget the host or disable Wireless debugging on the phone to revoke the underlying ADB connection. Reconnection is not guaranteed after reboot, network change, or OEM power management.
 
-The daemon's loopback smart socket assumes the appliance is a trusted, single-administrator host; local processes with access to it can otherwise bypass the gateway. Keep OS accounts, USB permissions and ADB keys restricted. A USB serial is an operator-verified device selector, not cryptographic proof of device hardware identity. The owner can disconnect the device or revoke USB debugging authorization on Android; disabling the Target or revoking its Grant also blocks gateway diagnostics.
-
-References consulted 2026-12-07: [Android Developers — ADB](https://developer.android.com/tools/adb), [AOSP Android 15 ADB host services](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/android15-s1-release/SERVICES.TXT), [ADB command reference](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/user/adb.1.md) and [upstream mDNS auto-connect configuration](https://android.googlesource.com/platform/packages/modules/adb/+/da537075677d85a6c3614020ee2fed893d191534/client/transport_mdns.cpp). The smart-socket inventory protocol is documented upstream; Termux reports Platform Tools 37.0.0 / ADB protocol 1.0.41. The appliance's package and real USB authorization have not yet been physically certified. Upstream documentation alone is not acceptance evidence.
+Sources consulted 2026-12-08: [Android Developers — ADB](https://developer.android.com/tools/adb), [AOSP Wi-Fi architecture, revision 8d38c4d](https://android.googlesource.com/platform/packages/modules/adb/+/8d38c4db9e4172fc5f1daec8e8ef761c47d28bc3/docs/dev/adb_wifi.md), [AOSP transport naming, Android VTS 17.0 r1](https://android.googlesource.com/platform/packages/modules/adb/+/refs/tags/android-vts-17.0_r1/transport.h), [ADB command reference](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/user/adb.1.md), [Debian Bookworm ADB 29.0.6](https://packages.debian.org/bookworm/adb), [Bookworm backports ADB 34.0.5](https://packages.debian.org/bookworm-backports/adb). Android 11+ supports native pairing; host version, exact inventory selector format and ARMv6 compatibility must be confirmed on the deployed daemon. Read-only appliance inspection on 2026-12-08: Raspbian 13 (trixie), armv6l, package candidate adb 1:34.0.5-12+b1 from the configured Raspbian repository, not installed and no listener on port 5037. Termux previously reported ADB 37.0.0. Neither the appliance binary nor a live Wi-Fi session has been certified.
 
 ## Connecting AI clients
 
@@ -177,26 +198,13 @@ Verify the provider binary before continuing:
 
 1. In **AI Clients**, create or reuse `chatgpt-main` and keep it enabled.
 2. Add only the Grants required for the intended work. Use **Check Effective Access** before widening scope.
-3. Verify the local MCP endpoint:
+3. Verify local MCP readiness using **Maintenance → Local Doctor**, or the host CLI if needed:
 
        systemctl is-active mcp-gateway-mcp.service
        curl -fsS http://127.0.0.1:8090/ready
 
-4. Create the private tunnel environment file without placing credentials in shell arguments or Git:
-
-       sudo -u mcp-gateway sh -c 'umask 077; cat > /home/mcp-gateway/.config/mcp-gateway/tunnel.env'
-
-   Paste exactly the provider-issued values in environment-file form, then press **Ctrl-D**:
-
-       CONTROL_PLANE_TUNNEL_ID=<provider-issued-value>
-       CONTROL_PLANE_API_KEY=<provider-issued-value>
-
-5. Verify ownership/mode without printing the credentials:
-
-       sudo stat -c '%U:%G %a %n' /home/mcp-gateway/.config/mcp-gateway/tunnel.env
-       sudo -u mcp-gateway /usr/local/bin/mcp-gateway-tunnel-check credentials
-
-   Expected file ownership is `mcp-gateway:mcp-gateway` with mode `600`, and the credential preflight must exit successfully.
+4. Through the confidential Admin access path described above, open **AI Clients → Configure ChatGPT tunnel** (also linked from System). Enter the provider-issued Tunnel ID and Tunnel API key and confirm with the current Admin password. Both values are required initially; an empty configured field retains its existing value. The unit loads packaged, credential-free tunnel defaults first (local MCP endpoint, bearer header references, health and logging) and the private file second, preserving explicit operator overrides. The MCP bearer token is a separate secret and is not edited here.
+5. Save and check the configured indicators. The form replaces only the two named entries in the existing private service environment file; it never reveals stored values. It requires a service-owned mode-0700 directory and mode-0600 regular file if present. The supported environment syntax is intentionally limited to unambiguous single-line assignments and comments; unsupported files require trusted local review. Do not edit the file or restart the service concurrently with the save. The save does not activate the service or prove external connectivity; a later restart, including automatic restart, can load the saved values. If a save fails, follow the reported rollback/verification state before activation. Plain LAN HTTP is not allowed for this form; use the SSH forward (native Admin HTTPS is not yet provisioned).
 
 6. Enable the optional tunnel only after MCP readiness and Client policy are correct:
 
@@ -204,6 +212,8 @@ Verify the provider binary before continuing:
        systemctl is-enabled mcp-gateway-tunnel.service
        systemctl is-active mcp-gateway-tunnel.service
        sudo -u mcp-gateway mcp-gateway doctor
+
+   If the service was already running and the credentials changed, the trusted host administrator must deliberately restart it and repeat the checks. The unit itself runs the credential and backend preflight with its configured environment. A configured indicator does not certify provider acceptance.
 
 #### Connect ChatGPT and verify
 

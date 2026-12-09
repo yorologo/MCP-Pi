@@ -62,9 +62,11 @@ This uses SQLite online backup and records verification evidence. Backup copies 
 
 Maintenance creates a verified Registry backup, rotates only MCP-Pi-managed backup classes, protects the snapshot referenced by the active installer rollback set, runs Doctor including the required live SQLite integrity check and requires its final audit record before reporting success. Unknown/manual backup names are not pruned. Concurrent maintenance is rejected by a process-independent lock. Activity retention is applied only during maintenance, after a verified SQLite backup covers the pre-backup activity cutoff. The current configured retention is validated and each deletion batch (at most 1,000 rows) and its audit event commit atomically. A later failed batch cannot undo previously committed batches; failure responses report committed progress and do not claim maintenance completion. A subsequent maintenance run creates a new verified backup before continuing. The retention policy is read again in each write transaction. New activity beyond the cutoff is preserved; the retention count is a target, not a hard cap between maintenance runs. Backups remain subject to the documented rotation; export required long-term evidence separately. No automatic VACUUM is performed. CLI maintenance reports the number of removed activity rows; its final audit record also includes this count. Writable Registry connections reserve the writer at explicit transaction start, avoiding read-to-write lock upgrades under contention. The existing five-second SQLite busy timeout and journal mode remain unchanged.
 
-The CLI defaults to 60 seconds and accepts an explicit bounded `-timeout` up to 3m. Scheduled maintenance requests 3m at Nice=5 and has a 210-second systemd start cap. This separates the scheduled backlog budget from interactive HTTP (Admin backup/maintenance 25s; MCP backup/maintenance 55s), without raising global HTTP write deadlines. Retention reserves five seconds of its caller's deadline for final audit and response; native I/O may still take longer to unwind. CLI and the final audit include phase timings. These budgets are configuration limits, not a guarantee of completion.
+The CLI defaults to 60 seconds and accepts an explicit bounded `-timeout` up to 3m. Scheduled maintenance requests 3m at Nice=5 and has a 210-second systemd start cap. This separates the scheduled backlog budget from interactive HTTP (Admin explicit heavy operations up to 3m with a request-scoped write deadline; MCP backup/maintenance 55s), without raising global HTTP write deadlines. Retention reserves five seconds of its caller's deadline for final audit and response; native I/O may still take longer to unwind. CLI and the final audit include phase timings. These budgets are configuration limits, not a guarantee of completion.
 
-For a large Registry or accumulated audit records, use scheduled maintenance or run `sudo -u mcp-gateway mcp-gateway maintenance -timeout 3m` locally. For a large manual backup use `backup -timeout 3m`. A timeout or partial result is not a completed maintenance run; inspect the maintenance journal/Activity before retrying. Do not repeatedly click the Admin action or raise HTTP limits.
+From Admin → Maintenance, choose local diagnostics or diagnostics including Targets. Opening the page does not automatically scan the Registry. Explicit backup, verification and maintenance requests use the canonical Core operations with a three-minute budget on a supported HTTP connection (25 seconds if the writer cannot extend its deadline). Only one heavy operation per Admin process is accepted at a time; Core still owns its cross-process maintenance lock. Keep the browser request open; client cancellation propagates to the operation. A timeout or partial result is not completion; review Activity before retrying. Scheduled maintenance and the bounded local CLI remain available for recovery. The normal HTTP write timeout is unchanged.
+
+Use **Verify integrity** next to a private backup file to run read-only SQLite integrity inspection, show the backup schema, size and current SHA-256. It does not restore the database or compare against an independently trusted checksum. Missing, linked, non-private, changed or invalid files are not accepted as verified; audit attempt and outcome are required.
 
 The maintenance timer is part of the appliance lifecycle; the maintenance oneshot itself is not restart-coupled to `mcp-gateway.target`.
 
@@ -78,6 +80,8 @@ journald is the runtime log authority:
     journalctl -u mcp-gateway-postboot
 
 Use the corresponding Gemini/Cloudflare/tunnel unit journal when an optional ingress is enabled.
+
+Use Admin → Activity Audit → Recent execution summary for a bounded, on-demand overview. It reads metadata from the last 1,000 Activity rows in ID order, displays up to 12 actors, and counts only RUN_COMMAND/RUN_TASK attempts and outcomes. It does not inspect detail, issue a full-history count, or poll. Duration percentiles use recorded nonnegative outcome durations. Legacy ERROR events and other tools are not included; never interpret the attempt/outcome difference as a count of unfinished requests. Explicit DENY events are distinguished from other failed activity; historical failures without a code remain unclassified.
 
 ## Network recovery
 
@@ -105,6 +109,11 @@ Disable the optional timer without changing normal MCP-Pi lifecycle:
     sudo systemctl disable --now mcp-gateway-network-recovery.timer
 
 ## Performance
+
+Activity LIVE is opt-in. It shows up to 25 matches within the latest 1,000 audit rows, refreshes every 10 seconds while visible and does not count the whole history. Pause LIVE to search older entries. System reports zram0 allocator-inclusive memory, original data, peak and selected compression algorithm when available; unavailable observations are not interpreted as zero.
+
+MCP admission permits two simultaneous non-health invocations per Core instance. GATEWAY_BUSY means the requested operation was not started; retry after another operation has finished. This is not a global appliance concurrency limit and does not certify capacity under combined MCP/Admin load.
+
 
 Measure before optimizing:
 
@@ -136,4 +145,4 @@ Failure-oriented diagnosis, backup restore and rollback are in [recovery.md](rec
 
 ### Optional ADB diagnostics
 
-Doctor's SSH Target checks report Android USB Targets as not evaluated. Use Admin Check Connection or the explicitly authorized `android_status` tool. A missing daemon is a controlled failure; MCP-Pi never starts it automatically. Inspect [configuration](configuration.md#android-usb-diagnostics) for setup and revoke access if the device is lost.
+Doctor's SSH Target checks report Android Wi-Fi Targets as not evaluated. Use Admin Check Connection or the explicitly authorized `android_status` tool. A missing daemon is a controlled failure; MCP-Pi never starts it automatically. Inspect [configuration](configuration.md#android-wi-fi-diagnostics) for setup and revoke access if the device is lost.

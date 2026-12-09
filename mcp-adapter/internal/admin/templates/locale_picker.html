@@ -1,0 +1,15 @@
+<form method="POST" action="/language" class="space-y-2">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="return_to" value="{{ locale_return }}">
+  {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+  <label for="admin-language" class="field-label">{{ tr("Interface language") }}</label>
+  <div class="flex flex-col gap-2 sm:flex-row">
+    <select id="admin-language" name="admin_language" class="field" required>
+      <option value="en" {% if locale == 'en' %}selected{% endif %}>English</option>
+      <option value="es" {% if locale == 'es' %}selected{% endif %}>Español</option>
+      <option value="pt" {% if locale == 'pt' %}selected{% endif %}>Português</option>
+    </select>
+    <button class="btn-secondary" type="submit">{{ tr("Save language") }}</button>
+  </div>
+  {% if not session.user %}<p class="field-help">{{ tr("Choose your language before entering credentials. It is saved for the gateway after successful sign-in.") }}</p>{% endif %}
+</form>

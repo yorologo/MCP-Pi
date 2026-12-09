@@ -1,18 +1,17 @@
 {% extends "base.html" %}
-{% block title %}Client Grants - MCP Gateway Admin{% endblock %}
+{% block title %}{{ tr("Client Grants - MCP Gateway Admin") }}{% endblock %}
 {% block content %}
 <div class="space-y-6">
   <div class="page-header">
     <div>
-      <h1 class="page-title">Client Grants: {{ client.id }}</h1>
-      <p class="page-description">Explicit Target / Project capabilities for this AI client</p>
+      <h1 class="page-title">{{ tr("Client Grants:") }} {{ client.id }}</h1>
+      <p class="page-description">{{ tr("Explicit Target / Project capabilities for this AI client") }}</p>
     </div>
-    <a href="{{ url_for('admin.clients_list') }}" class="btn-secondary w-full sm:w-auto">&larr; Back to Clients</a>
+    <a href="{{ url_for('admin.clients_list') }}" class="btn-secondary w-full sm:w-auto">{{ tr("← Back to Clients") }}</a>
   </div>
 
   <div class="card p-4 text-sm text-slate-300">
-    Grants answer <strong>which client may do what and where</strong>. Project read/write flags, Target privilege policy, and global kill switches remain independent gates.
-    Use <strong>Check Effective Access</strong> to evaluate the real Policy Engine before relying on a permission.
+    {{ tr("Grants answer") }} <strong>{{ tr("which client may do what and where") }}</strong>{{ tr(". Project read/write flags, Target privilege policy, and global kill switches remain independent gates. Use") }} <strong>{{ tr("Check Effective Access") }}</strong> {{ tr("to evaluate the real Policy Engine before relying on a permission.") }}
   </div>
 
   <form id="grant-form" method="POST" action="{% if editing_grant %}{{ url_for('admin.client_grant_edit', client.id, editing_grant.id) }}{% else %}{{ url_for('admin.client_grant_add', client.id) }}{% endif %}" class="card space-y-5 p-4 sm:p-6" data-grant-form>
@@ -24,44 +23,44 @@
     {% endif %}
     <div class="flex items-center justify-between gap-4">
       <div>
-        <h2 class="text-lg font-semibold text-white">{% if editing_grant %}Edit Access{% else %}Add Grants{% endif %}</h2>
-        <p class="text-xs text-slate-400">{% if editing_grant %}Edit the capabilities granted to this client for one fixed Target / Project scope. Each capability remains stored and audited as an independent Grant.{% else %}Select one or more real capabilities. Presets are interface shortcuts only; each capability is stored and audited as an independent Grant.{% endif %}</p>
+        <h2 class="text-lg font-semibold text-white">{% if editing_grant %}{{ tr("Edit Access") }}{% else %}{{ tr("Add Grants") }}{% endif %}</h2>
+        <p class="text-xs text-slate-400">{% if editing_grant %}{{ tr("Edit the capabilities granted to this client for one fixed Target / Project scope. Each capability remains stored and audited as an independent Grant.") }}{% else %}{{ tr("Select one or more real capabilities. Presets are interface shortcuts only; each capability is stored and audited as an independent Grant.") }}{% endif %}</p>
       </div>
-      {% if editing_grant %}<a href="{{ url_for('admin.client_grants', client.id) }}" class="btn-secondary">Cancel edit</a>{% endif %}
+      {% if editing_grant %}<a href="{{ url_for('admin.client_grants', client.id) }}" class="btn-secondary">{{ tr("Cancel edit") }}</a>{% endif %}
     </div>
 
     {% if editing_grant %}
     <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
       <div class="rounded border border-slate-800 bg-slate-950/30 p-3">
-        <div class="field-label">Target</div>
+        <div class="field-label">{{ tr("Target") }}</div>
         <div class="font-mono text-sm text-slate-200">{{ editing_grant.target_id }}</div>
       </div>
       <div class="rounded border border-slate-800 bg-slate-950/30 p-3">
-        <div class="field-label">Project</div>
+        <div class="field-label">{{ tr("Project") }}</div>
         <div class="font-mono text-sm text-slate-200">{{ editing_grant.project_id }}</div>
       </div>
     </div>
     {% else %}
     <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
       <div>
-        <label for="grant-target" class="field-label">Target</label>
+        <label for="grant-target" class="field-label">{{ tr("Target") }}</label>
         <select id="grant-target" name="target_id" class="field font-mono" required data-project-select="grant-project">
-          <option value="">Select Target</option>
-          <option value="*" {% if grant_form and grant_form.target_id == '*' %}selected{% endif %}>* (all targets)</option>
+          <option value="">{{ tr("Select Target") }}</option>
+          <option value="*" {% if grant_form and grant_form.target_id == '*' %}selected{% endif %}>{{ tr("* (all targets)") }}</option>
           {% for target in targets %}
           <option value="{{ target.id }}" {% if grant_form and grant_form.target_id == target.id %}selected{% endif %}>
-            {% if target.display_name %}{{ target.display_name }}{% else %}{{ target.id }}{% endif %} · {{ target.id }}{% if not target.enabled %} (disabled){% endif %}
+            {% if target.display_name %}{{ target.display_name }}{% else %}{{ target.id }}{% endif %} · {{ target.id }}{% if not target.enabled %} {{ tr("(disabled)") }}{% endif %}
           </option>
           {% endfor %}
         </select>
       </div>
       <div>
-        <label for="grant-project" class="field-label">Project</label>
+        <label for="grant-project" class="field-label">{{ tr("Project") }}</label>
         <select id="grant-project" name="project_id" class="field font-mono" required>
-          <option value="*" {% if not grant_form or grant_form.project_id == '*' %}selected{% endif %}>* (all projects in scope)</option>
+          <option value="*" {% if not grant_form or grant_form.project_id == '*' %}selected{% endif %}>{{ tr("* (all projects in scope)") }}</option>
           {% for project in projects %}
           <option value="{{ project.id }}" data-target-id="{{ project.target_id }}" {% if grant_form and grant_form.target_id == project.target_id and grant_form.project_id == project.id %}selected{% endif %}>
-            {% if project.display_name %}{{ project.display_name }}{% else %}{{ project.id }}{% endif %} · {{ project.target_id }} / {{ project.id }}{% if not project.enabled %} (disabled){% endif %}
+            {% if project.display_name %}{{ project.display_name }}{% else %}{{ project.id }}{% endif %} · {{ project.target_id }} / {{ project.id }}{% if not project.enabled %} {{ tr("(disabled)") }}{% endif %}
           </option>
           {% endfor %}
         </select>
@@ -71,22 +70,22 @@
 
     <div class="space-y-4" data-grant-builder>
       <div>
-        <h3 class="field-label">Capabilities</h3>
-        <p class="field-help">Choose presets for convenience or customize the same underlying capability checkboxes below.</p>
+        <h3 class="field-label">{{ tr("Capabilities") }}</h3>
+        <p class="field-help">{{ tr("Choose presets for convenience or customize the same underlying capability checkboxes below.") }}</p>
       </div>
 
       {% for category in "Target presets,Gateway presets,Broad access"|split:"," %}
       <fieldset class="space-y-2 rounded border border-slate-800 p-3">
-        <legend class="px-1 text-xs font-semibold uppercase tracking-wider text-slate-400">{{ category }}</legend>
+        <legend class="px-1 text-xs font-semibold uppercase tracking-wider text-slate-400">{{ tr(category) }}</legend>
         {% for preset in grant_presets %}
         {% if preset.category == category %}
         <div class="flex items-start gap-2">
           <input id="preset-{{ preset.id }}" type="checkbox" class="mt-1 rounded" data-grant-preset data-capabilities="{{ preset.capabilities_csv }}">
           <label for="preset-{{ preset.id }}" class="min-w-0 flex-1 text-sm text-slate-200">
-            {{ preset.name }}{% if preset.high_impact %} <span class="text-amber-300">⚠</span>{% endif %}
+            {{ tr(preset.name) }}{% if preset.high_impact %} <span class="text-amber-300">⚠</span>{% endif %}
           </label>
-          <button type="button" class="rounded border border-slate-700 px-2 text-xs text-slate-300 hover:text-white" aria-label="About {{ preset.name }}" aria-describedby="tooltip-preset-{{ preset.id }}" data-tooltip-trigger>ⓘ</button>
-          <span id="tooltip-preset-{{ preset.id }}" role="tooltip" hidden class="absolute z-20 max-w-sm rounded border border-slate-700 bg-slate-950 p-2 text-xs text-slate-200 shadow-lg">{{ preset.description }}</span>
+          <button type="button" class="rounded border border-slate-700 px-2 text-xs text-slate-300 hover:text-white" aria-label="{{ tr("About") }} {{ tr(preset.name) }}" aria-describedby="tooltip-preset-{{ preset.id }}" data-tooltip-trigger>ⓘ</button>
+          <span id="tooltip-preset-{{ preset.id }}" role="tooltip" hidden class="absolute z-20 max-w-sm rounded border border-slate-700 bg-slate-950 p-2 text-xs text-slate-200 shadow-lg">{{ tr(preset.description) }}</span>
         </div>
         {% endif %}
         {% endfor %}
@@ -94,22 +93,22 @@
       {% endfor %}
 
       <div class="rounded border border-slate-800 p-3">
-        <div class="text-xs font-semibold uppercase tracking-wider text-slate-400">Selected access</div>
-        <div class="mt-2 flex flex-wrap gap-2 text-xs" data-grant-summary><span class="text-slate-500">Nothing selected.</span></div>
+        <div class="text-xs font-semibold uppercase tracking-wider text-slate-400">{{ tr("Selected access") }}</div>
+        <div class="mt-2 flex flex-wrap gap-2 text-xs" data-grant-summary><span class="text-slate-500">{{ tr("Nothing selected.") }}</span></div>
       </div>
 
       <details class="rounded border border-slate-800 p-3">
-        <summary class="cursor-pointer text-sm font-medium text-indigo-300">Advanced / Customize capabilities</summary>
+        <summary class="cursor-pointer text-sm font-medium text-indigo-300">{{ tr("Advanced / Customize capabilities") }}</summary>
         <div class="mt-4 grid grid-cols-1 gap-2 md:grid-cols-2">
           {% for capability in grant_capability_rows %}
           <div class="flex items-start gap-2 rounded border border-slate-800/70 p-2">
             <input id="capability-{{ capability.name }}" type="checkbox" name="capability" value="{{ capability.name }}" class="mt-1 rounded" data-grant-capability {% if capability.selected %}checked{% endif %}>
             <label for="capability-{{ capability.name }}" class="min-w-0 flex-1">
               <span class="font-mono text-sm text-indigo-300">{{ capability.name }}</span>{% if capability.high_impact %} <span class="text-amber-300">⚠</span>{% endif %}
-              <span class="block text-[10px] uppercase tracking-wider text-slate-500">{{ capability.category }}</span>
+              <span class="block text-[10px] uppercase tracking-wider text-slate-500">{{ tr(capability.category) }}</span>
             </label>
-            <button type="button" class="rounded border border-slate-700 px-2 text-xs text-slate-300 hover:text-white" aria-label="About {{ capability.name }}" aria-describedby="tooltip-capability-{{ capability.name }}" data-tooltip-trigger>ⓘ</button>
-            <span id="tooltip-capability-{{ capability.name }}" role="tooltip" hidden class="absolute z-20 max-w-sm rounded border border-slate-700 bg-slate-950 p-2 text-xs text-slate-200 shadow-lg">{{ capability.description }}</span>
+            <button type="button" class="rounded border border-slate-700 px-2 text-xs text-slate-300 hover:text-white" aria-label="{{ tr("About") }} {{ capability.name }}" aria-describedby="tooltip-capability-{{ capability.name }}" data-tooltip-trigger>ⓘ</button>
+            <span id="tooltip-capability-{{ capability.name }}" role="tooltip" hidden class="absolute z-20 max-w-sm rounded border border-slate-700 bg-slate-950 p-2 text-xs text-slate-200 shadow-lg">{{ tr(capability.description) }}</span>
           </div>
           {% endfor %}
         </div>
@@ -119,43 +118,43 @@
     <div class="flex flex-wrap items-start gap-5">
       {% if not editing_grant %}
       <label class="inline-flex items-center gap-2 text-sm text-slate-300">
-        <input type="checkbox" name="enabled" class="rounded" {% if not grant_form or grant_form.enabled %}checked{% endif %}> Enabled
+        <input type="checkbox" name="enabled" class="rounded" {% if not grant_form or grant_form.enabled %}checked{% endif %}> {{ tr("Enabled") }}
       </label>
       {% endif %}
       <div class="rounded border border-amber-800/70 bg-amber-950/20 p-3 text-xs text-amber-200" data-high-impact-confirm>
-        <div class="font-semibold">⚠ High-impact access</div>
+        <div class="font-semibold">{{ tr("⚠ High-impact access") }}</div>
         <label class="mt-2 inline-flex items-start gap-2">
           <input type="checkbox" name="confirm_high_impact" class="mt-0.5 rounded" data-high-impact-checkbox>
-          <span>I understand that this selection includes wildcard ordinary access and/or Target administrative privilege.</span>
+          <span>{{ tr("I understand that this selection includes wildcard ordinary access and/or Target administrative privilege.") }}</span>
         </label>
-        <p class="mt-1 text-amber-300/80">Required only when <code>*</code> or <code>target_admin</code> is selected. The server always enforces this rule.</p>
+        <p class="mt-1 text-amber-300/80">{{ tr("Required only when") }} <code>*</code> {{ tr("or") }} <code>target_admin</code> {{ tr("is selected. The server always enforces this rule.") }}</p>
       </div>
       {% if editing_grant %}
       <div class="rounded border border-rose-800/70 bg-rose-950/20 p-3 text-xs text-rose-200">
-        <div class="font-semibold">Remove all access from this scope</div>
+        <div class="font-semibold">{{ tr("Remove all access from this scope") }}</div>
         <label class="mt-2 inline-flex items-start gap-2">
           <input type="checkbox" name="confirm_remove_all" class="mt-0.5 rounded">
-          <span>I understand that saving with no capabilities selected deletes every Grant in this Target / Project scope.</span>
+          <span>{{ tr("I understand that saving with no capabilities selected deletes every Grant in this Target / Project scope.") }}</span>
         </label>
-        <p class="mt-1 text-rose-300/80">This confirmation is required only when no capability is selected.</p>
+        <p class="mt-1 text-rose-300/80">{{ tr("This confirmation is required only when no capability is selected.") }}</p>
       </div>
       {% endif %}
     </div>
 
     <div class="flex justify-end">
-      <button type="submit" class="btn-primary">{% if editing_grant %}Save Access{% else %}Add Grants{% endif %}</button>
+      <button type="submit" class="btn-primary">{% if editing_grant %}{{ tr("Save Access") }}{% else %}{{ tr("Add Grants") }}{% endif %}</button>
     </div>
   </form>
 
-  <div class="table-region" role="region" aria-label="Client grant scopes" tabindex="0">
-    <table id="grants-table" class="data-table w-full" data-admin-table data-search-label="Filter grants..." data-high-impact-toggle="true">
+  <div class="table-region" role="region" aria-label="{{ tr("Client grant scopes") }}" tabindex="0">
+    <table id="grants-table" class="data-table w-full" data-admin-table data-search-label="{{ tr("Filter grants...") }}" data-high-impact-toggle="true">
       <thead class="text-slate-400 bg-slate-900/60 border-b border-slate-800 uppercase tracking-wider">
         <tr>
-          <th class="py-3 px-4" data-sort-key="target">Target</th>
-          <th class="py-3 px-4" data-sort-key="project">Project</th>
-          <th class="py-3 px-4" data-sort-key="capability">Capabilities</th>
-          <th class="py-3 px-4" data-sort-key="status">Enabled</th>
-          <th class="py-3 px-4 text-right">Actions</th>
+          <th class="py-3 px-4" data-sort-key="target">{{ tr("Target") }}</th>
+          <th class="py-3 px-4" data-sort-key="project">{{ tr("Project") }}</th>
+          <th class="py-3 px-4" data-sort-key="capability">{{ tr("Capabilities") }}</th>
+          <th class="py-3 px-4" data-sort-key="status">{{ tr("Enabled") }}</th>
+          <th class="py-3 px-4 text-right">{{ tr("Actions") }}</th>
         </tr>
       </thead>
       <tbody class="divide-y divide-slate-800 text-slate-300">
@@ -182,23 +181,23 @@
               {% endfor %}
               <input type="hidden" name="enabled" value="{{ scope.desired_enabled }}">
               <button type="submit" role="checkbox" aria-checked="{% if scope.enabled_state == 'enabled' %}true{% elif scope.enabled_state == 'mixed' %}mixed{% else %}false{% endif %}" aria-label="{% if scope.enabled_state == 'enabled' %}Disable{% else %}Enable{% endif %} all grants for {{ scope.target_id }} / {{ scope.project_id }}" class="inline-flex min-h-9 items-center gap-2 rounded border px-3 py-1.5 text-xs font-semibold {% if scope.enabled_state == 'enabled' %}border-emerald-800 bg-emerald-950 text-emerald-300{% elif scope.enabled_state == 'mixed' %}border-amber-800 bg-amber-950/60 text-amber-300{% else %}border-slate-700 bg-slate-900 text-slate-400{% endif %}">
-                {% if scope.enabled_state == 'enabled' %}✓ Enabled{% elif scope.enabled_state == 'mixed' %}◐ Mixed{% else %}Disabled{% endif %}
+                {% if scope.enabled_state == 'enabled' %}{{ tr("✓ Enabled") }}{% elif scope.enabled_state == 'mixed' %}{{ tr("◐ Mixed") }}{% else %}{{ tr("Disabled") }}{% endif %}
               </button>
             </form>
           </td>
           <td class="py-3 px-4 text-right space-x-2">
-            <a href="{{ url_for('admin.client_grant_edit', client.id, scope.anchor_id) }}#grant-form" class="btn-secondary">Edit</a>
+            <a href="{{ url_for('admin.client_grant_edit', client.id, scope.anchor_id) }}#grant-form" class="btn-secondary">{{ tr("Edit") }}</a>
             <form method="POST" action="{{ url_for('admin.client_grant_delete', client.id, scope.anchor_id) }}" class="inline">
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
               {% for capability in scope.capabilities %}
               <input type="hidden" name="expected_capability" value="{{ capability }}">
               {% endfor %}
-              <button type="submit" class="px-3 py-2 rounded border border-rose-800 bg-rose-950/60 text-rose-300" data-confirm="Delete all {{ scope.grant_count }} grant(s) for {{ client.id }} at {{ scope.target_id }} / {{ scope.project_id }}? Capabilities: {{ scope.capabilities_label }}">Delete</button>
+              <button type="submit" class="px-3 py-2 rounded border border-rose-800 bg-rose-950/60 text-rose-300" data-confirm="{{ tr("Delete all") }} {{ scope.grant_count }} {{ tr("grant(s) for") }} {{ client.id }} {{ tr("at") }} {{ scope.target_id }} / {{ scope.project_id }}? {{ tr("Capabilities:") }} {{ scope.capabilities_label }}">{{ tr("Delete") }}</button>
             </form>
           </td>
         </tr>
         {% empty %}
-        <tr><td colspan="5" class="py-6 text-center text-slate-500">No grants configured for this client.</td></tr>
+        <tr><td colspan="5" class="py-6 text-center text-slate-500">{{ tr("No grants configured for this client.") }}</td></tr>
         {% endfor %}
       </tbody>
     </table>
@@ -207,19 +206,19 @@
   <form method="POST" action="{{ url_for('admin.client_grant_check', client.id) }}" class="card space-y-5 p-4 sm:p-6">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div>
-      <h2 class="text-lg font-semibold text-white">Check Effective Access</h2>
-      <p class="text-xs text-slate-400">Checks the current Policy Engine. For <code>run_command</code>, it also evaluates the live Target privilege gate, explicit <code>target_admin</code>, backend readiness and any required human approval without consuming that approval.</p>
+      <h2 class="text-lg font-semibold text-white">{{ tr("Check Effective Access") }}</h2>
+      <p class="text-xs text-slate-400">{{ tr("Checks the current Policy Engine. For") }} <code>run_command</code>{{ tr(", it also evaluates the live Target privilege gate, explicit") }} <code>target_admin</code>{{ tr(", backend readiness and any required human approval without consuming that approval.") }}</p>
     </div>
     <div class="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-4">
-      <div><label for="check-target" class="field-label">Target</label><select id="check-target" name="target_id" class="field font-mono" data-project-select="check-project"><option value="*" {% if not access_result or access_result.target_id == '*' %}selected{% endif %}>* (no Target constraint)</option>{% for target in targets %}<option value="{{ target.id }}" {% if access_result and access_result.target_id == target.id %}selected{% endif %}>{% if target.display_name %}{{ target.display_name }}{% else %}{{ target.id }}{% endif %} · {{ target.id }}</option>{% endfor %}</select></div>
-      <div><label for="check-project" class="field-label">Project</label><select id="check-project" name="project_id" class="field font-mono"><option value="*" {% if not access_result or access_result.project_id == '*' %}selected{% endif %}>* (no Project constraint)</option>{% for project in projects %}<option value="{{ project.id }}" data-target-id="{{ project.target_id }}" {% if access_result and access_result.target_id == project.target_id and access_result.project_id == project.id %}selected{% endif %}>{% if project.display_name %}{{ project.display_name }}{% else %}{{ project.id }}{% endif %} · {{ project.target_id }} / {{ project.id }}</option>{% endfor %}</select></div>
-      <div><label for="check-tool" class="field-label">Tool</label><select id="check-tool" name="tool_name" class="field font-mono" required>{% for tool in tool_names %}<option value="{{ tool }}" {% if access_result and access_result.tool_name == tool %}selected{% endif %}>{{ tool }}</option>{% endfor %}</select></div>
-      <div><label for="check-privilege" class="field-label">Privilege <span class="text-slate-500">(run_command)</span></label><select id="check-privilege" name="privilege" class="field font-mono"><option value="standard" {% if not access_result or access_result.privilege_request != 'required' %}selected{% endif %}>standard</option><option value="required" {% if access_result and access_result.privilege_request == 'required' %}selected{% endif %}>required</option></select></div>
+      <div><label for="check-target" class="field-label">{{ tr("Target") }}</label><select id="check-target" name="target_id" class="field font-mono" data-project-select="check-project"><option value="*" {% if not access_result or access_result.target_id == '*' %}selected{% endif %}>{{ tr("* (no Target constraint)") }}</option>{% for target in targets %}<option value="{{ target.id }}" {% if access_result and access_result.target_id == target.id %}selected{% endif %}>{% if target.display_name %}{{ target.display_name }}{% else %}{{ target.id }}{% endif %} · {{ target.id }}</option>{% endfor %}</select></div>
+      <div><label for="check-project" class="field-label">{{ tr("Project") }}</label><select id="check-project" name="project_id" class="field font-mono"><option value="*" {% if not access_result or access_result.project_id == '*' %}selected{% endif %}>{{ tr("* (no Project constraint)") }}</option>{% for project in projects %}<option value="{{ project.id }}" data-target-id="{{ project.target_id }}" {% if access_result and access_result.target_id == project.target_id and access_result.project_id == project.id %}selected{% endif %}>{% if project.display_name %}{{ project.display_name }}{% else %}{{ project.id }}{% endif %} · {{ project.target_id }} / {{ project.id }}</option>{% endfor %}</select></div>
+      <div><label for="check-tool" class="field-label">{{ tr("Tool") }}</label><select id="check-tool" name="tool_name" class="field font-mono" required>{% for tool in tool_names %}<option value="{{ tool }}" {% if access_result and access_result.tool_name == tool %}selected{% endif %}>{{ tool }}</option>{% endfor %}</select></div>
+      <div><label for="check-privilege" class="field-label">{{ tr("Privilege") }} <span class="text-slate-500">(run_command)</span></label><select id="check-privilege" name="privilege" class="field font-mono"><option value="standard" {% if not access_result or access_result.privilege_request != 'required' %}selected{% endif %}>standard</option><option value="required" {% if access_result and access_result.privilege_request == 'required' %}selected{% endif %}>required</option></select></div>
     </div>
-    <div class="flex justify-end"><button type="submit" class="btn-primary">Check Access</button></div>
+    <div class="flex justify-end"><button type="submit" class="btn-primary">{{ tr("Check Access") }}</button></div>
     {% if access_result %}
     <div class="rounded border p-4 {% if access_result.allowed %}border-emerald-800 bg-emerald-950/30{% else %}border-rose-800 bg-rose-950/30{% endif %}">
-      <div class="font-semibold {% if access_result.allowed %}text-emerald-300{% else %}text-rose-300{% endif %}">{% if access_result.allowed %}ALLOWED{% else %}DENIED{% endif %}</div>
+      <div class="font-semibold {% if access_result.allowed %}text-emerald-300{% else %}text-rose-300{% endif %}">{% if access_result.allowed %}{{ tr("ALLOWED") }}{% else %}{{ tr("DENIED") }}{% endif %}</div>
       <div class="mt-1 font-mono text-xs text-slate-300">{{ access_result.tool_name }} @ {{ access_result.target_id }} / {{ access_result.project_id }}{% if access_result.tool_name == 'run_command' %} · privilege={{ access_result.privilege_request }}{% endif %}</div>
       {% if access_result.code %}<div class="mt-2 font-mono text-xs text-slate-400">{{ access_result.code }}</div>{% endif %}
       <div class="mt-2 text-sm text-slate-300">{{ access_result.message }}</div>

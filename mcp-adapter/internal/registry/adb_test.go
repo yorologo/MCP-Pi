@@ -8,15 +8,15 @@ import (
 
 func TestADBTargetIdentityAndScope(t *testing.T) {
 	store, ctx := seededStore(t)
-	target := Target{ID: "phone", Platform: AndroidADBPlatform, ADBSerial: "SERIAL1", User: "shell", PrivilegePolicy: "never", Enabled: true}
+	target := Target{ID: "phone", Platform: AndroidADBPlatform, ADBEnabled: true, ADBSerial: "adb-SERIAL1-Abc123._adb-tls-connect._tcp", User: "shell", PrivilegePolicy: "never", Enabled: true}
 	if err := store.AddTarget(ctx, target); err != nil {
 		t.Fatal(err)
 	}
 	got, err := store.GetTarget(ctx, "phone", false)
-	if err != nil || got.ADBSerial != "SERIAL1" || got.Host != "" || got.Port != 0 {
+	if err != nil || got.ADBSerial != "adb-SERIAL1-Abc123._adb-tls-connect._tcp" || got.Host != "" || got.Port != 0 {
 		t.Fatalf("target=%+v err=%v", got, err)
 	}
-	for _, serial := range []string{"", "192.168.1.1:5555", "emulator-5554", "a b", "-s", "a;id"} {
+	for _, serial := range []string{"", "SERIAL1", "adb-phone._adb._tcp", "adb-phone._adb-tls-pairing._tcp", "192.168.1.1:5555", "emulator-5554", "a b", "-s", "a;id"} {
 		candidate := target
 		candidate.ID = "other"
 		candidate.ADBSerial = serial
@@ -30,12 +30,13 @@ func TestADBTargetIdentityAndScope(t *testing.T) {
 		t.Fatal("duplicate serial accepted")
 	}
 	candidate = target
-	candidate.ADBSerial = "SERIAL2"
+	candidate.ADBSerial = "adb-SERIAL2-Def456._adb-tls-connect._tcp"
 	if err := store.UpdateTarget(ctx, candidate); ErrorCode(err) != "TARGET_IDENTITY_CHANGE" {
 		t.Fatalf("identity change err=%v", err)
 	}
 	candidate = target
 	candidate.Platform = "linux"
+	candidate.ADBEnabled = false
 	candidate.ADBSerial = ""
 	candidate.Host = "127.0.0.1"
 	candidate.Port = 22
@@ -141,5 +142,63 @@ func TestMigrateV6ToV7RejectsInvalidLegacyADBAtomically(t *testing.T) {
 	}
 	if err := db.QueryRow("SELECT host FROM targets WHERE id='bad'").Scan(&host); err != nil || host != "192.0.2.10" {
 		t.Fatalf("host=%q err=%v", host, err)
+	}
+}
+
+func TestAndroidTermuxADBIndependentAuditedConfiguration(t *testing.T) {
+	store, ctx := seededStore(t)
+	target := Target{ID: "android", Platform: "android-termux", Host: "192.0.2.20", Port: 8022, User: "worker", PrivilegePolicy: "never", Enabled: true}
+	if err := store.AddTarget(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	const selector = "adb-SERIAL1-Abc123._adb-tls-connect._tcp"
+	event := Activity{Actor: "operator", Action: "configure_adb", Success: true}
+	if err := store.ConfigureADBAudited(ctx, target.ID, selector, true, event); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.GetTarget(ctx, target.ID, false)
+	if err != nil || !got.ADBEnabled || got.ADBSerial != selector || got.Host != target.Host || got.Port != target.Port || got.User != target.User {
+		t.Fatalf("target=%+v err=%v", got, err)
+	}
+	if err := store.AddProject(ctx, Project{ID: "workspace", TargetID: target.ID, Root: "/data/local/tmp"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ConfigureADBAudited(ctx, target.ID, "adb-OTHER._adb-tls-connect._tcp", true, event); ErrorCode(err) != "TARGET_IDENTITY_CHANGE" {
+		t.Fatalf("identity change err=%v", err)
+	}
+	if err := store.ConfigureADBAudited(ctx, "t", selector, true, event); ErrorCode(err) != "TRANSPORT_UNSUPPORTED" {
+		t.Fatalf("non-Android err=%v", err)
+	}
+	if _, err := store.DB().Exec("CREATE TRIGGER reject_adb_config BEFORE INSERT ON activity WHEN NEW.action='configure_adb' BEGIN SELECT RAISE(ABORT,'audit unavailable'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ConfigureADBAudited(ctx, target.ID, selector, false, event); err == nil {
+		t.Fatal("accepted unaudited disable")
+	}
+	got, err = store.GetTarget(ctx, target.ID, false)
+	if err != nil || !got.ADBEnabled {
+		t.Fatalf("rollback failed %+v %v", got, err)
+	}
+	if _, err := store.DB().Exec("DROP TRIGGER reject_adb_config"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ConfigureADBAudited(ctx, target.ID, selector, false, event); err != nil {
+		t.Fatal(err)
+	}
+	got, err = store.GetTarget(ctx, target.ID, false)
+	if err != nil || got.ADBEnabled || got.ADBSerial != selector || got.Host != target.Host || len(got.Projects) != 1 {
+		t.Fatalf("disable changed SSH %+v %v", got, err)
+	}
+	stale := got
+	stale.ADBEnabled = true
+	if err := store.UpdateTarget(ctx, stale); err == nil {
+		t.Fatal("generic update enabled ADB")
+	}
+	got.DisplayName = "Renamed"
+	if err := store.UpdateTarget(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec("UPDATE targets SET adb_enabled=1 WHERE id='t'"); err == nil {
+		t.Fatal("database accepted non-Android ADB")
 	}
 }

@@ -1,21 +1,21 @@
 {% extends "base.html" %}
 
-{% block title %}Maintenance & Diagnostics - MCP Gateway Admin{% endblock %}
+{% block title %}{{ tr("Maintenance & Diagnostics - MCP Gateway Admin") }}{% endblock %}
 
 {% block content %}
 <div class="space-y-6">
   <!-- Header -->
   <div class="page-header">
     <div>
-      <h1 class="page-title">Maintenance & Diagnostics</h1>
-      <p class="page-description">System health verification, contract versioning, backups, and safe repair tools.</p>
-      <p class="text-sm text-slate-400">For large Registries, prefer scheduled maintenance or the local CLI with an explicit budget. A partial result is not completion; review Activity before retrying.</p>
+      <h1 class="page-title">{{ tr("Maintenance & Diagnostics") }}</h1>
+      <p class="page-description">{{ tr("System health verification, contract versioning, backups, and safe maintenance.") }}</p>
+      <p class="text-sm text-slate-400">{{ tr("Explicit diagnostics, backup, verification and maintenance can take up to three minutes on a supported Admin connection. Keep this page open. Only one heavy Admin operation runs at a time; a partial result is not completion.") }}</p>
     </div>
     <div class="flex w-full items-center gap-3 sm:w-auto">
       <form method="POST" action="{{ url_for('admin.maintenance_backup') }}" class="w-full sm:w-auto">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <button type="submit" class="btn-primary w-full">
-          💾 Create Backup
+          {{ tr("💾 Create Backup") }}
         </button>
       </form>
     </div>
@@ -27,13 +27,14 @@
     <div class="card space-y-4 p-4 shadow sm:p-6 lg:col-span-2">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <h2 class="text-base font-semibold text-white flex items-center gap-2">
-          <span>🩺</span> Doctor Health Check
+          <span>🩺</span> {{ tr("Doctor Health Check") }}
         </h2>
         <span class="px-2.5 py-1 text-xs font-semibold rounded-full border {% if overall_status == 'HEALTHY' %}bg-emerald-950 border-emerald-800 text-emerald-300{% elif overall_status == 'WARNING' %}bg-amber-950 border-amber-800 text-amber-300{% else %}bg-rose-950 border-rose-800 text-rose-300{% endif %}">
-          {{ overall_status }}
+          {{ tr(overall_status) }}
         </span>
       </div>
 
+      <p class="field-help">{% if overall_status == 'NOT RUN' %}{{ tr("No diagnostic run requested. Choose local checks or include SSH Targets.") }}{% elif checked_targets %}{{ tr("Results of this run, including requested SSH Target probes. Review warnings and failures below.") }}{% else %}{{ tr("Local checks only; SSH Target probes not requested.") }}{% endif %}</p>
       <div id="doctor-results" class="space-y-2 text-sm divide-y divide-slate-800/60">
         {% for c in checks %}
         <div class="flex flex-col gap-2 pt-3 sm:flex-row sm:items-start sm:justify-between">
@@ -55,14 +56,15 @@
       <div class="flex flex-col gap-3 border-t border-slate-800 pt-4 sm:flex-row sm:items-center sm:justify-between">
         <form method="POST" action="{{ url_for('admin.maintenance_doctor') }}" class="w-full sm:w-auto">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-          <button type="submit" class="btn-secondary w-full">
-            🔄 Re-run Diagnostics
+          <button type="submit" name="scope" value="local" class="btn-secondary w-full">{{ tr("Run local diagnostics") }}</button>
+          <button type="submit" name="scope" value="targets" class="btn-secondary w-full">
+            {{ tr("🔄 Run Diagnostics including Targets") }}
           </button>
         </form>
         <form method="POST" action="{{ url_for('admin.maintenance_repair') }}" class="w-full sm:w-auto">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <button type="submit" class="btn w-full border-amber-800 bg-amber-950/60 text-amber-300 hover:bg-amber-900">
-            🔨 Run Safe Maintenance
+            {{ tr("🔨 Run Safe Maintenance") }}
           </button>
         </form>
       </div>
@@ -71,31 +73,31 @@
     <!-- Contract Versioning Card -->
     <div class="card space-y-4 p-4 shadow sm:p-6">
       <h2 class="text-base font-semibold text-white flex items-center gap-2">
-        <span>📜</span> Contract Versioning
+        <span>📜</span> {{ tr("Contract Versioning") }}
       </h2>
       <div class="space-y-3 text-sm">
         <div class="flex flex-col gap-1 border-b border-slate-800/60 pb-2 sm:flex-row sm:justify-between">
-          <span class="text-slate-400">Gateway Version:</span>
+          <span class="text-slate-400">{{ tr("Gateway Version:") }}</span>
           <span class="font-mono text-indigo-400 font-semibold">{{ compat.get('gateway_version') }}</span>
         </div>
         <div class="flex flex-col gap-1 border-b border-slate-800/60 pb-2 sm:flex-row sm:justify-between">
-          <span class="text-slate-400">Core API:</span>
+          <span class="text-slate-400">{{ tr("Core API:") }}</span>
           <span class="font-mono text-slate-200">v{{ compat.get('core_api_version') }}</span>
         </div>
         <div class="flex flex-col gap-1 border-b border-slate-800/60 pb-2 sm:flex-row sm:justify-between">
-          <span class="text-slate-400">Bridge API:</span>
+          <span class="text-slate-400">{{ tr("Bridge API:") }}</span>
           <span class="font-mono text-slate-200">v{{ compat.bridge_api_version }}</span>
         </div>
         <div class="flex flex-col gap-1 border-b border-slate-800/60 pb-2 sm:flex-row sm:justify-between">
-          <span class="text-slate-400">Tool Catalog:</span>
-          <span class="font-mono text-slate-200">v{{ compat.tool_catalog_version }} ({{ tool_count }} tools)</span>
+          <span class="text-slate-400">{{ tr("Tool Catalog:") }}</span>
+          <span class="font-mono text-slate-200">v{{ compat.tool_catalog_version }} ({{ tool_count }} {{ tr("tools)") }}</span>
         </div>
         <div class="flex flex-col gap-1 border-b border-slate-800/60 pb-2 sm:flex-row sm:justify-between">
-          <span class="text-slate-400">Registry Schema:</span>
+          <span class="text-slate-400">{{ tr("Registry Schema:") }}</span>
           <span class="font-mono text-slate-200">v{{ compat.registry_schema_version }}</span>
         </div>
         <div class="flex flex-col gap-1 border-b border-slate-800/60 pb-2 sm:flex-row sm:justify-between">
-          <span class="text-slate-400">MCP Protocol:</span>
+          <span class="text-slate-400">{{ tr("MCP Protocol:") }}</span>
           <span class="font-mono text-emerald-400 font-semibold">{{ compat.mcp.protocol }}</span>
         </div>
         <div class="flex flex-col gap-1 sm:flex-row sm:justify-between">
@@ -112,14 +114,15 @@
     <div class="card space-y-4 p-4 shadow sm:p-6">
       <div class="flex items-center justify-between">
         <h2 class="text-base font-semibold text-white flex items-center gap-2">
-          <span>📦</span> Database Backups
+          <span>📦</span> {{ tr("Database Backups") }}
         </h2>
-        <span class="text-xs text-slate-400">{{ backups|length }} backups found · {{ timezone }}</span>
+        <span class="text-xs text-slate-400">{{ backups|length }} {{ tr("backups found ·") }} {{ timezone }}</span>
       </div>
 
+      <p class="field-help break-all">{{ backup_dir }}</p>
       {% if backup_error %}
       <div class="rounded border border-amber-900/60 bg-amber-950/20 px-3 py-2 text-xs text-amber-300">
-        Backup directory could not be read: {{ backup_error }}
+        {{ tr("Backup directory could not be read:") }} {{ backup_error }}
       </div>
       {% endif %}
 
@@ -131,11 +134,18 @@
               <div class="break-all font-mono text-xs text-slate-200">{{ b.name }}</div>
               <div class="text-xs text-slate-500">{{ b.size_kb }} KB &bull; {{ b.mtime }}</div>
             </div>
-            <span class="px-2 py-0.5 text-xs bg-slate-800 text-slate-300 rounded">Online Backup</span>
+            <div class="space-y-1">
+              <p class="text-xs text-slate-400">{{ tr("Backup file · integrity not checked here") }}</p>
+              <form method="POST" action="/maintenance/verify-backup">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="backup" value="{{ b.name }}">
+                <button type="submit" class="btn-secondary">{{ tr("Verify integrity") }}</button>
+              </form>
+            </div>
           </div>
           {% endfor %}
         {% else %}
-          <div class="py-6 text-center text-slate-500 text-xs">No backups stored in gateway data directory.</div>
+          <div class="py-6 text-center text-slate-500 text-xs">{{ tr("No backups stored in gateway data directory.") }}</div>
         {% endif %}
       </div>
     </div>
@@ -143,17 +153,17 @@
     <!-- Release & Rollback -->
     <div class="card space-y-4 p-4 shadow sm:p-6">
       <h2 class="text-base font-semibold text-white flex items-center gap-2">
-        <span>🔄</span> Release Rollback
+        <span>🔄</span> {{ tr("Release Rollback") }}
       </h2>
       <p class="text-xs text-slate-400">
-        Rollback is intentionally kept out of the web console because it mutates the running control plane and requires maintainer-level host access.
+        {{ tr("Rollback is intentionally kept out of the web console because it mutates the running control plane and requires maintainer-level host access.") }}
       </p>
       <div class="rounded border border-slate-800 bg-slate-950/60 p-3">
-        <div class="mb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">Canonical installer-managed rollback</div>
+        <div class="mb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">{{ tr("Canonical installer-managed rollback") }}</div>
         <code class="block break-all text-xs text-indigo-300">sudo /home/mcp-gateway/mcp-gateway/install.sh --rollback</code>
       </div>
       <p class="text-[11px] text-slate-500">
-        Use the deployment runbook for maintainer exact-commit rollbacks. Do not create a second rollback mechanism from Admin.
+        {{ tr("Use the deployment runbook for maintainer exact-commit rollbacks. Do not create a second rollback mechanism from Admin.") }}
       </p>
     </div>
   </div>

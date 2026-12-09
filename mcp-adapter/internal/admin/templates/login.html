@@ -1,13 +1,15 @@
 {% extends "base.html" %}
-{% block title %}Login - MCP Gateway Admin{% endblock %}
+{% block title %}{{ tr("Login - MCP Gateway Admin") }}{% endblock %}
 {% block content %}
 <div class="flex min-h-[calc(100vh-2.5rem)] items-center justify-center py-4">
   <div class="card w-full max-w-md space-y-6 p-6 shadow-2xl sm:p-8">
     <div class="text-center space-y-2">
       <img src="{{ url_for('static', 'mini-web.svg') }}" alt="" width="80" height="80" class="mx-auto shrink-0">
-      <h1 class="text-xl font-bold tracking-tight text-white">MCP Gateway Console</h1>
-      <p class="text-xs text-slate-400">Authenticated Access Required</p>
+      <h1 class="text-xl font-bold tracking-tight text-white">{{ tr("MCP Gateway Console") }}</h1>
+      <p class="text-xs text-slate-400">{{ tr("Authenticated Access Required") }}</p>
     </div>
+
+    {% include "locale_picker.html" %}
 
     {% if error %}
     <div class="p-3 bg-rose-950/80 border border-rose-800 text-rose-300 text-sm rounded-lg">
@@ -18,19 +20,19 @@
     <form method="POST" action="{% if next %}{{ url_for('auth.login', next) }}{% else %}{{ url_for('auth.login') }}{% endif %}" class="space-y-4">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <div>
-        <label for="username" class="block text-xs font-medium text-slate-300 mb-1">Username</label>
+        <label for="username" class="block text-xs font-medium text-slate-300 mb-1">{{ tr("Username") }}</label>
         <input type="text" id="username" name="username" required autofocus autocomplete="username" class="field">
       </div>
       <div>
-        <label for="password" class="block text-xs font-medium text-slate-300 mb-1">Password</label>
+        <label for="password" class="block text-xs font-medium text-slate-300 mb-1">{{ tr("Password") }}</label>
         <input type="password" id="password" name="password" required autocomplete="current-password" class="field">
       </div>
       <button type="submit" class="btn-primary w-full">
-        Sign In
+        {{ tr("Sign In") }}
       </button>
     </form>
     <div class="text-center text-xs text-slate-500">
-      Authenticated admin endpoint &bull; {{ request.host }}
+      {{ tr("Authenticated admin endpoint •") }} {{ request.host }}
     </div>
   </div>
 </div>

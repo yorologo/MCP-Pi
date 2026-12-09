@@ -2,6 +2,8 @@
  * MCP Gateway Admin Console - lightweight progressive enhancement.
  */
 
+const adminMessage = (key, fallback) => document.body?.dataset?.[key] || fallback;
+
 const normalizeTableText = value => String(value ?? '').trim().toLocaleLowerCase();
 
 function persistTableState(search, sortKey, sortDirection) {
@@ -95,12 +97,12 @@ function setupDataTable(table) {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'btn-secondary';
-    button.textContent = 'High impact only';
+    button.textContent = adminMessage('i18nHighImpact', 'High impact only');
     button.setAttribute('aria-pressed', 'false');
     button.addEventListener('click', () => {
       highImpactOnly = !highImpactOnly;
       button.setAttribute('aria-pressed', String(highImpactOnly));
-      button.textContent = highImpactOnly ? 'Show all grants' : 'High impact only';
+      button.textContent = highImpactOnly ? adminMessage('i18nAllGrants', 'Show all grants') : adminMessage('i18nHighImpact', 'High impact only');
       apply();
     });
     controls.appendChild(button);
@@ -254,7 +256,7 @@ function setupGrantBuilder(builder) {
     if (items.length === 0) {
       const empty = document.createElement('span');
       empty.className = 'text-slate-500';
-      empty.textContent = 'Nothing selected.';
+      empty.textContent = adminMessage('i18nEmpty', 'Nothing selected.');
       summary.appendChild(empty);
       return;
     }
@@ -338,6 +340,14 @@ if (typeof globalThis !== 'undefined') {
   globalThis.MCPGrantUI = { applyGrantPreset, isHighImpactGrantSelection, summarizeGrantAccess };
 }
 
+// Cancel only background Activity polling, not manual actions or other HTMX
+// requests. The document-level listener survives outerHTML replacements.
+document.addEventListener('htmx:beforeRequest', event => {
+  if (document.hidden && event.detail?.elt?.dataset?.activityLive === 'true') {
+    event.preventDefault();
+  }
+});
+
 document.addEventListener('DOMContentLoaded', () => {
   const navButton = document.querySelector('[data-nav-toggle]');
   const navigation = document.getElementById('primary-navigation');
@@ -372,7 +382,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   document.querySelectorAll('[data-confirm]').forEach(el => {
     el.addEventListener('click', e => {
-      const msg = el.getAttribute('data-confirm') || 'Are you sure?';
+      const msg = el.getAttribute('data-confirm') || adminMessage('i18nConfirm', 'Are you sure?');
       if (!confirm(msg)) e.preventDefault();
     });
   });

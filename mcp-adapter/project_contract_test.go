@@ -392,10 +392,10 @@ func TestDoctorUsesTargetLifecycleSemantics(t *testing.T) {
 		t.Fatal(err)
 	}
 	core := string(data)
-	if !strings.Contains(core, "timerActive := serviceIsActive(gatewayMaintenanceTimerUnit)") {
+	if !strings.Contains(core, "timerActive := serviceIsActive(ctx, gatewayMaintenanceTimerUnit)") {
 		t.Fatal("Doctor must verify the maintenance timer by active lifecycle state")
 	}
-	if strings.Contains(core, "timerEnabled := serviceIsEnabled(gatewayMaintenanceTimerUnit)") {
+	if strings.Contains(core, "timerEnabled := serviceIsEnabled(ctx, gatewayMaintenanceTimerUnit)") {
 		t.Fatal("Doctor must not require independent timer enablement under mcp-gateway.target")
 	}
 	if !strings.Contains(core, "context.WithTimeout(ctx, 5*time.Second)") {
@@ -631,5 +631,33 @@ func TestLifecyclePreservesRollbackRegistryBeforeMigration(t *testing.T) {
 		if !strings.Contains(deployer, required) {
 			t.Errorf("deployment candidate validation missing %q", required)
 		}
+	}
+}
+
+func TestTunnelUnitUsesPackagedDefaultsBeforePrivateOverrides(t *testing.T) {
+	unit, err := os.ReadFile(filepath.Join("..", "config", "systemd", "mcp-gateway-tunnel.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaults, err := os.ReadFile(filepath.Join("..", "config", "systemd", "tunnel.env.example"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := "EnvironmentFile=/home/mcp-gateway/mcp-gateway/config/systemd/tunnel.env.example"
+	second := "EnvironmentFile=/home/mcp-gateway/.config/mcp-gateway/tunnel.env"
+	if !strings.Contains(string(unit), first+"\n"+second) {
+		t.Fatal("packaged defaults must precede required private overrides")
+	}
+	for _, token := range []string{"MCP_SERVER_URL=http://127.0.0.1:8090/mcp", "MCP_EXTRA_HEADERS=", "MCP_DISCOVERY_EXTRA_HEADERS=", "CONTROL_PLANE_API_KEY=\n", "CONTROL_PLANE_TUNNEL_ID=\n"} {
+		if !strings.Contains(string(defaults), token) {
+			t.Fatalf("missing packaged default %s", token)
+		}
+	}
+	installer, err := os.ReadFile(filepath.Join("..", "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(installer), "config/systemd/tunnel.env.example") {
+		t.Fatal("installer must require packaged tunnel defaults")
 	}
 }

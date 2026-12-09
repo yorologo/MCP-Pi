@@ -181,7 +181,7 @@ func (b *BridgeConfig) GetAllowedTools(ctx context.Context) (map[string]bool, er
 }
 
 func generateRequestID() string {
-	b := make([]byte, 6)
+	b := make([]byte, 16)
 	_, _ = rand.Read(b)
 	return fmt.Sprintf("req-%x", b)
 }
@@ -638,8 +638,8 @@ func registerToolByName(server *mcp.Server, toolName string, bridge *BridgeConfi
 	case "android_status":
 		addGatewayTool(server, &mcp.Tool{
 			Name:        "android_status",
-			Description: "Check the authorized USB ADB state and model of an explicitly configured Android target; does not run device commands or verify boot completion",
-			InputSchema: map[string]any{"type": "object", "properties": map[string]any{"target": map[string]any{"type": "string", "description": "Configured Android USB Target ID"}}, "required": []string{"target"}, "additionalProperties": false},
+			Description: "Check the authorized Wi-Fi ADB inventory state and model of an explicitly configured Android target; does not run device commands or verify boot completion",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{"target": map[string]any{"type": "string", "description": "Configured Android Wi-Fi Target ID"}}, "required": []string{"target"}, "additionalProperties": false},
 		}, handler)
 	case "target_status":
 		addGatewayTool(server, &mcp.Tool{

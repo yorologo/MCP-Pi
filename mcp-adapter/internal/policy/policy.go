@@ -191,8 +191,11 @@ func AuthorizeClient(
 		if target.Platform == registry.AndroidADBPlatform && toolName != "android_status" {
 			return deny("TRANSPORT_UNSUPPORTED", "ADB target permits only explicit android_status diagnostics"), nil
 		}
-		if toolName == "android_status" && target.Platform != registry.AndroidADBPlatform {
-			return deny("TRANSPORT_UNSUPPORTED", "android_status requires an Android ADB target"), nil
+		if toolName == "android_status" && !registry.IsAndroidPlatform(target.Platform) {
+			return deny("TRANSPORT_UNSUPPORTED", "android_status requires an Android Target"), nil
+		}
+		if toolName == "android_status" && !target.ADBEnabled {
+			return deny("ADB_DISABLED", "ADB access is disabled for this Target"), nil
 		}
 	}
 

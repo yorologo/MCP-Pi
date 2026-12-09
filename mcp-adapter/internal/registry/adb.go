@@ -2,32 +2,63 @@ package registry
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"regexp"
-	"strings"
 )
 
 const AndroidADBPlatform = "android-adb"
 
-var usbSerialPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+var wifiSelectorPattern = regexp.MustCompile(`^adb-[A-Za-z0-9][A-Za-z0-9-]{0,58}\._adb-tls-connect\._tcp$`)
 
 func ValidADBSerial(serial string) bool {
-	return usbSerialPattern.MatchString(serial) && !strings.HasPrefix(strings.ToLower(serial), "emulator-")
+	return wifiSelectorPattern.MatchString(serial)
 }
 
-// USB identity is not an SSH network endpoint. SSH fields are inert.
+// Android Targets can have an independent ADB channel. Standalone
+// android-adb Targets have no SSH endpoint.
+func IsAndroidPlatform(platform string) bool {
+	return platform == "android-termux" || platform == AndroidADBPlatform
+}
+
 func ValidateADBTarget(target Target) error {
-	if target.Platform != AndroidADBPlatform {
-		if target.ADBSerial != "" {
-			return fmt.Errorf("SSH targets cannot carry ADB identity")
+	if !IsAndroidPlatform(target.Platform) {
+		if target.ADBSerial != "" || target.ADBEnabled {
+			return fmt.Errorf("ADB is supported only for Android Targets")
 		}
 		return nil
 	}
-	if !ValidADBSerial(target.ADBSerial) || target.Host != "" || target.Port != 0 || target.User != "shell" ||
-		target.SSHAlias != "" || target.PrivilegeUser != "" || target.PrivilegePolicy != "never" {
-		return fmt.Errorf("invalid Android ADB target: explicit USB serial and no SSH or elevation settings required")
+	if (target.ADBSerial != "" && !ValidADBSerial(target.ADBSerial)) || (target.ADBEnabled && target.ADBSerial == "") {
+		return fmt.Errorf("ADB requires an exact Wi-Fi TLS service selector")
+	}
+	if target.Platform == AndroidADBPlatform && (target.Host != "" || target.Port != 0 || target.User != "shell" || target.SSHAlias != "" || target.PrivilegeUser != "" || target.PrivilegePolicy != "never") {
+		return fmt.Errorf("ADB-only Targets do not accept SSH or elevation settings")
 	}
 	return nil
+}
+
+// ConfigureADBAudited changes only the independent channel. A previously
+// approved selector is immutable; existing grants never follow a new device.
+func (s *Store) ConfigureADBAudited(ctx context.Context, id, selector string, enabled bool, activity Activity) error {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		var platform, old string
+		if err := tx.QueryRowContext(ctx, "SELECT platform,adb_serial FROM targets WHERE id=?", id).Scan(&platform, &old); err != nil {
+			return err
+		}
+		if !IsAndroidPlatform(platform) {
+			return &LookupError{Code: "TRANSPORT_UNSUPPORTED", Message: "ADB is available only for Android Targets"}
+		}
+		if old != "" && old != selector {
+			return &LookupError{Code: "TARGET_IDENTITY_CHANGE", Message: "ADB selector is immutable; register a separate Target for a different device"}
+		}
+		if (selector != "" && !ValidADBSerial(selector)) || (enabled && selector == "") {
+			return fmt.Errorf("ADB requires an exact Wi-Fi TLS service selector")
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE targets SET adb_serial=?,adb_enabled=? WHERE id=?", selector, boolInt(enabled), id); err != nil {
+			return err
+		}
+		return recordActivityExec(ctx, tx, activity)
+	})
 }
 
 func validateADBGrant(ctx context.Context, exec sqlExecer, grant Grant, capability string) error {
@@ -41,8 +72,30 @@ func validateADBGrant(ctx context.Context, exec sqlExecer, grant Grant, capabili
 	if err := exec.QueryRowContext(ctx, "SELECT platform FROM targets WHERE id=?", grant.TargetID).Scan(&platform); err != nil {
 		return fmt.Errorf("resolve ADB grant target: %w", err)
 	}
-	if platform != AndroidADBPlatform {
+	if !IsAndroidPlatform(platform) {
 		return fmt.Errorf("android_status requires an Android ADB Target")
 	}
 	return nil
+}
+
+// RegisteredADBSelectors returns the reserved selectors including disabled
+// Targets. The Admin picker must not suggest enrolling an existing binding.
+func (s *Store) RegisteredADBSelectors(ctx context.Context) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT adb_serial FROM targets WHERE adb_serial<>''")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var selector string
+		if err := rows.Scan(&selector); err != nil {
+			return nil, err
+		}
+		out[selector] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }

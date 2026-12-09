@@ -30,7 +30,7 @@ Normal delegated access requires authenticated Client identity plus explicit Tar
 
 Structured writes additionally require write policy. Trusted shell additionally requires shell policy. Target administrative privilege is a second gate requiring explicit `target_admin`, Target privilege policy, any required approval/boot identity and a verified native backend. Missing proof means deny.
 
-For Android USB diagnostic Targets, treat the registered immutable USB serial and verified local daemon inventory as the operator-approved selector, not cryptographic hardware identity. Do not use SSH discovery, Project execution, wildcard grants or an externally exposed ADB daemon for them. Require explicit device-level capability and physical acceptance before expanding operations.
+For Android Wi-Fi diagnostic Targets, treat the registered immutable Wi-Fi service selector and verified local daemon inventory as the operator-approved selector, not cryptographic hardware identity. Do not use SSH discovery, Project execution, wildcard grants or an externally exposed ADB daemon for them. Require explicit device-level capability and physical acceptance before expanding operations.
 
 Treat Target ID + pinned SSH host key as identity. Host/IP/port are endpoints. Preserve strict host-key checking and never auto-trust a replacement key.
 

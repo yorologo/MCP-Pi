@@ -36,10 +36,12 @@ type CommandOptions struct {
 }
 
 type CommandResult struct {
-	ExitCode   int
-	Stdout     string
-	Stderr     string
-	DurationMS int64
+	ExitCode        int
+	Stdout          string
+	Stderr          string
+	DurationMS      int64
+	StdoutTruncated bool
+	StderrTruncated bool
 }
 
 func (r CommandResult) OK() bool { return r.ExitCode == 0 }

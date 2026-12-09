@@ -93,27 +93,55 @@ func (c *Core) backupDir() string {
 	return filepath.Join(filepath.Dir(c.dbPath()), "backups")
 }
 
+// BackupDirectory is the canonical directory used by backup and maintenance.
+func (c *Core) BackupDirectory() string { return c.backupDir() }
+
 func (c *Core) GatewayStatus(ctx context.Context, requestID string) Response {
 	started := time.Now()
 	if blocked := c.operationalGate(ctx, "gateway_status", requestID, "", ""); blocked != nil {
 		return responseFromMap(blocked)
 	}
 
+	res, err := c.ApplianceSnapshot(ctx)
+	if err != nil {
+		return errorResponse("gateway_status", "INTERNAL_ERROR", err.Error(), requestID, "", "", started)
+	}
+
+	durMS := time.Since(started).Milliseconds()
+	_ = c.store.RecordActivity(ctx, registry.Activity{
+		Actor:      "system",
+		Action:     "STATUS_CHECK",
+		DurationMS: &durMS,
+		Success:    true,
+		Detail:     mustJSON(map[string]any{"tool": "gateway_status"}),
+	})
+
+	return successResponse("gateway_status", res, requestID, "", "", started)
+}
+
+// ApplianceSnapshot is local read-only observation for authenticated Admin
+// and the already-authorized GatewayStatus path. It does not write Activity
+// or require the gateway kill switch to be open.
+func (c *Core) ApplianceSnapshot(ctx context.Context) (map[string]any, error) {
 	uptimeSec := getUptimeSeconds()
 	load1, load5, load15 := getCPULoad()
 	mem := getMemoryInfo()
-	zramUsedMB := getZRAMUsedMB()
+	zram := readZRAMStats("/sys/block/zram0")
+	zramUsedMB := 0
+	if zram.Available {
+		zramUsedMB = int(min(zram.AllocatedBytes/(1024*1024), uint64(2147483647)))
+	}
 	storage := getDiskInfo("/")
 	tempC := getTemperature()
-	throttled := getThrottled()
+	throttled := getThrottled(ctx)
 	services := getServiceStates(ctx, ApplianceObservedServiceUnits())
 	writesEnabled, err := c.boolSetting(ctx, "writes_enabled", false)
 	if err != nil {
-		return errorResponse("gateway_status", "INTERNAL_ERROR", "Failed to read writes_enabled setting: "+err.Error(), requestID, "", "", started)
+		return nil, fmt.Errorf("read writes_enabled: %w", err)
 	}
 	targetCount, err := c.store.TargetCount(ctx)
 	if err != nil {
-		return errorResponse("gateway_status", "INTERNAL_ERROR", "Failed to count configured targets: "+err.Error(), requestID, "", "", started)
+		return nil, fmt.Errorf("Failed to count configured targets: %w", err)
 	}
 
 	dbPath := c.dbPath()
@@ -134,6 +162,7 @@ func (c *Core) GatewayStatus(ctx context.Context, requestID string) Response {
 		},
 		"memory":        mem,
 		"zram_used_mb":  zramUsedMB,
+		"zram":          zram,
 		"storage":       storage,
 		"temperature_c": tempC,
 		"throttled":     throttled,
@@ -147,16 +176,7 @@ func (c *Core) GatewayStatus(ctx context.Context, requestID string) Response {
 		},
 	}
 
-	durMS := time.Since(started).Milliseconds()
-	_ = c.store.RecordActivity(ctx, registry.Activity{
-		Actor:      "system",
-		Action:     "STATUS_CHECK",
-		DurationMS: &durMS,
-		Success:    true,
-		Detail:     mustJSON(map[string]any{"tool": "gateway_status"}),
-	})
-
-	return successResponse("gateway_status", res, requestID, "", "", started)
+	return res, nil
 }
 
 func (c *Core) GatewayBackup(ctx context.Context, requestID, actor, destPath string) Response {
@@ -511,8 +531,8 @@ func (c *Core) GatewayDoctor(ctx context.Context, requestID string, opts DoctorO
 	var cloudflareDependency *ExternalDependencyEvidence
 
 	if applianceSystemdAvailable() {
-		adminActive := serviceIsActive(gatewayAdminServiceUnit)
-		mcpActive := serviceIsActive(gatewayMCPServiceUnit)
+		adminActive := serviceIsActive(ctx, gatewayAdminServiceUnit)
+		mcpActive := serviceIsActive(ctx, gatewayMCPServiceUnit)
 		adminReady, adminReadyMsg := httpEndpointReady(ctx, "http://127.0.0.1/login")
 		servicesPassed := adminActive && mcpActive && adminReady
 		checks = append(checks,
@@ -540,15 +560,15 @@ func (c *Core) GatewayDoctor(ctx context.Context, requestID string, opts DoctorO
 			mcpAdapterStatus, mcpAdapterMsg = "PASS", mcpReadyMsg
 		}
 
-		timerActive := serviceIsActive(gatewayMaintenanceTimerUnit)
+		timerActive := serviceIsActive(ctx, gatewayMaintenanceTimerUnit)
 		checks = append(checks, DoctorCheck{
 			Name: "Maintenance Timer", Passed: timerActive,
 			Message: serviceStateMessage(gatewayMaintenanceTimerUnit, timerActive), Severity: "warning", Required: true,
 		})
 
-		if serviceIsEnabled(gatewayNetworkRecoveryTimerUnit) {
-			recoveryTimerActive := serviceIsActive(gatewayNetworkRecoveryTimerUnit)
-			recoveryServiceFailed := serviceIsFailed(gatewayNetworkRecoveryServiceUnit)
+		if serviceIsEnabled(ctx, gatewayNetworkRecoveryTimerUnit) {
+			recoveryTimerActive := serviceIsActive(ctx, gatewayNetworkRecoveryTimerUnit)
+			recoveryServiceFailed := serviceIsFailed(ctx, gatewayNetworkRecoveryServiceUnit)
 			recoveryPassed := recoveryTimerActive && !recoveryServiceFailed
 			recoveryMessage := serviceStateMessage(gatewayNetworkRecoveryTimerUnit, recoveryTimerActive)
 			if recoveryServiceFailed {
@@ -562,7 +582,7 @@ func (c *Core) GatewayDoctor(ctx context.Context, requestID string, opts DoctorO
 
 		postbootPassed := true
 		if os.Getenv("MCP_GATEWAY_POSTBOOT") != "1" {
-			postbootPassed = serviceIsActive(gatewayPostbootServiceUnit)
+			postbootPassed = serviceIsActive(ctx, gatewayPostbootServiceUnit)
 			checks = append(checks, DoctorCheck{
 				Name: "Post-Boot Verification", Passed: postbootPassed,
 				Message: serviceStateMessage(gatewayPostbootServiceUnit, postbootPassed), Severity: "error", Required: true,
@@ -574,8 +594,8 @@ func (c *Core) GatewayDoctor(ctx context.Context, requestID string, opts DoctorO
 			applianceStatus, applianceMsg = "PASS", "Admin/MCP services, readiness, and maintenance timer verified"
 		}
 
-		if serviceIsEnabled(gatewayTunnelServiceUnit) {
-			if serviceIsActive(gatewayTunnelServiceUnit) {
+		if serviceIsEnabled(ctx, gatewayTunnelServiceUnit) {
+			if serviceIsActive(ctx, gatewayTunnelServiceUnit) {
 				tunnelStatus, tunnelMsg = "PASS", "enabled and active"
 			} else {
 				tunnelStatus, tunnelMsg = "WARN", "enabled but not active"
@@ -587,8 +607,8 @@ func (c *Core) GatewayDoctor(ctx context.Context, requestID string, opts DoctorO
 			tunnelStatus, tunnelMsg = "SKIP", "not enabled"
 		}
 
-		if serviceIsEnabled(gatewayGeminiServiceUnit) {
-			geminiActive := serviceIsActive(gatewayGeminiServiceUnit)
+		if serviceIsEnabled(ctx, gatewayGeminiServiceUnit) {
+			geminiActive := serviceIsActive(ctx, gatewayGeminiServiceUnit)
 			geminiPassed := geminiActive
 			geminiMsg = serviceStateMessage(gatewayGeminiServiceUnit, geminiActive)
 			if geminiActive {
@@ -606,8 +626,8 @@ func (c *Core) GatewayDoctor(ctx context.Context, requestID string, opts DoctorO
 			geminiStatus, geminiMsg = "SKIP", "not enabled"
 		}
 
-		if serviceIsEnabled(gatewayCloudflaredServiceUnit) {
-			cloudflareActive := serviceIsActive(gatewayCloudflaredServiceUnit)
+		if serviceIsEnabled(ctx, gatewayCloudflaredServiceUnit) {
+			cloudflareActive := serviceIsActive(ctx, gatewayCloudflaredServiceUnit)
 			dependency := inspectCloudflaredDependency(ctx, cloudflaredBinaryPath, cloudflaredTokenPath)
 			cloudflareDependency = &dependency
 			cloudflarePassed := cloudflareActive && dependency.Passed
@@ -650,6 +670,9 @@ func (c *Core) GatewayDoctor(ctx context.Context, requestID string, opts DoctorO
 		"targets":           map[string]string{"status": targetStatus, "message": targetMsg},
 	}
 
+	if ctx.Err() != nil {
+		checks = append(checks, DoctorCheck{Name: "Diagnostic deadline", Passed: false, Message: "Diagnostic cancelled or timed out; coverage incomplete", Severity: "error", Required: true})
+	}
 	passedCnt, failedCnt, warnCnt := summarizeDoctorChecks(checks)
 
 	overall := "HEALTHY"
@@ -1051,16 +1074,51 @@ func getMemoryInfo() map[string]any {
 	return out
 }
 
-func getZRAMUsedMB() int {
-	data, err := os.ReadFile("/sys/block/zram0/mem_used_total")
+// Observe zram0, not all swap devices. Linux exports allocator-inclusive
+// memory usage in mm_stat; missing/invalid observations are not zero usage.
+type zramStats struct {
+	Available          bool    `json:"available"`
+	OriginalBytes      uint64  `json:"original_bytes"`
+	CompressedBytes    uint64  `json:"compressed_bytes"`
+	AllocatedBytes     uint64  `json:"allocated_bytes"`
+	PeakAllocatedBytes uint64  `json:"peak_allocated_bytes"`
+	AllocatedMiB       float64 `json:"allocated_mib"`
+	OriginalMiB        float64 `json:"original_mib"`
+	PeakMiB            float64 `json:"peak_mib"`
+	Algorithm          string  `json:"algorithm,omitempty"`
+}
+
+func readZRAMStats(dir string) zramStats {
+	data, err := os.ReadFile(filepath.Join(dir, "mm_stat"))
 	if err != nil {
-		return 0
+		return zramStats{}
 	}
-	val, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil {
-		return 0
+	fields := strings.Fields(string(data))
+	if len(fields) < 5 {
+		return zramStats{}
 	}
-	return val / (1024 * 1024)
+	var values [5]uint64
+	for i := range values {
+		n, err := strconv.ParseUint(fields[i], 10, 64)
+		if err != nil {
+			return zramStats{}
+		}
+		values[i] = n
+	}
+	out := zramStats{Available: true, OriginalBytes: values[0], CompressedBytes: values[1], AllocatedBytes: values[2], PeakAllocatedBytes: values[4],
+		AllocatedMiB: round2(float64(values[2]) / (1024 * 1024)), OriginalMiB: round2(float64(values[0]) / (1024 * 1024)), PeakMiB: round2(float64(values[4]) / (1024 * 1024))}
+	if algorithms, err := os.ReadFile(filepath.Join(dir, "comp_algorithm")); err == nil {
+		for _, field := range strings.Fields(string(algorithms)) {
+			if len(field) > 2 && strings.HasPrefix(field, "[") && strings.HasSuffix(field, "]") {
+				if out.Algorithm != "" {
+					out.Algorithm = ""
+					break
+				}
+				out.Algorithm = field[1 : len(field)-1]
+			}
+		}
+	}
+	return out
 }
 
 func getDiskInfo(path string) map[string]any {
@@ -1107,9 +1165,11 @@ func getTemperature() any {
 	return round1(val / 1000.0)
 }
 
-func getThrottled() string {
+func getThrottled(ctx context.Context) string {
+	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
 	if _, err := exec.LookPath("vcgencmd"); err == nil {
-		out, err := exec.Command("vcgencmd", "get_throttled").Output()
+		out, err := exec.CommandContext(probe, "vcgencmd", "get_throttled").Output()
 		if err == nil {
 			parts := strings.Split(strings.TrimSpace(string(out)), "=")
 			if len(parts) == 2 {
@@ -1211,16 +1271,22 @@ func applianceSystemdAvailable() bool {
 	return true
 }
 
-func serviceIsActive(service string) bool {
-	return exec.Command("systemctl", "is-active", "--quiet", service).Run() == nil
+func serviceIsActive(ctx context.Context, service string) bool {
+	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return exec.CommandContext(probe, "systemctl", "is-active", "--quiet", service).Run() == nil
 }
 
-func serviceIsEnabled(service string) bool {
-	return exec.Command("systemctl", "is-enabled", "--quiet", service).Run() == nil
+func serviceIsEnabled(ctx context.Context, service string) bool {
+	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return exec.CommandContext(probe, "systemctl", "is-enabled", "--quiet", service).Run() == nil
 }
 
-func serviceIsFailed(service string) bool {
-	return exec.Command("systemctl", "is-failed", "--quiet", service).Run() == nil
+func serviceIsFailed(ctx context.Context, service string) bool {
+	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return exec.CommandContext(probe, "systemctl", "is-failed", "--quiet", service).Run() == nil
 }
 
 func serviceStateMessage(service string, active bool) string {

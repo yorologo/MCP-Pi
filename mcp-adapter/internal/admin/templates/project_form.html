@@ -1,13 +1,13 @@
 {% extends "base.html" %}
-{% block title %}{% if is_edit %}Edit Project{% else %}Add Project{% endif %} - MCP Gateway Admin{% endblock %}
+{% block title %}{% if is_edit %}{{ tr("Edit Project") }}{% else %}{{ tr("Add Project") }}{% endif %} {{ tr("- MCP Gateway Admin") }}{% endblock %}
 {% block content %}
 <div class="max-w-2xl mx-auto space-y-6">
   <div class="page-header">
     <h1 class="page-title">
-      {% if is_edit %}Edit Project: {{ project.id }}{% else %}Add Project to Target{% endif %}
+      {% if is_edit %}{{ tr("Edit Project:") }} {{ project.id }}{% else %}{{ tr("Add Project to Target") }}{% endif %}
     </h1>
     <a href="{{ url_for('admin.projects_list') }}" class="btn-secondary w-full sm:w-auto">
-      &larr; Back to Projects
+      {{ tr("← Back to Projects") }}
     </a>
   </div>
 
@@ -16,7 +16,7 @@
 
     {% if not is_edit %}
     <div>
-      <label for="project-target" class="field-label">Target Host</label>
+      <label for="project-target" class="field-label">{{ tr("Target Host") }}</label>
       <select id="project-target" name="target_id" required class="field font-mono">
         {% for t in targets %}
           {% if t.platform != 'android-adb' %}<option value="{{ t.id }}" {% if project and project.target_id == t.id %}selected{% endif %}>{% if t.display_name %}{{ t.display_name }}{% else %}{{ t.id }}{% endif %} · {{ t.id }} ({{ t.platform }})</option>{% endif %}
@@ -25,45 +25,45 @@
     </div>
 
     <div>
-      <label for="project-id" class="field-label">Project key (stable identifier)</label>
-      <input id="project-id" type="text" name="id" value="{% if project %}{{ project.id }}{% endif %}" required class="field font-mono" placeholder="e.g. MCP_Local">
+      <label for="project-id" class="field-label">{{ tr("Project key (stable identifier)") }}</label>
+      <input id="project-id" type="text" name="id" value="{% if project %}{{ project.id }}{% endif %}" required class="field font-mono" placeholder="{{ tr("e.g. MCP_Local") }}">
     </div>
     {% endif %}
 
     <div>
-      <label for="project-display-name" class="field-label">Display Name</label>
-      <input id="project-display-name" type="text" name="display_name" value="{% if project %}{{ project.display_name }}{% endif %}" class="field" placeholder="e.g. Core Gateway Codebase">
+      <label for="project-display-name" class="field-label">{{ tr("Display Name") }}</label>
+      <input id="project-display-name" type="text" name="display_name" value="{% if project %}{{ project.display_name }}{% endif %}" class="field" placeholder="{{ tr("e.g. Core Gateway Codebase") }}">
     </div>
 
     <div>
-      <label for="project-root" class="field-label">Root Directory Path (Absolute)</label>
+      <label for="project-root" class="field-label">{{ tr("Root Directory Path (Absolute)") }}</label>
       <input id="project-root" type="text" name="root" value="{% if project %}{{ project.root }}{% endif %}" required class="field font-mono" placeholder="/data/data/com.termux/files/home/Projects/..." aria-describedby="project-root-help">
-      <p id="project-root-help" class="field-help">All file operations are strictly confined within this canonical root.</p>
+      <p id="project-root-help" class="field-help">{{ tr("All file operations are strictly confined within this canonical root.") }}</p>
     </div>
 
     <div class="space-y-2 pt-2">
       <div class="flex items-center gap-2">
         <input type="checkbox" id="read" name="read" class="rounded bg-slate-900 border-slate-800 text-indigo-600 focus:ring-indigo-500" {% if not project or project.read_enabled %}checked{% endif %}>
-        <label for="read" class="text-xs text-slate-300">Allow Read Operations (file_stat, read_file, list_directory)</label>
+        <label for="read" class="text-xs text-slate-300">{{ tr("Allow Read Operations (file_stat, read_file, list_directory)") }}</label>
       </div>
 
       <div class="flex items-center gap-2">
         <input type="checkbox" id="write" name="write" class="rounded bg-slate-900 border-slate-800 text-amber-600 focus:ring-amber-500" {% if project and project.write_enabled %}checked{% endif %}>
-        <label for="write" class="text-xs text-amber-300">Allow Structured File Writes (write/append/delete/copy/move/mkdir)</label>
+        <label for="write" class="text-xs text-amber-300">{{ tr("Allow Structured File Writes (write/append/delete/copy/move/mkdir)") }}</label>
       </div>
 
       <div class="flex items-center gap-2">
         <input type="checkbox" id="enabled" name="enabled" class="rounded bg-slate-900 border-slate-800 text-indigo-600 focus:ring-indigo-500" {% if not project or project.enabled %}checked{% endif %}>
-        <label for="enabled" class="text-xs text-slate-300">Project is Enabled</label>
+        <label for="enabled" class="text-xs text-slate-300">{{ tr("Project is Enabled") }}</label>
       </div>
     </div>
 
     <div class="flex flex-col-reverse gap-3 border-t border-slate-800 pt-5 sm:flex-row sm:justify-end">
       <a href="{{ url_for('admin.projects_list') }}" class="btn-secondary">
-        Cancel
+        {{ tr("Cancel") }}
       </a>
       <button type="submit" class="btn-primary">
-        Save Project
+        {{ tr("Save Project") }}
       </button>
     </div>
   </form>
@@ -71,8 +71,8 @@
   {% if is_edit %}
   <div class="card space-y-5 p-4 sm:p-6">
     <div>
-      <h2 class="text-sm font-semibold text-slate-100">Allowlisted Tasks</h2>
-      <p class="field-help">Tasks are executed by run_task from this Project root. Arguments are stored as an explicit JSON string array; no shell parsing is performed here.</p>
+      <h2 class="text-sm font-semibold text-slate-100">{{ tr("Allowlisted Tasks") }}</h2>
+      <p class="field-help">{{ tr("Tasks are executed by run_task from this Project root. Arguments are stored as an explicit JSON string array; no shell parsing is performed here.") }}</p>
     </div>
 
     {% for task in task_rows %}
@@ -82,49 +82,49 @@
         <input type="hidden" name="task_name" value="{{ task.name }}">
         <div class="font-mono text-xs text-slate-200">{{ task.name }}</div>
         <div>
-          <label class="field-label">Arguments (JSON array)</label>
+          <label class="field-label">{{ tr("Arguments (JSON array)") }}</label>
           <input type="text" name="argv_json" value="{{ task.argv_json }}" required class="field font-mono">
         </div>
         <div>
-          <label class="field-label">Timeout (seconds)</label>
+          <label class="field-label">{{ tr("Timeout (seconds)") }}</label>
           <input type="number" name="timeout" min="1" max="3600" value="{{ task.timeout }}" required class="field font-mono">
         </div>
         <label class="flex items-center gap-2 text-xs text-slate-300">
           <input type="checkbox" name="task_enabled" {% if task.enabled %}checked{% endif %} class="rounded bg-slate-900 border-slate-800 text-indigo-600 focus:ring-indigo-500">
-          Enabled
+          {{ tr("Enabled") }}
         </label>
-        <button type="submit" class="btn-secondary">Update Task</button>
+        <button type="submit" class="btn-secondary">{{ tr("Update Task") }}</button>
       </form>
       <form method="POST" action="/projects/{{ project.target_id }}/{{ project.id }}/task-delete">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="task_name" value="{{ task.name }}">
-        <button type="submit" class="text-xs text-rose-300 hover:text-rose-200">Delete Task</button>
+        <button type="submit" class="text-xs text-rose-300 hover:text-rose-200">{{ tr("Delete Task") }}</button>
       </form>
     </div>
     {% empty %}
-    <p class="text-xs text-slate-500">No tasks configured for this Project.</p>
+    <p class="text-xs text-slate-500">{{ tr("No tasks configured for this Project.") }}</p>
     {% endfor %}
 
     <form method="POST" action="/projects/{{ project.target_id }}/{{ project.id }}/task-add" class="space-y-3 border-t border-slate-800 pt-5">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <h3 class="text-xs font-semibold uppercase tracking-wide text-slate-400">Add Task</h3>
+      <h3 class="text-xs font-semibold uppercase tracking-wide text-slate-400">{{ tr("Add Task") }}</h3>
       <div>
-        <label class="field-label">Task name</label>
+        <label class="field-label">{{ tr("Task name") }}</label>
         <input type="text" name="task_name" required class="field font-mono" placeholder="test">
       </div>
       <div>
-        <label class="field-label">Arguments (JSON array)</label>
+        <label class="field-label">{{ tr("Arguments (JSON array)") }}</label>
         <input type="text" name="argv_json" required class="field font-mono" placeholder='["go","test","./..."]'>
       </div>
       <div>
-        <label class="field-label">Timeout (seconds)</label>
+        <label class="field-label">{{ tr("Timeout (seconds)") }}</label>
         <input type="number" name="timeout" min="1" max="3600" value="30" required class="field font-mono">
       </div>
       <label class="flex items-center gap-2 text-xs text-slate-300">
         <input type="checkbox" name="task_enabled" checked class="rounded bg-slate-900 border-slate-800 text-indigo-600 focus:ring-indigo-500">
-        Enabled
+        {{ tr("Enabled") }}
       </label>
-      <button type="submit" class="btn-primary">Add Task</button>
+      <button type="submit" class="btn-primary">{{ tr("Add Task") }}</button>
     </form>
   </div>
   {% endif %}

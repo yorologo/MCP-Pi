@@ -21,9 +21,11 @@ import (
 )
 
 const (
-	defaultTimeout     = 30 * time.Second
-	defaultMaxOutput   = 256 * 1024
-	defaultIdentityRel = ".ssh/mcp_gateway_ed25519"
+	defaultTimeout   = 30 * time.Second
+	defaultMaxOutput = CommandOutputHardLimit
+	// Preserve the historical per-stream execution budget on ARMv6.
+	CommandOutputHardLimit = 256 * 1024
+	defaultIdentityRel     = ".ssh/mcp_gateway_ed25519"
 )
 
 type targetDiscoverer interface {
@@ -205,6 +207,9 @@ func (s *SSHTransport) runCommand(
 	err = cmd.Run()
 	duration := time.Since(started).Milliseconds()
 
+	if runCtx.Err() == context.Canceled {
+		return CommandResult{}, NewError("SSH_CANCELLED", "SSH execution cancelled; remote completion is not verified", -1)
+	}
 	if runCtx.Err() == context.DeadlineExceeded {
 		return CommandResult{}, NewError(
 			"SSH_TIMEOUT",
@@ -233,10 +238,12 @@ func (s *SSHTransport) runCommand(
 		}
 	}
 	result := CommandResult{
-		ExitCode:   0,
-		Stdout:     validUTF8(stdout.Bytes()),
-		Stderr:     validUTF8(stderr.Bytes()),
-		DurationMS: duration,
+		ExitCode:        0,
+		Stdout:          validUTF8(stdout.Bytes()),
+		Stderr:          validUTF8(stderr.Bytes()),
+		DurationMS:      duration,
+		StdoutTruncated: stdout.truncated,
+		StderrTruncated: stderr.truncated,
 	}
 	if err == nil {
 		return result, nil
@@ -442,15 +449,20 @@ func nonEmptyRemote(value, fallback string) string {
 }
 
 type limitedBuffer struct {
-	max  int
-	data []byte
+	max       int
+	data      []byte
+	truncated bool
 }
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
 	if b.max <= 0 {
+		b.truncated = b.truncated || len(p) > 0
 		return len(p), nil
 	}
 	remaining := b.max - len(b.data)
+	if len(p) > remaining {
+		b.truncated = true
+	}
 	if remaining > 0 {
 		if remaining > len(p) {
 			remaining = len(p)

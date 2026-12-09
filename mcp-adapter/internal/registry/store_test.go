@@ -227,6 +227,7 @@ func TestActivityResultFiltersSeparateAttempts(t *testing.T) {
 		{Actor: "admin", Action: "config_change_attempt", Success: true, Detail: "attempt"},
 		{Actor: "admin", Action: "config_change", Success: true, Detail: "pass"},
 		{Actor: "admin", Action: "config_denied", Success: false, Detail: "deny"},
+		{Actor: "client", Action: "RUN_COMMAND", Success: false, Detail: "failure"},
 	} {
 		if err := store.RecordActivity(ctx, entry); err != nil {
 			t.Fatal(err)
@@ -239,6 +240,7 @@ func TestActivityResultFiltersSeparateAttempts(t *testing.T) {
 	}{
 		{result: "PASS", want: "config_change"},
 		{result: "DENY", want: "config_denied"},
+		{result: "FAILED", want: "RUN_COMMAND"},
 		{result: "ATTEMPT", want: "config_change_attempt"},
 	}
 	for _, tc := range tests {
@@ -247,7 +249,7 @@ func TestActivityResultFiltersSeparateAttempts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(items) != 1 || items[0].Action != tc.want {
+			if len(items) != 1 || items[0].Action != tc.want || items[0].Result != tc.result {
 				t.Fatalf("result=%s items=%+v want action=%s", tc.result, items, tc.want)
 			}
 		})

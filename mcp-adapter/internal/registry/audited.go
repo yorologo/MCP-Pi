@@ -474,6 +474,33 @@ func (s *Store) SetSettingAudited(ctx context.Context, key, value string, activi
 	})
 }
 
+// SetSwitchAudited prevents a stale settings page from inverting the
+// current security state. The comparison, update and audit share one write transaction.
+func (s *Store) SetSwitchAudited(ctx context.Context, key string, expected, desired bool, activity Activity) error {
+	switch key {
+	case "gateway_enabled", "writes_enabled", "shell_enabled":
+	default:
+		return fmt.Errorf("unsupported security switch")
+	}
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		var value string
+		if err := tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key=?", key).Scan(&value); err != nil {
+			return err
+		}
+		current, err := parseRequiredBool(key, value)
+		if err != nil {
+			return err
+		}
+		if current != expected {
+			return &LookupError{Code: "STALE_SETTING", Message: "Security state changed; refresh Settings before retrying"}
+		}
+		if err := setSettingExec(ctx, tx, key, fmt.Sprint(desired)); err != nil {
+			return err
+		}
+		return recordActivityExec(ctx, tx, activity)
+	})
+}
+
 func (s *Store) SetSettingsAudited(ctx context.Context, values map[string]string, activity Activity) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error {
 		if err := setSettingsExec(ctx, tx, values); err != nil {

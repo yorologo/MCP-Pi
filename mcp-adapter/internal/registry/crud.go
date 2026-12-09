@@ -51,8 +51,8 @@ func addTargetExec(ctx context.Context, exec sqlExecer, target Target) error {
 		policy = "never"
 	}
 	_, err = exec.ExecContext(ctx, `
-INSERT INTO targets (id, display_name, platform, host, port, user, ssh_alias, privilege_user, privilege_policy, enabled, adb_serial)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO targets (id, display_name, platform, host, port, user, ssh_alias, privilege_user, privilege_policy, enabled, adb_serial, adb_enabled)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `,
 		id,
 		nonEmpty(target.DisplayName, id),
@@ -63,7 +63,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		target.SSHAlias,
 		target.PrivilegeUser,
 		policy,
-		boolInt(target.Enabled), target.ADBSerial,
+		boolInt(target.Enabled), target.ADBSerial, boolInt(target.ADBEnabled),
 	)
 	if err != nil {
 		return fmt.Errorf("add target: %w", err)
@@ -88,13 +88,14 @@ func updateTargetExec(ctx context.Context, exec sqlExecer, target Target) error 
 		policy = "never"
 	}
 	var oldPlatform, oldSerial string
-	if err := exec.QueryRowContext(ctx, "SELECT platform,adb_serial FROM targets WHERE id=?", id).Scan(&oldPlatform, &oldSerial); err != nil {
+	var oldADBEnabled bool
+	if err := exec.QueryRowContext(ctx, "SELECT platform,adb_serial,adb_enabled FROM targets WHERE id=?", id).Scan(&oldPlatform, &oldSerial, &oldADBEnabled); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return &LookupError{Code: "UNKNOWN_TARGET", Message: fmt.Sprintf("target '%s' not found", id)}
 		}
 		return err
 	}
-	if (oldPlatform == AndroidADBPlatform || target.Platform == AndroidADBPlatform) && (oldPlatform != target.Platform || oldSerial != target.ADBSerial) {
+	if oldSerial != target.ADBSerial || oldADBEnabled != target.ADBEnabled || ((oldPlatform == AndroidADBPlatform || target.Platform == AndroidADBPlatform || oldSerial != "") && oldPlatform != target.Platform) {
 		return &LookupError{Code: "TARGET_IDENTITY_CHANGE", Message: "ADB transport and serial are immutable; create a separate Target"}
 	}
 	host := target.Host
@@ -103,11 +104,8 @@ func updateTargetExec(ctx context.Context, exec sqlExecer, target Target) error 
 	}
 	res, err := exec.ExecContext(ctx, `
 UPDATE targets
-SET display_name = ?, platform = ?, host = ?, port = ?, user = ?, ssh_alias = ?, privilege_user = ?, privilege_policy = ?, enabled = ?, adb_serial = ?
-WHERE id = ? AND (
- (platform <> 'android-adb' AND ? <> 'android-adb') OR
- (platform = 'android-adb' AND ? = 'android-adb' AND adb_serial = ?)
-)
+SET display_name = ?, platform = ?, host = ?, port = ?, user = ?, ssh_alias = ?, privilege_user = ?, privilege_policy = ?, enabled = ?
+WHERE id = ? AND platform=? AND adb_serial=? AND adb_enabled=?
 `,
 		nonEmpty(target.DisplayName, id),
 		nonEmpty(target.Platform, "linux"),
@@ -117,8 +115,8 @@ WHERE id = ? AND (
 		target.SSHAlias,
 		target.PrivilegeUser,
 		policy,
-		boolInt(target.Enabled), target.ADBSerial,
-		id, target.Platform, target.Platform, target.ADBSerial,
+		boolInt(target.Enabled),
+		id, oldPlatform, oldSerial, boolInt(oldADBEnabled),
 	)
 	if err != nil {
 		return fmt.Errorf("update target: %w", err)
@@ -714,6 +712,25 @@ ON CONFLICT(username) DO UPDATE SET password_hash = excluded.password_hash, enab
 	return nil
 }
 
+// ChangeAdminPasswordAudited uses compare-and-swap so concurrent recovery
+// or a disabled account cannot be overwritten by a stale browser request.
+func (s *Store) ChangeAdminPasswordAudited(ctx context.Context, username, oldHash, newHash string, activity Activity) error {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, "UPDATE admin_users SET password_hash=? WHERE username=? AND enabled=1 AND password_hash=?", newHash, username, oldHash)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return fmt.Errorf("Admin credentials changed; sign in again")
+		}
+		return recordActivityExec(ctx, tx, activity)
+	})
+}
+
 func (s *Store) UpdateAdminLogin(ctx context.Context, username string) error {
 	now := time.Now().UTC().Format(time.RFC3339)
 	_, err := s.db.ExecContext(ctx, "UPDATE admin_users SET last_login = ? WHERE username = ?", now, username)
@@ -865,22 +882,31 @@ func activityResult(action string, success bool) string {
 	if success {
 		return "PASS"
 	}
-	return "DENY"
+	if strings.EqualFold(action, "DENY") || strings.HasSuffix(strings.ToLower(action), "_denied") {
+		return "DENY"
+	}
+	return "FAILED"
 }
 
 type ActivityFilter struct {
-	Actor     string
-	Action    string
-	TargetID  string
-	ProjectID string
-	Result    string
-	From      string
-	To        string
+	// RecentOnly confines matching to the same bounded row window as the recent summary.
+	RecentOnly bool
+	Actor      string
+	Action     string
+	TargetID   string
+	ProjectID  string
+	Result     string
+	From       string
+	To         string
 }
 
 func buildActivityWhere(filter ActivityFilter) (string, []interface{}) {
 	var conds []string
 	var args []interface{}
+	if filter.RecentOnly {
+		conds = append(conds, "id >= COALESCE((SELECT id FROM activity ORDER BY id DESC LIMIT 1 OFFSET ?), 0)")
+		args = append(args, RecentActivityLimit-1)
+	}
 	if filter.Actor != "" {
 		conds = append(conds, "actor LIKE ?")
 		args = append(args, "%"+filter.Actor+"%")
@@ -901,7 +927,9 @@ func buildActivityWhere(filter ActivityFilter) (string, []interface{}) {
 	case "PASS":
 		conds = append(conds, "success = 1 AND lower(action) NOT LIKE '%\\_attempt' ESCAPE '\\'")
 	case "DENY":
-		conds = append(conds, "success = 0 AND lower(action) NOT LIKE '%\\_attempt' ESCAPE '\\'")
+		conds = append(conds, "success = 0 AND (lower(action) = 'deny' OR lower(action) LIKE '%\\_denied' ESCAPE '\\')")
+	case "FAILED":
+		conds = append(conds, "success = 0 AND lower(action) NOT LIKE '%\\_attempt' ESCAPE '\\' AND lower(action) <> 'deny' AND lower(action) NOT LIKE '%\\_denied' ESCAPE '\\'")
 	case "ATTEMPT":
 		conds = append(conds, "lower(action) LIKE '%\\_attempt' ESCAPE '\\'")
 	}

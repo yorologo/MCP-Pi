@@ -12,6 +12,7 @@ StartLimitBurst=5
 Type=simple
 User=mcp-gateway
 Group=mcp-gateway
+EnvironmentFile=/home/mcp-gateway/mcp-gateway/config/systemd/tunnel.env.example
 EnvironmentFile=/home/mcp-gateway/.config/mcp-gateway/tunnel.env
 ExecCondition=/usr/local/bin/mcp-gateway-tunnel-check credentials
 ExecStartPre=/usr/local/bin/mcp-gateway-tunnel-check backend

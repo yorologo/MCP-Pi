@@ -3,6 +3,7 @@ package admin
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,6 +32,7 @@ type ServerConfig struct {
 	AllowedHosts       []string
 	SecretFile         string
 	BootstrapTokenFile string
+	ConfigDir          string
 	Store              *registry.Store
 	Core               *core.Core
 	Discovery          *discovery.TargetDiscovery
@@ -39,13 +41,14 @@ type ServerConfig struct {
 
 // Server implements the complete Go-only Admin Web console.
 type Server struct {
-	cfg           ServerConfig
-	mux           *http.ServeMux
-	templates     *pongo2.TemplateSet
-	sessionMgr    *SessionManager
-	loginLimiter  *LoginLimiter
-	gatewayPubKey string
-	mu            sync.Mutex
+	cfg            ServerConfig
+	mux            *http.ServeMux
+	templates      *pongo2.TemplateSet
+	sessionMgr     *SessionManager
+	loginLimiter   *LoginLimiter
+	gatewayPubKey  string
+	maintenanceMu  sync.Mutex
+	tunnelConfigMu sync.Mutex
 }
 
 // BootstrapTokenPath returns the one-time Admin bootstrap token path used by
@@ -63,6 +66,9 @@ func BootstrapTokenPath(secretFile string) string {
 
 // NewServer initializes a new Admin Web Server with all routes and middleware.
 func NewServer(cfg ServerConfig) (*Server, error) {
+	if cfg.ConfigDir == "" {
+		cfg.ConfigDir = applianceConfigDir
+	}
 	if cfg.Host == "" {
 		cfg.Host = "127.0.0.1"
 	}
@@ -178,7 +184,17 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 			}
 			sess.Flash("Session expired due to inactivity. Please log in again.", "warning")
 		} else if sess.Username != "" {
-			sess.LastActive = time.Now()
+			user, err := s.cfg.Store.GetAdminUser(r.Context(), sess.Username)
+			if err != nil {
+				http.Error(w, "Admin session could not be verified", http.StatusServiceUnavailable)
+				return
+			}
+			if user == nil || !user.Enabled || sess.CredentialBinding == "" || !hmac.Equal([]byte(sess.CredentialBinding), []byte(s.sessionMgr.CredentialBinding(user.Username, user.PasswordHash))) {
+				sess = &SessionData{CSRFToken: GenerateCSRFToken()}
+				sess.Flash("Credentials changed or session no longer valid. Sign in again.", "warning")
+			} else {
+				sess.LastActive = time.Now()
+			}
 		}
 
 		ctx := context.WithValue(r.Context(), sessionContextKey, sess)
@@ -251,6 +267,9 @@ type sessionResponseWriter struct {
 	req    *http.Request
 	wrote  bool
 }
+
+// Unwrap lets the standard ResponseController reach the real HTTP writer.
+func (w *sessionResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (w *sessionResponseWriter) WriteHeader(status int) {
 	if !w.wrote {
@@ -400,12 +419,15 @@ func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, templateNa
 		ctx = pongo2.Context{}
 	}
 
+	locale := s.displayLanguage(r)
+	translate := func(message string) string { return translateAdmin(locale, message) }
+	w.Header().Set("Content-Language", locale)
 	flashes := sess.PopFlashes()
 	var flashList []map[string]string
 	for _, f := range flashes {
 		flashList = append(flashList, map[string]string{
 			"category": f.Category,
-			"text":     f.Message,
+			"text":     translate(f.Message),
 		})
 	}
 
@@ -417,6 +439,18 @@ func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, templateNa
 		ctx[k] = toTemplateData(v)
 	}
 
+	if message, ok := ctx["error"].(string); ok {
+		ctx["error"] = translate(message)
+	}
+	ctx["locale"] = locale
+	ctx["tr"] = translate
+	ctx["locale_return"] = "/settings"
+	if templateName == "setup.html" {
+		ctx["locale_return"] = "/setup"
+	}
+	if templateName == "login.html" {
+		ctx["locale_return"] = "/login"
+	}
 	ctx["session"] = map[string]interface{}{
 		"user": sess.Username,
 	}
@@ -474,6 +508,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/login", s.handleLogin)
 	s.mux.HandleFunc("/setup", s.handleSetup)
 	s.mux.HandleFunc("/logout", s.handleLogout)
+	s.mux.HandleFunc("/language", s.handleLanguage)
 
 	// Dashboard & Main
 	s.mux.HandleFunc("/", s.requireAuth(s.handleIndex))
@@ -491,14 +526,17 @@ func (s *Server) registerRoutes() {
 
 	// Clients
 	s.mux.HandleFunc("/clients", s.requireAuth(s.handleClientsList))
+	s.mux.HandleFunc("/connections/chatgpt", s.requireAuth(s.handleChatGPTConnection))
 	s.mux.HandleFunc("/clients/add", s.requireAuth(s.handleClientAdd))
 	s.mux.HandleFunc("/clients/", s.requireAuth(s.handleClientSubroutes))
 
 	// Activity
 	s.mux.HandleFunc("/activity", s.requireAuth(s.handleActivity))
+	s.mux.HandleFunc("/activity/summary", s.requireAuth(s.handleActivitySummary))
 
 	// Settings
 	s.mux.HandleFunc("/settings", s.requireAuth(s.handleSettings))
+	s.mux.HandleFunc("/settings/password", s.requireAuth(s.handleAdminPassword))
 	s.mux.HandleFunc("/settings/kill-switch", s.requireAuth(s.handleSettingsKillSwitch))
 	s.mux.HandleFunc("/settings/toggle-writes", s.requireAuth(s.handleSettingsToggleWrites))
 	s.mux.HandleFunc("/settings/disable-writes", s.requireAuth(s.handleSettingsDisableWrites))
@@ -508,6 +546,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/maintenance", s.requireAuth(s.handleMaintenance))
 	s.mux.HandleFunc("/maintenance/doctor", s.requireAuth(s.handleMaintenanceDoctor))
 	s.mux.HandleFunc("/maintenance/backup", s.requireAuth(s.handleMaintenanceBackup))
+	s.mux.HandleFunc("/maintenance/verify-backup", s.requireAuth(s.handleMaintenanceVerifyBackup))
 	s.mux.HandleFunc("/maintenance/repair", s.requireAuth(s.handleMaintenanceRepair))
 
 	// System

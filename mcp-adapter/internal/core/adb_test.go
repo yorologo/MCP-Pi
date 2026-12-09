@@ -10,17 +10,17 @@ import (
 func TestAndroidStatusRequiresExactGrantAndAudit(t *testing.T) {
 	c, _, db := seededRemoteCore(t)
 	ctx := context.Background()
-	target := registry.Target{ID: "phone", Platform: registry.AndroidADBPlatform, ADBSerial: "SERIAL1", User: "shell", PrivilegePolicy: "never", Enabled: true}
+	target := registry.Target{ID: "phone", Platform: registry.AndroidADBPlatform, ADBEnabled: true, ADBSerial: "adb-SERIAL1-Abc123._adb-tls-connect._tcp", User: "shell", PrivilegePolicy: "never", Enabled: true}
 	if err := c.store.AddTarget(ctx, target); err != nil {
 		t.Fatal(err)
 	}
 	calls := 0
 	probe := func(_ context.Context, serial string) (map[string]any, error) {
 		calls++
-		if serial != "SERIAL1" {
+		if serial != "adb-SERIAL1-Abc123._adb-tls-connect._tcp" {
 			t.Fatalf("wrong device: %q", serial)
 		}
-		return map[string]any{"transport": "adb-usb", "reachable": true}, nil
+		return map[string]any{"transport": "adb-wifi", "reachable": true}, nil
 	}
 	check := func(want string) {
 		t.Helper()
@@ -102,7 +102,7 @@ func TestAndroidStatusRequiresExactGrantAndAudit(t *testing.T) {
 func TestAndroidStatusAdminAuditIdentity(t *testing.T) {
 	c, _, db := seededRemoteCore(t)
 	ctx := context.Background()
-	if err := c.store.AddTarget(ctx, registry.Target{ID: "phone", Platform: registry.AndroidADBPlatform, ADBSerial: "SERIAL1", User: "shell", PrivilegePolicy: "never", Enabled: true}); err != nil {
+	if err := c.store.AddTarget(ctx, registry.Target{ID: "phone", Platform: registry.AndroidADBPlatform, ADBEnabled: true, ADBSerial: "adb-SERIAL1-Abc123._adb-tls-connect._tcp", User: "shell", PrivilegePolicy: "never", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	if r := c.AndroidStatusForAdmin(ctx, "req", "", "phone"); r.OK || r.Error.Code != "TOOL_NOT_ALLOWED" {
@@ -115,5 +115,80 @@ func TestAndroidStatusAdminAuditIdentity(t *testing.T) {
 	var n int
 	if err := db.QueryRow("SELECT COUNT(*) FROM activity WHERE actor='operator-alice' AND target_id='phone' AND action IN ('ANDROID_STATUS_ATTEMPT','ANDROID_STATUS')").Scan(&n); err != nil || n != 2 {
 		t.Fatalf("audit=%d err=%v", n, err)
+	}
+}
+
+func TestAndroidTermuxADBDisableBlocksProbeWithoutDisablingSSH(t *testing.T) {
+	c, _, _ := seededRemoteCore(t)
+	ctx := context.Background()
+	target := registry.Target{ID: "android", Platform: "android-termux", Host: "192.0.2.20", Port: 8022, User: "worker", PrivilegePolicy: "never", Enabled: true}
+	if err := c.store.AddTarget(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	const selector = "adb-SERIAL1-Abc123._adb-tls-connect._tcp"
+	if _, err := c.store.AddGrant(ctx, registry.Grant{ClientID: "client", TargetID: target.ID, ProjectID: "*", Capability: "android_status", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	event := registry.Activity{Actor: "operator", Action: "configure_adb", Success: true}
+	calls := 0
+	probe := func(context.Context, string) (map[string]any, error) {
+		calls++
+		return map[string]any{"reachable": true}, nil
+	}
+	r := c.androidStatus(ctx, "req", "client", target.ID, probe)
+	if r.OK || r.Error.Code != "ADB_DISABLED" || calls != 0 {
+		t.Fatalf("disabled probe %+v calls=%d", r, calls)
+	}
+	if err := c.store.ConfigureADBAudited(ctx, target.ID, selector, true, event); err != nil {
+		t.Fatal(err)
+	}
+	if r := c.androidStatus(ctx, "req", "client", target.ID, probe); !r.OK || calls != 1 {
+		t.Fatalf("enabled probe %+v calls=%d", r, calls)
+	}
+	r = c.androidStatus(ctx, "req", "client", target.ID, func(context.Context, string) (map[string]any, error) {
+		if err := c.store.ConfigureADBAudited(ctx, target.ID, selector, false, event); err != nil {
+			t.Fatal(err)
+		}
+		return map[string]any{"reachable": true}, nil
+	})
+	if r.OK || r.Error.Code != "ADB_DISABLED" {
+		t.Fatalf("returned inventory after disable %+v", r)
+	}
+	got, err := c.store.GetTarget(ctx, target.ID, false)
+	if err != nil || got.Host != target.Host || got.Port != target.Port || got.ADBEnabled {
+		t.Fatalf("SSH state changed %+v err=%v", got, err)
+	}
+}
+
+func TestAndroidStatusWithholdsDataAfterAuthorizationChanges(t *testing.T) {
+	for _, tc := range []struct{ name, code, statement string }{
+		{"grant revoked", "TOOL_NOT_ALLOWED", "DELETE FROM grants WHERE capability='android_status'"},
+		{"client disabled", "TOOL_NOT_ALLOWED", "UPDATE ai_clients SET enabled=0 WHERE id='client'"},
+		{"gateway disabled", "GATEWAY_DISABLED", "UPDATE settings SET value='false' WHERE key='gateway_enabled'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _, db := seededRemoteCore(t)
+			ctx := context.Background()
+			target := registry.Target{ID: "phone", Platform: registry.AndroidADBPlatform, ADBEnabled: true, ADBSerial: "adb-Fixture._adb-tls-connect._tcp", User: "shell", PrivilegePolicy: "never", Enabled: true}
+			if err := c.store.AddTarget(ctx, target); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.store.AddGrant(ctx, registry.Grant{ClientID: "client", TargetID: target.ID, ProjectID: "*", Capability: "android_status", Enabled: true}); err != nil {
+				t.Fatal(err)
+			}
+			r := c.androidStatus(ctx, "req", "client", target.ID, func(context.Context, string) (map[string]any, error) {
+				if _, err := db.Exec(tc.statement); err != nil {
+					t.Fatal(err)
+				}
+				return map[string]any{"model": "PrivateFixture"}, nil
+			})
+			if r.OK || r.Error == nil || r.Error.Code != tc.code || r.Result != nil {
+				t.Fatalf("revoked observation returned %+v", r)
+			}
+			var n int
+			if err := db.QueryRow("SELECT COUNT(*) FROM activity WHERE action='ANDROID_STATUS' AND success=0 AND error_code=?", tc.code).Scan(&n); err != nil || n != 1 {
+				t.Fatalf("failure audit=%d err=%v", n, err)
+			}
+		})
 	}
 }

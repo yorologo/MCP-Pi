@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}{{ tr("Verify Registry backup - MCP Gateway Admin") }}{% endblock %}
+{% block content %}
+<div class="max-w-3xl mx-auto space-y-5">
+  <div class="page-header"><div><h1 class="page-title">{{ tr("Backup verification") }}</h1><p class="page-description break-all">{{ backup_name }}</p></div><a class="btn-secondary" href="/maintenance">{{ tr("Back to Maintenance") }}</a></div>
+  <section class="card p-4 sm:p-6 space-y-3">
+    {% if verified %}
+      <h2 class="text-base font-semibold text-emerald-300">{{ tr("SQLite integrity verified") }}</h2>
+      <dl class="space-y-2 text-sm">
+        <div><dt class="text-slate-400">{{ tr("Registry schema in backup") }}</dt><dd>{{ schema }}</dd></div>
+        <div><dt class="text-slate-400">{{ tr("Size in bytes") }}</dt><dd>{{ bytes }}</dd></div>
+        <div><dt class="text-slate-400">{{ tr("SHA-256 computed now") }}</dt><dd class="font-mono break-all">{{ sha256 }}</dd></div>
+      </dl>
+      <p class="field-help">{{ tr("This verifies the selected file's integrity at inspection time. It does not compare against an independently trusted hash, verify restore compatibility or restore the database.") }}</p>
+    {% else %}
+      <p role="alert" class="text-sm text-rose-300">{{ tr("Backup could not be verified within the inspection budget, changed during inspection, or failed integrity checks. Do not rely on this backup until investigated.") }}</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

@@ -48,6 +48,7 @@ type Target struct {
 	DisplayName     string             `json:"display_name"`
 	Platform        string             `json:"platform"`
 	Host            string             `json:"host"`
+	ADBEnabled      bool               `json:"adb_enabled,omitempty"`
 	ADBSerial       string             `json:"adb_serial,omitempty"`
 	Port            int                `json:"port"`
 	User            string             `json:"user"`
@@ -59,6 +60,7 @@ type Target struct {
 }
 
 type TargetSummary struct {
+	ADBEnabled      bool     `json:"adb_enabled,omitempty"`
 	ID              string   `json:"id"`
 	DisplayName     string   `json:"display_name"`
 	Platform        string   `json:"platform"`
@@ -178,7 +180,7 @@ func (s *Store) Path() string {
 
 func (s *Store) ListTargets(ctx context.Context) ([]TargetSummary, error) {
 	rows, err := s.db.QueryContext(ctx, `
-SELECT t.id, t.display_name, t.platform, t.privilege_policy, t.enabled,
+SELECT t.id, t.display_name, t.platform, t.privilege_policy, t.enabled, t.adb_enabled,
  (SELECT json_group_array(id) FROM (SELECT id FROM projects WHERE target_id = t.id ORDER BY id))
 FROM targets t ORDER BY t.id
 `)
@@ -191,7 +193,7 @@ FROM targets t ORDER BY t.id
 		var item TargetSummary
 		var enabled int
 		var projects string
-		if err := rows.Scan(&item.ID, &item.DisplayName, &item.Platform, &item.PrivilegePolicy, &enabled, &projects); err != nil {
+		if err := rows.Scan(&item.ID, &item.DisplayName, &item.Platform, &item.PrivilegePolicy, &enabled, &item.ADBEnabled, &projects); err != nil {
 			return nil, fmt.Errorf("scan target: %w", err)
 		}
 		item.Enabled = enabled != 0
@@ -249,7 +251,7 @@ func (s *Store) GetTarget(ctx context.Context, targetID string, includeDisabled 
 	var enabled int
 	err := s.db.QueryRowContext(ctx, `
 SELECT id, display_name, platform, host, port, user, COALESCE(ssh_alias, ''),
-       privilege_user, privilege_policy, enabled, adb_serial
+       privilege_user, privilege_policy, enabled, adb_serial, adb_enabled
 FROM targets
 WHERE id = ?
 `, targetID).Scan(
@@ -264,6 +266,7 @@ WHERE id = ?
 		&t.PrivilegePolicy,
 		&enabled,
 		&t.ADBSerial,
+		&t.ADBEnabled,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Target{}, &LookupError{Code: "UNKNOWN_TARGET", Message: fmt.Sprintf("Target '%s' is not configured", targetID)}

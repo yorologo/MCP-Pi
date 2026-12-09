@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}{{ tr("Select Android Wi-Fi device - MCP Gateway Admin") }}{% endblock %}
+{% block content %}
+<div class="max-w-3xl mx-auto space-y-5">
+  <div class="page-header">
+    <h1 class="page-title">{{ tr("Select Android Wi-Fi device") }}</h1>
+    <a href="{{ url_for('admin.target_edit', target.id) }}" class="btn-secondary">{{ tr("Back to Target") }}</a>
+  </div>
+  <section class="card space-y-4 p-4 sm:p-6">
+    <p class="text-sm text-slate-300">{{ tr("Target:") }} {{ target.id }}{{ tr(". Confirm the intended phone using Android Wireless debugging and the trusted local ADB daemon. This list is transient and does not verify TLS or peer identity. Choosing a selector does not enable access or grant permissions.") }}</p>
+    {% if inventory_failed %}
+      <p class="text-sm text-rose-300">{{ tr("ADB inventory unavailable. Check the local daemon and the phone's pairing from the trusted appliance terminal.") }}</p>
+    {% elif choices %}
+      <form method="POST" action="{{ url_for('admin.target_adb', target.id) }}" class="space-y-3">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label for="adb-choice" class="field-label">{{ tr("Connected Wi-Fi inventory selector") }}</label>
+        <select id="adb-choice" name="adb_serial" required class="field font-mono">
+          <option value="" selected>{{ tr("Select explicitly") }}</option>
+          {% for item in choices %}<option value="{{ item.selector }}">{{ item.selector }}{% if item.model %} — {{ item.model }}{% endif %}</option>{% endfor %}
+        </select>
+        <button type="submit" class="btn-primary">{{ tr("Register selector (ADB remains disabled)") }}</button>
+      </form>
+    {% else %}
+      <p class="text-sm text-slate-300">{{ tr("No eligible connected Wi-Fi devices. Pair the intended phone, then retry. USB, raw IP endpoints, ambiguous or offline entries and devices already registered to a Target are excluded.") }}</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

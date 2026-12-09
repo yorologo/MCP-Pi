@@ -305,6 +305,9 @@ func TestLimitedBufferTruncatesWithoutShortWrite(t *testing.T) {
 	if n != 6 {
 		t.Fatalf("reported write=%d want=6", n)
 	}
+	if !buffer.truncated {
+		t.Fatal("discarded bytes not marked")
+	}
 	if got := string(buffer.Bytes()); got != "abcd" {
 		t.Fatalf("buffer=%q want=abcd", got)
 	}

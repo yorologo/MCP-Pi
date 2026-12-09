@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}{{ tr("Recent execution summary") }} - MCP Gateway Admin{% endblock %}
+{% block content %}
+<div class="space-y-5">
+  <div class="page-header">
+    <div><h1 class="page-title">{{ tr("Recent execution summary") }}</h1><p class="page-description">{{ tr("On-demand statistics, without continuous scans or command contents.") }}</p></div>
+    <div class="flex flex-wrap gap-2"><a href="/activity" class="btn-secondary">{{ tr("Activity Audit") }}</a><a href="/activity/summary" class="btn-secondary">{{ tr("Refresh summary") }}</a></div>
+  </div>
+  {% if unavailable %}
+    <section class="card p-4"><p role="alert">{{ tr("Summary unavailable; no statistics could be verified.") }}</p></section>
+  {% else %}
+    <section class="card p-4 sm:p-5 space-y-4">
+      <p class="field-help">{{ tr("Rows sampled") }}: {{ summary.sample_rows }} / {{ sample_limit }}. {% if summary.sample_rows %}{{ summary.first_utc }} – {{ summary.last_utc }} UTC.{% endif %}</p>
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div><p class="field-help">{{ tr("Recorded outcomes") }}</p><p class="text-xl font-semibold">{{ summary.counts.outcomes }}</p></div>
+        <div><p class="field-help">{{ tr("Successful outcomes") }}</p><p class="text-xl font-semibold">{{ summary.counts.successes }}</p></div>
+        <div><p class="field-help">{{ tr("Failed outcomes") }}</p><p class="text-xl font-semibold">{{ summary.counts.failures }}</p></div>
+        <div><p class="field-help">{{ tr("Explicit timeouts") }}</p><p class="text-xl font-semibold">{{ summary.counts.timeouts }}</p></div>
+      </div>
+      <p class="field-help">{{ tr("Recorded attempts") }}: {{ summary.counts.attempts }} · {{ tr("Failures without error code") }}: {{ summary.counts.unclassified }}.</p>
+      <p class="field-help">{{ tr("Counts cover RUN_COMMAND and RUN_TASK only. Older ERROR records and other tools may be absent. Attempts and outcomes are separate events; their difference is not a count of unfinished calls.") }}</p>
+      <p class="field-help">{{ tr("Duration percentiles include only recorded, nonnegative outcome durations and do not measure individual SSH phases.") }}</p>
+      {% if summary.counts.timed %}<p class="text-sm">p50 {{ summary.counts.p50_ms }} ms · p95 {{ summary.counts.p95_ms }} ms · n={{ summary.counts.timed }}</p>{% else %}<p class="field-help">{{ tr("No measured durations.") }}</p>{% endif %}
+    </section>
+    <section class="card p-4 sm:p-5 space-y-3">
+      <h2 class="text-base font-semibold">{{ tr("Results by recorded actor") }}</h2>
+      {% for actor in summary.actors %}
+      <div class="border-b border-slate-800 pb-3 space-y-1">
+        <div class="flex flex-wrap gap-2 justify-between"><span class="font-mono break-all">{{ actor.actor }}</span><span class="text-sm">{{ actor.successes }} / {{ actor.outcomes }} {{ tr("successful") }}</span></div>
+        <p class="field-help">{{ tr("Recorded attempts") }}: {{ actor.attempts }} · {{ tr("Failed outcomes") }}: {{ actor.failures }} · {{ tr("Explicit timeouts") }}: {{ actor.timeouts }}</p>
+        {% if actor.timed %}<p class="text-sm">p50 {{ actor.p50_ms }} ms · p95 {{ actor.p95_ms }} ms · n={{ actor.timed }}</p>{% endif %}
+      </div>
+      {% empty %}<p class="field-help">{{ tr("No execution outcomes or attempts in this sample.") }}</p>{% endfor %}
+      {% if summary.other_actors %}<p class="field-help">{{ tr("Other actors not listed") }}: {{ summary.other_actors }}.</p>{% endif %}
+    </section>
+  {% endif %}
+</div>
+{% endblock %}

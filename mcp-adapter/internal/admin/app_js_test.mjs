@@ -150,3 +150,17 @@ assert.deepEqual(
   ['Privileged shell'],
   'Privileged shell summarizes its full capability set',
 );
+
+// Polling must not submit a request while the page is hidden, including after
+// HTMX replaces the Activity results node. Other requests remain unaffected.
+let prevented=0;
+const pollEvent=()=>({detail:{elt:{dataset:{activityLive:'true'}}},preventDefault:()=>prevented++});
+document.hidden=true;
+listeners['htmx:beforeRequest'](pollEvent());
+listeners['htmx:beforeRequest'](pollEvent());
+assert.equal(prevented,2,'hidden activity refresh cancelled');
+listeners['htmx:beforeRequest']({detail:{elt:{dataset:{}}},preventDefault:()=>prevented++});
+assert.equal(prevented,2,'other requests are not cancelled');
+document.hidden=false;
+listeners['htmx:beforeRequest'](pollEvent());
+assert.equal(prevented,2,'visible activity refresh allowed');

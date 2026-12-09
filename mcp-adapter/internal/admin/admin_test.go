@@ -2,6 +2,8 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +17,7 @@ import (
 	"mcp-gateway-adapter/internal/buildinfo"
 	"mcp-gateway-adapter/internal/core"
 	"mcp-gateway-adapter/internal/registry"
+	"mcp-gateway-adapter/internal/remote"
 )
 
 func setupTestAdminServer(t *testing.T) (*Server, *registry.Store) {
@@ -58,6 +61,7 @@ func setupTestAdminServer(t *testing.T) (*Server, *registry.Store) {
 		Port:         8080,
 		AllowedHosts: []string{"127.0.0.1", "localhost", "testserver"},
 		SecretFile:   filepath.Join(tempDir, "admin-secret"),
+		ConfigDir:    tempDir,
 		Store:        store,
 		Core:         coreInstance,
 		Version:      buildinfo.GatewayVersion,
@@ -282,6 +286,8 @@ func TestLoginAndSessionLifecycle(t *testing.T) {
 		t.Fatal("could not extract CSRF token from dashboard")
 	}
 	toggleForm.Set("csrf_token", dashCSRF)
+	toggleForm.Set("expected", "false")
+	toggleForm.Set("desired", "true")
 
 	req = httptest.NewRequest(http.MethodPost, "/settings/toggle-writes", strings.NewReader(toggleForm.Encode()))
 	req.Host = "127.0.0.1:8080"
@@ -348,7 +354,7 @@ func TestAdminPagesRender(t *testing.T) {
 			t.Errorf("GET %s returned code %d", p.url, rec.Code)
 		}
 		body := rec.Body.String()
-		if !strings.Contains(body, p.content) {
+		if !strings.Contains(html.UnescapeString(body), p.content) {
 			t.Errorf("GET %s body missing '%s'", p.url, p.content)
 		}
 		if strings.Contains(body, ">True<") {
@@ -468,6 +474,7 @@ func TestInvalidFormsPreserveSubmittedValues(t *testing.T) {
 			"max_output_bytes":    {"333333"},
 			"max_file_read_bytes": {"444444"},
 			"max_write_bytes":     {"555555"},
+			"max_diff_bytes":      {"65536"},
 			"activity_retention":  {"4321"},
 			"admin_timezone":      {"UTC"},
 		}))
@@ -839,18 +846,23 @@ func TestDashboardDistinguishesAttemptAndFailure(t *testing.T) {
 func TestADBTargetOnboardingUsesSeparateIdentityAndNoSSHActions(t *testing.T) {
 	srv, store := setupTestAdminServer(t)
 	rec := httptest.NewRecorder()
-	srv.handleTargetAdd(rec, adminPostForm("/targets/add", url.Values{"id": {"phone"}, "platform": {"android-adb"}, "adb_serial": {"SERIAL1"}, "privilege_policy": {"never"}, "enabled": {"on"}}))
+	srv.handleTargetAdd(rec, adminPostForm("/targets/add", url.Values{"id": {"phone"}, "platform": {"android-adb"}, "privilege_policy": {"never"}, "enabled": {"on"}}))
 	if rec.Code != http.StatusFound {
 		t.Fatalf("add status=%d body=%s", rec.Code, rec.Body.String())
 	}
+	rec = httptest.NewRecorder()
+	srv.handleTargetADB(rec, adminPostForm("/targets/phone/adb", url.Values{"adb_serial": {"adb-SERIAL1-Abc123._adb-tls-connect._tcp"}, "adb_enabled": {"on"}}), "phone")
+	if rec.Code != http.StatusFound {
+		t.Fatalf("configure status=%d body=%s", rec.Code, rec.Body.String())
+	}
 	target, err := store.GetTarget(context.Background(), "phone", true)
-	if err != nil || target.ADBSerial != "SERIAL1" || target.Host != "" {
+	if err != nil || target.ADBSerial != "adb-SERIAL1-Abc123._adb-tls-connect._tcp" || target.Host != "" {
 		t.Fatalf("target=%+v err=%v", target, err)
 	}
 	rec = httptest.NewRecorder()
 	srv.handleTargetEdit(rec, adminTestRequest(http.MethodGet, "/targets/phone/edit"), "phone")
 	body := rec.Body.String()
-	if rec.Code != http.StatusOK || !strings.Contains(body, "Android USB diagnostics") || !strings.Contains(body, "SERIAL1") || strings.Contains(body, "Find moved Target") {
+	if rec.Code != http.StatusOK || !strings.Contains(body, "Android Wi-Fi diagnostics") || !strings.Contains(body, "adb-SERIAL1-Abc123._adb-tls-connect._tcp") || strings.Contains(body, "Find moved Target") {
 		t.Fatalf("invalid ADB onboarding: %d %s", rec.Code, body)
 	}
 	for _, route := range []string{"/targets/phone/rediscover", "/targets/phone/ssh/trust", "/targets/phone/privileges/always-allow"} {
@@ -864,5 +876,335 @@ func TestADBTargetOnboardingUsesSeparateIdentityAndNoSSHActions(t *testing.T) {
 	srv.handleProjectAdd(rec, adminTestRequest(http.MethodGet, "/projects/add"))
 	if strings.Contains(rec.Body.String(), `value="phone"`) {
 		t.Fatal("ADB target exposed as SSH Project")
+	}
+}
+
+func TestADBConfigurationOnlyOnAndroidAndIndependentOfTarget(t *testing.T) {
+	srv, store := setupTestAdminServer(t)
+	ctx := context.Background()
+	target := registry.Target{ID: "android", Platform: "android-termux", Host: "192.0.2.20", Port: 8022, User: "worker", PrivilegePolicy: "never", Enabled: true}
+	if err := store.AddTarget(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	const selector = "adb-SERIAL1-Abc123._adb-tls-connect._tcp"
+	rec := httptest.NewRecorder()
+	srv.handleTargetEdit(rec, adminTestRequest(http.MethodGet, "/targets/android/edit"), "android")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Save ADB configuration") || !strings.Contains(rec.Body.String(), "Administrative Privileges") {
+		t.Fatalf("missing independent controls %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	srv.handleTargetEdit(rec, adminTestRequest(http.MethodGet, "/targets/test-target/edit"), "test-target")
+	if strings.Contains(rec.Body.String(), "Save ADB configuration") {
+		t.Fatal("ADB controls on non-Android")
+	}
+	rec = httptest.NewRecorder()
+	srv.handleTargetSubroutes(rec, adminPostForm("/targets/test-target/adb", url.Values{"adb_serial": {selector}, "adb_enabled": {"on"}}))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("non-Android configure status=%d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	srv.handleTargetSubroutes(rec, adminPostForm("/targets/android/adb", url.Values{"adb_serial": {selector}, "adb_enabled": {"on"}}))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("enable status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	srv.handleTargetEdit(rec, adminPostForm("/targets/android/edit", url.Values{"platform": {"android-termux"}, "host": {"192.0.2.20"}, "port": {"8022"}, "user": {"worker"}, "enabled": {"on"}, "privilege_policy": {"never"}, "display_name": {"Phone"}}), "android")
+	if rec.Code != http.StatusFound {
+		t.Fatalf("ordinary edit status=%d", rec.Code)
+	}
+	got, err := store.GetTarget(ctx, target.ID, false)
+	if err != nil || !got.ADBEnabled || got.ADBSerial != selector {
+		t.Fatalf("ordinary edit lost ADB %+v %v", got, err)
+	}
+	rec = httptest.NewRecorder()
+	srv.handleTargetSubroutes(rec, adminPostForm("/targets/android/adb", url.Values{"adb_serial": {selector}}))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("disable status=%d", rec.Code)
+	}
+	got, err = store.GetTarget(ctx, target.ID, false)
+	if err != nil || got.ADBEnabled || got.Host != target.Host {
+		t.Fatalf("disable changed SSH %+v %v", got, err)
+	}
+}
+
+func TestADBConfigurationRequiresAuthenticationAndCSRF(t *testing.T) {
+	srv, store := setupTestAdminServer(t)
+	ctx := context.Background()
+	if err := store.AddTarget(ctx, registry.Target{ID: "phone", Platform: registry.AndroidADBPlatform, User: "shell", PrivilegePolicy: "never", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	handler := srv.Handler()
+	request := func(method, path string, form url.Values, cookie *http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(form.Encode()))
+		req.Host = "127.0.0.1:8080"
+		if method == http.MethodPost {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := request(http.MethodGet, "/login", nil, nil)
+	cookie := extractCookie(rec.Result(), "mcp_admin_session")
+	csrf := extractCSRFToken(rec.Body.String())
+	if rec.Code != http.StatusOK || cookie == nil || csrf == "" {
+		t.Fatal("login fixture unavailable")
+	}
+	form := url.Values{"adb_serial": {"adb-SERIAL1-Abc123._adb-tls-connect._tcp"}, "adb_enabled": {"on"}, "csrf_token": {csrf}}
+	rec = request(http.MethodPost, "/targets/phone/adb", form, cookie)
+	if rec.Code != http.StatusFound || !strings.HasPrefix(rec.Header().Get("Location"), "/login") {
+		t.Fatalf("anonymous request status=%d location=%q", rec.Code, rec.Header().Get("Location"))
+	}
+	rec = request(http.MethodPost, "/login", url.Values{"username": {"admin"}, "password": {"testpass"}, "csrf_token": {csrf}}, cookie)
+	authCookie := extractCookie(rec.Result(), "mcp_admin_session")
+	if rec.Code != http.StatusFound || authCookie == nil {
+		t.Fatal("authentication fixture failed")
+	}
+	form.Del("csrf_token")
+	rec = request(http.MethodPost, "/targets/phone/adb", form, authCookie)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("missing CSRF status=%d", rec.Code)
+	}
+	target, err := store.GetTarget(ctx, "phone", false)
+	if err != nil || target.ADBEnabled || target.ADBSerial != "" {
+		t.Fatalf("unauthorized request changed target %+v %v", target, err)
+	}
+	rec = request(http.MethodGet, "/targets/phone/edit", nil, authCookie)
+	csrf = extractCSRFToken(rec.Body.String())
+	if rec.Code != http.StatusOK || csrf == "" {
+		t.Fatal("authenticated form unavailable")
+	}
+	form.Set("csrf_token", csrf)
+	rec = request(http.MethodPost, "/targets/phone/adb", form, authCookie)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("authorized request status=%d", rec.Code)
+	}
+	target, err = store.GetTarget(ctx, "phone", false)
+	if err != nil || !target.ADBEnabled {
+		t.Fatalf("authorized configuration failed %+v %v", target, err)
+	}
+}
+
+func TestADBInventoryIsExplicitTransientAndAudited(t *testing.T) {
+	srv, store := setupTestAdminServer(t)
+	ctx := context.Background()
+	if err := store.AddTarget(ctx, registry.Target{ID: "phone", Platform: registry.AndroidADBPlatform, User: "shell", PrivilegePolicy: "never", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	const selector = "adb-PrivateFixture._adb-tls-connect._tcp"
+	const model = "PrivateFixtureModel"
+	const registered = "adb-RegisteredFixture._adb-tls-connect._tcp"
+	if err := store.AddTarget(ctx, registry.Target{ID: "reserved-phone", Platform: registry.AndroidADBPlatform, User: "shell", PrivilegePolicy: "never", ADBSerial: registered, Enabled: false}); err != nil {
+		t.Fatal(err)
+	}
+
+	calls := 0
+	probe := func(context.Context) ([]remote.ADBCandidate, error) {
+		calls++
+		return []remote.ADBCandidate{{Selector: selector, Model: model}, {Selector: registered, Model: "ReservedModel"}}, nil
+	}
+	req := adminPostForm("/targets/phone/adb/inventory", url.Values{})
+	rec := httptest.NewRecorder()
+	srv.handleADBInventory(rec, req, "phone", probe)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), selector) || !strings.Contains(rec.Body.String(), model) || !strings.Contains(rec.Body.String(), "ADB remains disabled") {
+		t.Fatalf("inventory response %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), registered) || strings.Contains(rec.Body.String(), "ReservedModel") {
+		t.Fatal("reserved selector offered for enrollment")
+	}
+	if rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("inventory response cacheable")
+	}
+	target, err := store.GetTarget(ctx, "phone", false)
+	if err != nil || target.ADBEnabled || target.ADBSerial != "" {
+		t.Fatalf("inventory mutated Target %+v %v", target, err)
+	}
+	session, err := json.Marshal(getSession(req))
+	if err != nil || strings.Contains(string(session), selector) || strings.Contains(string(session), model) {
+		t.Fatal("inventory persisted in session")
+	}
+	var n int
+	if err := store.DB().QueryRow("SELECT COUNT(*) FROM activity WHERE detail LIKE ? OR detail LIKE ?", "%"+selector+"%", "%"+model+"%").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("inventory persisted in Activity n=%d err=%v", n, err)
+	}
+	if err := store.DB().QueryRow("SELECT COUNT(*) FROM activity WHERE action IN ('adb_inventory_attempt','adb_inventory')").Scan(&n); err != nil || n != 2 {
+		t.Fatalf("audit n=%d err=%v", n, err)
+	}
+	rec = httptest.NewRecorder()
+	srv.handleADBInventory(rec, adminTestRequest(http.MethodGet, "/targets/phone/adb/inventory"), "phone", probe)
+	if rec.Code != http.StatusMethodNotAllowed || calls != 1 {
+		t.Fatal("GET triggered inventory")
+	}
+	rec = httptest.NewRecorder()
+	srv.handleADBInventory(rec, adminPostForm("/targets/test-target/adb/inventory", url.Values{}), "test-target", probe)
+	if rec.Code != http.StatusBadRequest || calls != 1 {
+		t.Fatal("Linux Target triggered inventory")
+	}
+	if _, err := store.DB().Exec("CREATE TRIGGER reject_inventory BEFORE INSERT ON activity WHEN NEW.action='adb_inventory' BEGIN SELECT RAISE(ABORT,'audit unavailable'); END"); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	srv.handleADBInventory(rec, adminPostForm("/targets/phone/adb/inventory", url.Values{}), "phone", probe)
+	if rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), selector) || calls != 2 {
+		t.Fatalf("inventory escaped failed audit %d", rec.Code)
+	}
+	if _, err := store.DB().Exec("DROP TRIGGER reject_inventory; CREATE TRIGGER reject_inventory BEFORE INSERT ON activity WHEN NEW.action='adb_inventory_attempt' BEGIN SELECT RAISE(ABORT,'audit unavailable'); END"); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	srv.handleADBInventory(rec, adminPostForm("/targets/phone/adb/inventory", url.Values{}), "phone", probe)
+	if rec.Code != http.StatusServiceUnavailable || calls != 2 {
+		t.Fatal("inventory executed without required audit")
+	}
+}
+
+func TestADBInventoryWithheldWhenGatewayDisabledDuringProbe(t *testing.T) {
+	srv, store := setupTestAdminServer(t)
+	ctx := context.Background()
+	if err := store.AddTarget(ctx, registry.Target{ID: "phone", Platform: registry.AndroidADBPlatform, User: "shell", PrivilegePolicy: "never", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	srv.handleADBInventory(rec, adminPostForm("/targets/phone/adb/inventory", url.Values{}), "phone", func(context.Context) ([]remote.ADBCandidate, error) {
+		if err := store.SetSetting(ctx, "gateway_enabled", "false"); err != nil {
+			t.Fatal(err)
+		}
+		return []remote.ADBCandidate{{Selector: "adb-PrivateFixture._adb-tls-connect._tcp", Model: "PrivateFixtureModel"}}, nil
+	})
+	if rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "PrivateFixture") {
+		t.Fatalf("revoked inventory returned %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestWebPasswordChangeRevokesOldCookiesAndRequiresAudit(t *testing.T) {
+	srv, store := setupTestAdminServer(t)
+	ctx := context.Background()
+	handler := srv.Handler()
+	request := func(method, path string, form url.Values, cookie *http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(form.Encode()))
+		req.Host = "127.0.0.1:8080"
+		if method == http.MethodPost {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	login := func(password string) *http.Cookie {
+		rec := request(http.MethodGet, "/login", nil, nil)
+		cookie := extractCookie(rec.Result(), DefaultSessionCookie)
+		token := extractCSRFToken(rec.Body.String())
+		rec = request(http.MethodPost, "/login", url.Values{"username": {"admin"}, "password": {password}, "csrf_token": {token}}, cookie)
+		if rec.Code != http.StatusFound {
+			t.Fatalf("login status=%d", rec.Code)
+		}
+		cookie = extractCookie(rec.Result(), DefaultSessionCookie)
+		if cookie == nil {
+			t.Fatal("missing auth cookie")
+		}
+		return cookie
+	}
+	cookie := login("testpass")
+	second := login("testpass")
+	rec := request(http.MethodGet, "/settings/password", nil, cookie)
+	csrf := extractCSRFToken(rec.Body.String())
+	if rec.Code != http.StatusOK || csrf == "" {
+		t.Fatalf("password form %d", rec.Code)
+	}
+	next := "fixture-long-new-password"
+	form := url.Values{"current_password": {"wrong"}, "new_password": {next}, "password_confirm": {next}, "csrf_token": {csrf}}
+	rec = request(http.MethodPost, "/settings/password", form, cookie)
+	if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), next) {
+		t.Fatal("wrong password accepted or echoed")
+	}
+	form.Set("current_password", "testpass")
+	form.Del("csrf_token")
+	rec = request(http.MethodPost, "/settings/password", form, cookie)
+	if rec.Code != http.StatusForbidden {
+		t.Fatal("missing CSRF accepted")
+	}
+	form.Set("csrf_token", csrf)
+	if _, err := store.DB().Exec("CREATE TRIGGER reject_password_audit BEFORE INSERT ON activity WHEN NEW.action='admin_password_change' BEGIN SELECT RAISE(ABORT,'audit unavailable'); END"); err != nil {
+		t.Fatal(err)
+	}
+	rec = request(http.MethodPost, "/settings/password", form, cookie)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("failed audit response %d", rec.Code)
+	}
+	old, err := store.GetAdminUser(ctx, "admin")
+	if err != nil || !CheckPasswordHash(old.PasswordHash, "testpass") {
+		t.Fatal("failed audit mutated credential")
+	}
+	if _, err := store.DB().Exec("DROP TRIGGER reject_password_audit"); err != nil {
+		t.Fatal(err)
+	}
+	rec = request(http.MethodPost, "/settings/password", form, cookie)
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/login" {
+		t.Fatalf("change response %d", rec.Code)
+	}
+	for _, oldCookie := range []*http.Cookie{cookie, second} {
+		rec = request(http.MethodGet, "/settings", nil, oldCookie)
+		if rec.Code != http.StatusFound || !strings.HasPrefix(rec.Header().Get("Location"), "/login") {
+			t.Fatalf("old cookie accepted %d", rec.Code)
+		}
+	}
+	newCookie := login(next)
+	rec = request(http.MethodGet, "/settings", nil, newCookie)
+	if rec.Code != http.StatusOK {
+		t.Fatal("new credential cannot access Admin")
+	}
+	var n int
+	if err := store.DB().QueryRow("SELECT COUNT(*) FROM activity WHERE action='admin_password_change' AND success=1").Scan(&n); err != nil || n != 1 {
+		t.Fatalf("audit n=%d err=%v", n, err)
+	}
+	if err := store.DB().QueryRow("SELECT COUNT(*) FROM activity WHERE detail LIKE ? OR detail LIKE ?", "%"+next+"%", "%testpass%").Scan(&n); err != nil || n != 0 {
+		t.Fatal("credential leaked into activity")
+	}
+	// CLI recovery and account disable revoke session cookies too.
+	if err := store.SetAdminPassword(ctx, "admin", old.PasswordHash); err != nil {
+		t.Fatal(err)
+	}
+	rec = request(http.MethodGet, "/settings", nil, newCookie)
+	if rec.Code != http.StatusFound {
+		t.Fatal("CLI recovery did not invalidate session")
+	}
+}
+
+func TestSecuritySwitchRejectsStaleAndAmbiguousRequests(t *testing.T) {
+	srv, store := setupTestAdminServer(t)
+	ctx := context.Background()
+	post := func(expected, desired string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		srv.handleSettingsToggleWrites(rec, adminPostForm("/settings/toggle-writes", url.Values{"expected": {expected}, "desired": {desired}}))
+		return rec
+	}
+	if rec := post("", ""); rec.Code != http.StatusBadRequest {
+		t.Fatal("ambiguous toggle accepted")
+	}
+	if rec := post("false", "true"); rec.Code != http.StatusFound {
+		t.Fatalf("enable status=%d", rec.Code)
+	}
+	if rec := post("false", "true"); rec.Code != http.StatusFound {
+		t.Fatalf("stale status=%d", rec.Code)
+	}
+	enabled, err := store.GetRequiredBoolSetting(ctx, "writes_enabled")
+	if err != nil || !enabled {
+		t.Fatal("stale enable inverted state")
+	}
+	if _, err := store.DB().Exec("CREATE TRIGGER reject_switch BEFORE INSERT ON activity WHEN NEW.action='toggle_writes' BEGIN SELECT RAISE(ABORT,'audit unavailable'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if rec := post("true", "false"); rec.Code != http.StatusInternalServerError {
+		t.Fatal("unaudited mutation accepted")
+	}
+	enabled, err = store.GetRequiredBoolSetting(ctx, "writes_enabled")
+	if err != nil || !enabled {
+		t.Fatal("failed audit changed state")
 	}
 }

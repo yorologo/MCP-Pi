@@ -68,6 +68,21 @@ func URLFor(endpoint string, args ...interface{}) string {
 			return fmt.Sprintf("/targets/%v/toggle", args[0])
 		}
 		return "/targets"
+	case "admin.target_adb":
+		if len(args) > 0 {
+			return fmt.Sprintf("/targets/%v/adb", args[0])
+		}
+		return "/targets"
+	case "admin.target_adb_inventory":
+		if len(args) > 0 {
+			return fmt.Sprintf("/targets/%v/adb/inventory", args[0])
+		}
+		return "/targets"
+	case "admin.target_adb_test":
+		if len(args) > 0 {
+			return fmt.Sprintf("/targets/%v/adb/test", args[0])
+		}
+		return "/targets"
 	case "admin.target_test":
 		if len(args) > 0 {
 			return fmt.Sprintf("/targets/%v/test", args[0])

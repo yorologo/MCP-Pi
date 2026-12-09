@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}{{ tr("ChatGPT connection") }} {{ tr("- MCP Gateway Admin") }}{% endblock %}
+{% block content %}
+<div class="max-w-3xl mx-auto space-y-5">
+  <div class="page-header">
+    <div><h1 class="page-title">{{ tr("ChatGPT connection") }}</h1><p class="page-description">{{ tr("Configure the OpenAI secure tunnel on this appliance.") }}</p></div>
+    <a class="btn-secondary" href="/clients">{{ tr("Back to AI Clients") }}</a>
+  </div>
+  <section class="card p-4 sm:p-6 space-y-3">
+    <h2 class="text-base font-semibold text-white">{{ tr("Local prerequisites") }}</h2>
+    <dl class="space-y-2 text-sm">
+      <div><dt>{{ tr("OpenAI tunnel executable") }}</dt><dd>{{ tr(binary_state) }}</dd></div>
+      <div><dt>{{ tr("ChatGPT MCP bearer token") }}</dt><dd>{{ tr(bearer_state) }}</dd></div>
+      <div><dt>{{ tr("Tunnel ID") }}</dt><dd>{% if not config_editable %}{{ tr("Unknown") }}{% elif id_configured %}{{ tr("Configured") }}{% else %}{{ tr("Not configured") }}{% endif %}</dd></div>
+      <div><dt>{{ tr("Tunnel API key") }}</dt><dd>{% if not config_editable %}{{ tr("Unknown") }}{% elif key_configured %}{{ tr("Configured") }}{% else %}{{ tr("Not configured") }}{% endif %}</dd></div>
+    </dl>
+    <p class="field-help">{{ tr("Configured means present in the local file, not accepted by OpenAI. Credentials are never returned by this page. The MCP bearer token is a separate secret.") }}</p>
+  </section>
+  {% if message %}<p role="alert" class="card p-4 text-sm">{{ tr(message) }}</p>{% endif %}
+  {% if not secure_access %}
+  <section class="card p-4 sm:p-6 space-y-3">
+    <h2 class="text-base font-semibold text-amber-300">{{ tr("Confidential access required") }}</h2>
+    <p class="field-help">{{ tr("Do not enter tunnel credentials over plain LAN HTTP. Use direct TLS or the trusted local SSH forward, then open the local Admin address.") }}</p>
+    <code class="block break-all text-xs">ssh -N -L 127.0.0.1:8080:127.0.0.1:80 USER@APPLIANCE</code>
+    <p class="field-help">{{ tr("Adjust the destination port if Admin uses a different port.") }}</p>
+  </section>
+  {% elif not config_editable %}
+  <section class="card p-4 sm:p-6"><p class="field-help">{{ tr("Private tunnel configuration is unavailable or uses an unsupported format. Review it locally without exposing secrets.") }}</p></section>
+  {% else %}
+  <form method="POST" action="/connections/chatgpt" class="card p-4 sm:p-6 space-y-4">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="revision" value="{{ revision }}">
+    <h2 class="text-base font-semibold text-white">{{ tr("Save tunnel credentials") }}</h2>
+    <p class="field-help">{{ tr("Obtain these two values from your approved OpenAI tunnel setup. Leave a configured field blank to retain its current value. Both are required on first setup.") }}</p>
+    <div><label class="field-label" for="tunnel-id">{{ tr("Tunnel ID") }} (CONTROL_PLANE_TUNNEL_ID)</label><input id="tunnel-id" name="tunnel_id" type="password" autocomplete="off" maxlength="4096" class="field font-mono" {% if not id_configured %}required{% endif %}></div>
+    <div><label class="field-label" for="tunnel-key">{{ tr("Tunnel API key") }} (CONTROL_PLANE_API_KEY)</label><input id="tunnel-key" name="tunnel_key" type="password" autocomplete="new-password" maxlength="4096" class="field font-mono" {% if not key_configured %}required{% endif %}></div>
+    <div><label class="field-label" for="current-password">{{ tr("Current Admin password") }}</label><input id="current-password" name="current_password" type="password" autocomplete="current-password" maxlength="1024" required class="field"></div>
+    <p class="field-help">{{ tr("Saving updates only the private tunnel configuration. It does not change grants, start or restart services, or validate the external connection.") }}</p>
+    <button type="submit" class="btn-primary">{{ tr("Save configuration") }}</button>
+  </form>
+  {% endif %}
+  <section class="card p-4 sm:p-6 space-y-2">
+    <h2 class="text-base font-semibold text-white">{{ tr("Activation and verification") }}</h2>
+    <p class="field-help">{{ tr("Review client grants and local readiness before the appliance administrator enables or restarts the tunnel. A successful health call from ChatGPT is the final verification.") }}</p>
+    <div class="flex flex-wrap gap-2"><a class="btn-secondary" href="/system">{{ tr("Service status") }}</a><a class="btn-secondary" href="/maintenance">{{ tr("Maintenance & Diagnostics") }}</a></div>
+  </section>
+</div>
+{% endblock %}

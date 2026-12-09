@@ -4,6 +4,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { publicFiles } from "./stage-site.mjs";
+import { connectBrowser } from "../../scripts/browser-cdp.mjs";
 
 // Uses an existing Chrome-compatible debugger; no browser dependency is installed.
 const debuggerURL = process.argv[2];
@@ -21,36 +22,10 @@ const server = http.createServer((req, res) => {
   res.end(fs.readFileSync(path.join(root, file)));
 });
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-let ws;
+let browser;
 try {
-  const tabs = await (await fetch(new URL("/json", debuggerURL))).json();
-  ws = new WebSocket(tabs.find(t => t.type === "page").webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
-  let id = 0;
-  const pending = new Map();
-  const exceptions = [];
-  ws.onmessage = event => {
-    const message = JSON.parse(event.data);
-    if (message.method === "Runtime.exceptionThrown") exceptions.push(message.params);
-    const handler = pending.get(message.id);
-    if (handler) {
-      pending.delete(message.id);
-      message.error ? handler.reject(message.error) : handler.resolve(message.result);
-    }
-  };
-  const call = (method, params = {}) => new Promise((resolve, reject) => {
-    const requestID = ++id;
-    const timer = setTimeout(() => { pending.delete(requestID); reject(new Error(`${method} timed out`)); }, 10000);
-    pending.set(requestID, { resolve: value => { clearTimeout(timer); resolve(value); }, reject: error => { clearTimeout(timer); reject(error); } });
-    ws.send(JSON.stringify({ id: requestID, method, params }));
-  });
-  const evaluate = async expression => {
-    const result = await call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-    assert.equal(result.exceptionDetails, undefined, JSON.stringify(result.exceptionDetails));
-    return result.result.value;
-  };
-  await call("Runtime.enable");
-  await call("Page.enable");
+  browser = await connectBrowser(debuggerURL);
+  const { call, evaluate, exceptions } = browser;
   await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
   const origin = `http://127.0.0.1:${server.address().port}/MCP-Pi/`;
   let checks = 0;
@@ -113,7 +88,7 @@ try {
   assert.deepEqual(exceptions, []);
   console.log(`Browser DOM checks: PASS (${checks} page/width/language/theme combinations; nine scenarios; menu; clipboard failure).`);
 } finally {
-  ws?.close();
+  browser?.close();
   server.closeAllConnections();
   await new Promise(resolve => server.close(resolve));
 }

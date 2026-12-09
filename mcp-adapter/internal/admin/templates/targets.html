@@ -1,27 +1,27 @@
 {% extends "base.html" %}
-{% block title %}Targets - MCP Gateway Admin{% endblock %}
+{% block title %}{{ tr("Targets - MCP Gateway Admin") }}{% endblock %}
 {% block content %}
 <div class="space-y-6">
   <div class="page-header">
     <div>
-      <h1 class="page-title">Targets</h1>
-      <p class="page-description">SSH workers and optional Android USB diagnostics</p>
+      <h1 class="page-title">{{ tr("Targets") }}</h1>
+      <p class="page-description">{{ tr("SSH workers and optional Android Wi-Fi diagnostics") }}</p>
     </div>
     <a href="{{ url_for('admin.target_add') }}" class="btn-primary w-full sm:w-auto">
-      + Add Target
+      {{ tr("+ Add Target") }}
     </a>
   </div>
 
-  <div class="table-region" role="region" aria-label="Configured targets" tabindex="0">
-    <table class="data-table w-full" data-admin-table data-search-label="Filter targets...">
+  <div class="table-region" role="region" aria-label="{{ tr("Configured targets") }}" tabindex="0">
+    <table class="data-table w-full" data-admin-table data-search-label="{{ tr("Filter targets...") }}">
       <thead class="text-slate-400 bg-slate-900/60 border-b border-slate-800 uppercase tracking-wider">
         <tr>
-          <th class="py-3 px-4" data-sort-key="target">Target</th>
-          <th class="py-3 px-4" data-sort-key="platform">Platform</th>
-          <th class="py-3 px-4" data-sort-key="projects" data-sort-type="number">Projects</th>
-          <th class="py-3 px-4" data-sort-key="privilege">Privilege</th>
-          <th class="py-3 px-4" data-sort-key="status">Status</th>
-          <th class="py-3 px-4 text-right">Actions</th>
+          <th class="py-3 px-4" data-sort-key="target">{{ tr("Target") }}</th>
+          <th class="py-3 px-4" data-sort-key="platform">{{ tr("Platform") }}</th>
+          <th class="py-3 px-4" data-sort-key="projects" data-sort-type="number">{{ tr("Projects") }}</th>
+          <th class="py-3 px-4" data-sort-key="privilege">{{ tr("Privilege") }}</th>
+          <th class="py-3 px-4" data-sort-key="status">{{ tr("Status") }}</th>
+          <th class="py-3 px-4 text-right">{{ tr("Actions") }}</th>
         </tr>
       </thead>
       <tbody class="divide-y divide-slate-800 text-slate-300">
@@ -31,11 +31,11 @@
             <div class="font-medium text-white">{% if t.display_name %}{{ t.display_name }}{% else %}{{ t.id }}{% endif %}</div>
             <div class="text-[11px] font-mono text-slate-500">{{ t.id }}</div>
           </td>
-          <td class="py-3 px-4">{{ t.platform }}</td>
+          <td class="py-3 px-4">{{ t.platform }}{% if t.platform == 'android-termux' or t.platform == 'android-adb' %}<div class="text-xs text-slate-400">ADB: {% if t.adb_enabled and t.enabled %}{{ tr("enabled") }}{% else %}{{ tr("disabled") }}{% endif %}</div>{% endif %}</td>
           <td class="py-3 px-4" data-sort-value="{{ t.project_count }}">
-            {% if t.platform == 'android-adb' %}Not applicable{% else %}
+            {% if t.platform == 'android-adb' %}{{ tr("Not applicable") }}{% else %}
             <a href="{{ url_for('admin.projects_list', t.id) }}" class="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 font-mono text-[11px] hover:bg-slate-700">
-              {{ t.project_count }} {% if t.project_count == 1 %}project{% else %}projects{% endif %}
+              {{ t.project_count }} {% if t.project_count == 1 %}{{ tr("project") }}{% else %}{{ tr("projects") }}{% endif %}
             </a>
             {% endif %}
           </td>
@@ -46,9 +46,9 @@
           </td>
           <td class="py-3 px-4">
             {% if t.enabled %}
-              <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-950 text-emerald-300 border border-emerald-800">ENABLED</span>
+              <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-950 text-emerald-300 border border-emerald-800">{{ tr("ENABLED") }}</span>
             {% else %}
-              <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-950 text-rose-300 border border-rose-800">DISABLED</span>
+              <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-950 text-rose-300 border border-rose-800">{{ tr("DISABLED") }}</span>
             {% endif %}
           </td>
           <td class="py-3 px-4 text-right space-x-2">
@@ -56,7 +56,7 @@
             <form method="POST" action="{{ url_for('admin.target_test', t.id) }}" class="inline">
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
               <button type="submit" class="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded border border-slate-700 transition">
-                Test
+                {{ tr("Test") }}
               </button>
             </form>
 
@@ -64,25 +64,25 @@
             <form method="POST" action="{{ url_for('admin.target_toggle', t.id) }}" class="inline">
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
               {% if t.enabled %}
-                <button type="submit" class="px-2 py-1 bg-amber-950/60 hover:bg-amber-900 text-amber-300 rounded border border-amber-800 transition" data-confirm="Disable target {{ t.id }}?">
-                  Disable
+                <button type="submit" class="px-2 py-1 bg-amber-950/60 hover:bg-amber-900 text-amber-300 rounded border border-amber-800 transition" data-confirm="{{ tr("Disable target") }} {{ t.id }}?">
+                  {{ tr("Disable") }}
                 </button>
               {% else %}
                 <button type="submit" class="px-2 py-1 bg-emerald-950/60 hover:bg-emerald-900 text-emerald-300 rounded border border-emerald-800 transition">
-                  Enable
+                  {{ tr("Enable") }}
                 </button>
               {% endif %}
             </form>
 
             <!-- Edit link -->
             <a href="{{ url_for('admin.target_edit', t.id) }}" class="inline-flex min-h-11 items-center rounded border border-indigo-800 bg-indigo-950/60 px-3 py-2 text-indigo-300 transition hover:bg-indigo-900">
-              Edit
+              {{ tr("Edit") }}
             </a>
           </td>
         </tr>
         {% empty %}
         <tr>
-          <td colspan="6" class="py-6 text-center text-slate-500">No targets configured yet.</td>
+          <td colspan="6" class="py-6 text-center text-slate-500">{{ tr("No targets configured yet.") }}</td>
         </tr>
         {% endfor %}
       </tbody>

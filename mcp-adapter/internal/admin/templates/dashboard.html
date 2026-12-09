@@ -1,33 +1,33 @@
 {% extends "base.html" %}
-{% block title %}Dashboard - MCP Gateway Admin{% endblock %}
+{% block title %}{{ tr("Dashboard - MCP Gateway Admin") }}{% endblock %}
 {% block content %}
 <div class="space-y-6">
   <!-- Header with Global Kill Switch Status -->
   <div class="page-header">
     <div>
-      <h1 class="page-title">System Dashboard</h1>
-      <p class="page-description">Gateway Version {{ gateway_version }} &bull; Raspberry Pi Security Boundary</p>
+      <h1 class="page-title">{{ tr("System Dashboard") }}</h1>
+      <p class="page-description">{{ tr("Gateway Version") }} {{ gateway_version }} {{ tr("• Raspberry Pi Security Boundary") }}</p>
     </div>
     <div class="flex flex-wrap items-center gap-2">
       {% if gateway_enabled %}
         <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-950 border border-emerald-800 text-emerald-300">
           <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-          Gateway Active
+          {{ tr("Gateway Active") }}
         </span>
       {% else %}
         <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-rose-950 border border-rose-800 text-rose-300">
           <span class="w-2 h-2 rounded-full bg-rose-400"></span>
-          Kill Switch Active (Disabled)
+          {{ tr("Kill Switch Active (Disabled)") }}
         </span>
       {% endif %}
       {% if writes_enabled %}
         <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-amber-950 border border-amber-800 text-amber-300">
           <span class="w-2 h-2 rounded-full bg-amber-400"></span>
-          Writes Enabled
+          {{ tr("Writes Enabled") }}
         </span>
       {% else %}
         <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-400">
-          Writes Disabled
+          {{ tr("Writes Disabled") }}
         </span>
       {% endif %}
     </div>
@@ -35,13 +35,13 @@
 
   {% if show_first_steps %}
   <section class="card space-y-3 p-4 sm:p-5" aria-labelledby="first-steps-heading">
-    <h2 id="first-steps-heading" class="text-base font-semibold text-white">First steps</h2>
-    <p class="text-sm text-slate-400">Configure a minimal read-only path before enabling writes or shell. Configuration alone does not prove reachability or access.</p>
+    <h2 id="first-steps-heading" class="text-base font-semibold text-white">{{ tr("First steps") }}</h2>
+    <p class="text-sm text-slate-400">{{ tr("Configure a minimal read-only path before enabling writes or shell. Configuration alone does not prove reachability or access.") }}</p>
     <ol class="space-y-2 text-sm text-slate-300">
-      <li>1. <a class="text-indigo-400 underline" href="{{ url_for('admin.targets_list') }}">Targets</a>: add a Target and check connection. For SSH verify its host key; for Android ADB register the approved USB serial.</li>
-      <li>2. <a class="text-indigo-400 underline" href="{{ url_for('admin.projects_list') }}">Projects</a>: for SSH Targets choose a narrow Project root. Android diagnostics do not require a Project.</li>
-      <li>3. <a class="text-indigo-400 underline" href="{{ url_for('admin.clients_list') }}">AI Clients</a>: register the client, grant minimal access and use Check Effective Access. Android requires an explicit android_status grant for the exact Target.</li>
-      <li>4. <a class="text-indigo-400 underline" href="{{ url_for('admin.system_view') }}">System</a>: review health and verify a live health call from the intended client.</li>
+      <li>1. <a class="text-indigo-400 underline" href="{{ url_for('admin.targets_list') }}">{{ tr("Targets") }}</a>{{ tr(": add a Target and check connection. For SSH verify its host key; for Android ADB register the approved Wi-Fi service selector.") }}</li>
+      <li>2. <a class="text-indigo-400 underline" href="{{ url_for('admin.projects_list') }}">{{ tr("Projects") }}</a>{{ tr(": for SSH Targets choose a narrow Project root. Android diagnostics do not require a Project.") }}</li>
+      <li>3. <a class="text-indigo-400 underline" href="{{ url_for('admin.clients_list') }}">{{ tr("AI Clients") }}</a>{{ tr(": register the client, grant minimal access and use Check Effective Access. Android requires an explicit android_status grant for the exact Target.") }}</li>
+      <li>4. <a class="text-indigo-400 underline" href="{{ url_for('admin.system_view') }}">{{ tr("System") }}</a>{{ tr(": review health and verify a live health call from the intended client.") }}</li>
     </ol>
   </section>
   {% endif %}
@@ -49,27 +49,27 @@
   <!-- Metric Cards -->
   <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
     <div class="card p-5">
-      <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Enabled Targets</div>
-      <div class="text-2xl font-bold text-white mt-2">{% if targets_available %}{{ enabled_targets }} <span class="text-sm font-normal text-slate-500">/ {{ total_targets }}</span>{% else %}<span class="text-base text-amber-300">Unavailable</span>{% endif %}</div>
-      <div class="text-xs text-slate-500 mt-1">Enabled configuration / total Targets</div>
+      <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">{{ tr("Enabled Targets") }}</div>
+      <div class="text-2xl font-bold text-white mt-2">{% if targets_available %}{{ enabled_targets }} <span class="text-sm font-normal text-slate-500">/ {{ total_targets }}</span>{% else %}<span class="text-base text-amber-300">{{ tr("Unavailable") }}</span>{% endif %}</div>
+      <div class="text-xs text-slate-500 mt-1">{{ tr("Enabled configuration / total Targets") }}</div>
     </div>
 
     <div class="card p-5">
-      <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Projects</div>
-      <div class="text-2xl font-bold text-white mt-2">{% if projects_available %}{{ total_projects }}{% else %}<span class="text-base text-amber-300">Unavailable</span>{% endif %}</div>
-      <div class="text-xs text-slate-500 mt-1">Scoped project configurations</div>
+      <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">{{ tr("Projects") }}</div>
+      <div class="text-2xl font-bold text-white mt-2">{% if projects_available %}{{ total_projects }}{% else %}<span class="text-base text-amber-300">{{ tr("Unavailable") }}</span>{% endif %}</div>
+      <div class="text-xs text-slate-500 mt-1">{{ tr("Scoped project configurations") }}</div>
     </div>
 
     <div class="card p-5">
-      <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">AI Clients</div>
-      <div class="text-2xl font-bold text-white mt-2">{% if clients_available %}{{ total_clients }}{% else %}<span class="text-base text-amber-300">Unavailable</span>{% endif %}</div>
-      <div class="text-xs text-slate-500 mt-1">Registered consumer identities</div>
+      <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">{{ tr("AI Clients") }}</div>
+      <div class="text-2xl font-bold text-white mt-2">{% if clients_available %}{{ total_clients }}{% else %}<span class="text-base text-amber-300">{{ tr("Unavailable") }}</span>{% endif %}</div>
+      <div class="text-xs text-slate-500 mt-1">{{ tr("Registered consumer identities") }}</div>
     </div>
 
     <div class="card p-5">
-      <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Audit Log Items</div>
-      <div class="text-2xl font-bold text-white mt-2">{% if activity_count_available %}{{ total_requests }}{% else %}<span class="text-base text-amber-300">Unavailable</span>{% endif %}</div>
-      <div class="text-xs text-slate-500 mt-1">Requests recorded</div>
+      <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">{{ tr("Audit Log Items") }}</div>
+      <div class="text-2xl font-bold text-white mt-2">{% if activity_count_available %}{{ total_requests }}{% else %}<span class="text-base text-amber-300">{{ tr("Unavailable") }}</span>{% endif %}</div>
+      <div class="text-xs text-slate-500 mt-1">{{ tr("Requests recorded") }}</div>
     </div>
   </div>
 
@@ -78,18 +78,18 @@
     <!-- Recent Activity Table (2 cols) -->
     <div class="card space-y-4 p-4 sm:p-5 lg:col-span-2">
       <div class="flex items-center justify-between">
-        <h2 class="text-base font-semibold text-white">Recent Audit Activity</h2>
-        <a href="{{ url_for('admin.activity_view') }}" class="inline-flex min-h-11 items-center px-2 text-sm text-indigo-400 hover:text-indigo-300">View All &rarr;</a>
+        <h2 class="text-base font-semibold text-white">{{ tr("Recent Audit Activity") }}</h2>
+        <a href="{{ url_for('admin.activity_view') }}" class="inline-flex min-h-11 items-center px-2 text-sm text-indigo-400 hover:text-indigo-300">{{ tr("View All →") }}</a>
       </div>
 
-      <div class="overflow-x-auto focus-visible:ring-2 focus-visible:ring-indigo-400" role="region" aria-label="Recent audit activity" tabindex="0">
+      <div class="overflow-x-auto focus-visible:ring-2 focus-visible:ring-indigo-400" role="region" aria-label="{{ tr("Recent audit activity") }}" tabindex="0">
         <table class="min-w-[36rem] w-full text-left text-xs">
           <thead class="text-slate-400 border-b border-slate-800">
             <tr>
-              <th class="py-2 px-3">Time ({{ timezone }})</th>
-              <th class="py-2 px-3">Action</th>
-              <th class="py-2 px-3">Target / Project</th>
-              <th class="py-2 px-3">Status</th>
+              <th class="py-2 px-3">{{ tr("Time (") }}{{ timezone }})</th>
+              <th class="py-2 px-3">{{ tr("Action") }}</th>
+              <th class="py-2 px-3">{{ tr("Target / Project") }}</th>
+              <th class="py-2 px-3">{{ tr("Status") }}</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-900 text-slate-300">
@@ -113,7 +113,7 @@
             </tr>
             {% empty %}
             <tr>
-              <td colspan="4" class="py-4 text-center text-slate-500">{% if activity_available %}No activity logged yet{% else %}Activity unavailable{% endif %}</td>
+              <td colspan="4" class="py-4 text-center text-slate-500">{% if activity_available %}{{ tr("No activity logged yet") }}{% else %}{{ tr("Activity unavailable") }}{% endif %}</td>
             </tr>
             {% endfor %}
           </tbody>
@@ -123,62 +123,62 @@
 
     <!-- System Status Overview (1 col) -->
     <div class="card space-y-4 p-4 sm:p-5">
-      <h2 class="text-base font-semibold text-white">Gateway Health</h2>
+      <h2 class="text-base font-semibold text-white">{{ tr("Gateway Health") }}</h2>
       <div class="space-y-3 text-xs">
         <div class="flex flex-col gap-1 border-b border-slate-900 py-2 sm:flex-row sm:justify-between">
-          <span class="text-slate-400">Policy Mode</span>
+          <span class="text-slate-400">{{ tr("Policy Mode") }}</span>
           <span class="font-mono text-emerald-400">deny-by-default</span>
         </div>
         <div class="flex flex-col gap-1 border-b border-slate-900 py-2 sm:flex-row sm:justify-between">
-          <span class="text-slate-400">Admin Endpoint</span>
+          <span class="text-slate-400">{{ tr("Admin Endpoint") }}</span>
           <span class="break-all font-mono text-slate-200 sm:text-right">{{ request.host }}</span>
         </div>
         <div class="flex flex-col gap-1 border-b border-slate-900 py-2 sm:flex-row sm:justify-between">
-          <span class="text-slate-400">Controlled Writes</span>
+          <span class="text-slate-400">{{ tr("Controlled Writes") }}</span>
           {% if writes_enabled %}
             <span class="font-mono text-amber-400 font-semibold flex items-center gap-1">
-              <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse"></span> ENABLED
+              <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse"></span> {{ tr("ENABLED") }}
             </span>
           {% else %}
             <span class="font-mono text-slate-400 flex items-center gap-1">
-              <span class="w-1.5 h-1.5 rounded-full bg-slate-500"></span> DISABLED
+              <span class="w-1.5 h-1.5 rounded-full bg-slate-500"></span> {{ tr("DISABLED") }}
             </span>
           {% endif %}
         </div>
         <div class="pt-2 border-t border-slate-800/80">
-          <div class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-2">Core and MCP transport</div>
+          <div class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-2">{{ tr("Core and MCP transport") }}</div>
           <div class="space-y-1.5">
             <div class="flex justify-between">
-              <span class="text-slate-400">Local Core</span>
+              <span class="text-slate-400">{{ tr("Local Core") }}</span>
               {% if core_ready %}
                 <span class="font-mono text-emerald-400 font-semibold flex items-center gap-1">
-                  <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span> AVAILABLE
+                  <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span> {{ tr("AVAILABLE") }}
                 </span>
               {% else %}
                 <span class="font-mono text-slate-500 flex items-center gap-1">
-                  <span class="w-1.5 h-1.5 rounded-full bg-slate-500"></span> UNAVAILABLE
+                  <span class="w-1.5 h-1.5 rounded-full bg-slate-500"></span> {{ tr("UNAVAILABLE") }}
                 </span>
               {% endif %}
             </div>
             <div class="flex justify-between">
-              <span class="text-slate-400">Protocol</span>
+              <span class="text-slate-400">{{ tr("Protocol") }}</span>
               <span class="font-mono text-slate-300">{{ mcp_protocol }}</span>
             </div>
             <div class="flex justify-between">
-              <span class="text-slate-400">Transport</span>
-              <span class="font-mono text-slate-300">Streamable HTTP / stdio client</span>
+              <span class="text-slate-400">{{ tr("Transport") }}</span>
+              <span class="font-mono text-slate-300">{{ tr("Streamable HTTP / stdio client") }}</span>
             </div>
             <div class="flex justify-between">
-              <span class="text-slate-400">Default MCP bind</span>
+              <span class="text-slate-400">{{ tr("Default MCP bind") }}</span>
               <span class="font-mono text-slate-300">127.0.0.1:8090</span>
             </div>
           </div>
         </div>
       </div>
-      <p class="text-xs text-slate-400">Local Core health does not test the MCP listener, tunnel or client. Use System diagnostics and a live client call to verify the full path.</p>
+      <p class="text-xs text-slate-400">{{ tr("Local Core health does not test the MCP listener, tunnel or client. Use System diagnostics and a live client call to verify the full path.") }}</p>
       <div class="pt-2">
         <a href="{{ url_for('admin.settings_view') }}" class="block text-center py-2 px-3 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-xs font-medium text-slate-200 transition">
-          Emergency Controls &rarr;
+          {{ tr("Emergency Controls →") }}
         </a>
       </div>
     </div>

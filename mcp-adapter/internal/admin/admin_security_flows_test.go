@@ -600,6 +600,7 @@ func TestSettingsTimezonePersistsAndRendersEndToEnd(t *testing.T) {
 		"max_output_bytes":    {"262144"},
 		"max_file_read_bytes": {"1048576"},
 		"max_write_bytes":     {"262144"},
+		"max_diff_bytes":      {"98304"},
 		"activity_retention":  {"5000"},
 		"admin_timezone":      {"America/Mexico_City"},
 	}
@@ -612,6 +613,10 @@ func TestSettingsTimezonePersistsAndRendersEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	diff, err := store.GetSetting(context.Background(), "max_diff_bytes", "")
+	if err != nil || diff != form.Get("max_diff_bytes") {
+		t.Fatalf("stored max_diff_bytes=%q err=%v", diff, err)
+	}
 	if tz != "America/Mexico_City" {
 		t.Fatalf("stored timezone=%q", tz)
 	}
@@ -621,6 +626,7 @@ func TestSettingsTimezonePersistsAndRendersEndToEnd(t *testing.T) {
 	body := rec.Body.String()
 	for _, want := range []string{
 		"Admin Display Time Zone",
+		"Maximum dry-run diff (bytes)",
 		`list="admin-timezones"`,
 		`<datalist id="admin-timezones">`,
 		`<option value="America/Mexico_City">`,
@@ -1068,5 +1074,43 @@ func TestNormalizeGrantCapabilitiesRejectsEmptyAndInvalid(t *testing.T) {
 	}
 	if strings.Join(got, ",") != "read,tasks" {
 		t.Fatalf("normalized capabilities=%v want [read tasks]", got)
+	}
+}
+
+func TestAllPersistedDefaultSettingsHaveWebRepresentation(t *testing.T) {
+	srv, store := setupTestAdminServer(t)
+	ctx := context.Background()
+	settings, err := srv.loadSettingsView(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := store.DB().Query("SELECT key FROM settings ORDER BY key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := settings[key]; !ok {
+			t.Fatalf("Registry setting has no Web view: %s", key)
+		}
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if count != len(settings) {
+		t.Fatalf("settings coverage mismatch: %d registry vs %d web", count, len(settings))
+	}
+	rec := httptest.NewRecorder()
+	srv.handleSettings(rec, adminTestRequest(http.MethodGet, "/settings"))
+	for _, field := range []string{"default_timeout", "max_output_bytes", "max_file_read_bytes", "max_write_bytes", "max_diff_bytes", "activity_retention", "admin_timezone", "admin_language"} {
+		if !strings.Contains(rec.Body.String(), `name="`+field+`"`) {
+			t.Fatalf("missing web input %s", field)
+		}
 	}
 }

@@ -2,11 +2,16 @@ package admin
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"mcp-gateway-adapter/internal/core"
 	"mcp-gateway-adapter/internal/registry"
 )
 
@@ -123,9 +128,9 @@ func TestActivityLiveURLsAndPolling(t *testing.T) {
 	}
 	body = rec.Body.String()
 	for _, want := range []string{
-		"Page 1 of",
+		"Matching the last audit rows only:",
 		"Pause LIVE",
-		`hx-trigger="every 3s"`,
+		`hx-trigger="every 10s"`,
 		`hx-get="/activity?actor=admin&amp;live=1"`,
 		`name="live" value="1"`,
 		`href="/activity?actor=admin"`,
@@ -152,7 +157,7 @@ VALUES
 	}
 
 	rec := httptest.NewRecorder()
-	srv.handleActivity(rec, adminTestRequest(http.MethodGet, "/activity?result=deny"))
+	srv.handleActivity(rec, adminTestRequest(http.MethodGet, "/activity?result=failed"))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("activity returned %d: %s", rec.Code, rec.Body.String())
 	}
@@ -204,7 +209,7 @@ func TestMaintenanceUsesRealContractsAndNoWebRollback(t *testing.T) {
 		t.Fatalf("maintenance still exposes stale contract or web rollback")
 	}
 	for _, want := range []string{
-		"Gateway Core Health",
+		"No diagnostic run requested",
 		"go-sdk",
 		"sudo /home/mcp-gateway/mcp-gateway/install.sh --rollback",
 		"Run Safe Maintenance",
@@ -233,5 +238,129 @@ func TestMaintenanceBackupUsesAuthenticatedAdminActor(t *testing.T) {
 	}
 	if len(items) == 0 || !items[0].Success {
 		t.Fatalf("expected successful backup audited as authenticated admin actor, got %+v", items)
+	}
+}
+
+func TestMaintenanceRendersExactFailedDoctorResultAndCanonicalBackupDirectory(t *testing.T) {
+	srv, _ := setupTestAdminServer(t)
+	dir := srv.cfg.Core.BackupDirectory()
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fixture-backup.db"), []byte("synthetic"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "fixture-backup.db"), filepath.Join(dir, "symlink.db")); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	srv.renderMaintenance(rec, adminTestRequest(http.MethodPost, "/maintenance/doctor"), core.Response{OK: false, Result: map[string]any{"status": "ERROR", "checks": []core.DoctorCheck{{Name: "Target exact fixture", Passed: false, Message: "Failure from this run", Severity: "error", Required: true}}}}, true)
+	body := rec.Body.String()
+	for _, want := range []string{"Target exact fixture", "Failure from this run", "ERROR", "Results of this run", "fixture-backup.db", "integrity not checked here"} {
+		if rec.Code != http.StatusOK || !strings.Contains(body, want) {
+			t.Fatalf("missing %s status=%d body=%s", want, rec.Code, body)
+		}
+	}
+	if strings.Contains(body, "symlink.db") {
+		t.Fatal("symlink presented as backup")
+	}
+}
+
+func TestSystemDisplaysEffectiveConfigAndRemainsAvailableWhenGatewayDisabled(t *testing.T) {
+	srv, store := setupTestAdminServer(t)
+	if err := store.SetSetting(context.Background(), "gateway_enabled", "false"); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	srv.handleSystem(rec, adminTestRequest(http.MethodGet, "/system"))
+	body := rec.Body.String()
+	for _, want := range []string{fmt.Sprintf("sqlite (schema v%d)", registry.SchemaVersion), "127.0.0.1:8080", "testserver", "Service status", "mcp-gateway-admin.service", "Deployment verification", "Not verified"} {
+		if rec.Code != http.StatusOK || !strings.Contains(body, want) {
+			t.Fatalf("missing %s status=%d body=%s", want, rec.Code, body)
+		}
+	}
+}
+
+func TestWebBackupVerificationUsesCanonicalPrivateFile(t *testing.T) {
+	srv, store := setupTestAdminServer(t)
+	ctx := context.Background()
+	// Create an actual SQLite backup of the synthetic Registry.
+	resp := srv.cfg.Core.GatewayBackup(ctx, "fixture", "admin", "")
+	if !resp.OK {
+		t.Fatalf("backup fixture failed %+v", resp)
+	}
+	result := resp.Result.(map[string]any)
+	path := result["backup_path"].(string)
+	name := filepath.Base(path)
+	verify := func(filename string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		srv.handleMaintenanceVerifyBackup(rec, adminPostForm("/maintenance/verify-backup", url.Values{"backup": {filename}}))
+		return rec
+	}
+	rec := verify(name)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "SQLite integrity verified") || !strings.Contains(rec.Body.String(), result["sha256"].(string)) {
+		t.Fatalf("verification failed %d %s", rec.Code, rec.Body.String())
+	}
+	dir := srv.cfg.Core.BackupDirectory()
+	if err := os.Symlink(path, filepath.Join(dir, "link.db")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bad.db"), []byte("not SQLite"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"../registry.db", path, "link.db", "missing.db", ""} {
+		if rec := verify(bad); rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid path accepted %q %d", bad, rec.Code)
+		}
+	}
+	if rec := verify("bad.db"); rec.Code != http.StatusUnprocessableEntity || strings.Contains(rec.Body.String(), "SQLite integrity verified") {
+		t.Fatal("corrupt backup accepted")
+	}
+	if _, err := store.DB().Exec("CREATE TRIGGER reject_verify BEFORE INSERT ON activity WHEN NEW.action='verify_backup' BEGIN SELECT RAISE(ABORT,'audit unavailable'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if rec := verify(name); rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), result["sha256"].(string)) {
+		t.Fatal("verification result disclosed without final audit")
+	}
+}
+
+func TestRecentExecutionSummaryIsOnDemandAndPrivate(t *testing.T) {
+	srv, store := setupTestAdminServer(t)
+	ctx := context.Background()
+	if _, err := store.DB().ExecContext(ctx, `INSERT INTO activity(actor,action,success,detail,error_code,duration_ms) VALUES ('fixture-agent','RUN_COMMAND',0,'private-summary-marker','SSH_TIMEOUT',40)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, lang := range []string{"en", "es", "pt"} {
+		if err := store.SetSetting(ctx, "admin_language", lang); err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		srv.handleActivitySummary(rec, adminTestRequest(http.MethodGet, "/activity/summary"))
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK || !strings.Contains(body, "fixture-agent") || !strings.Contains(body, "p95 40 ms") || strings.Contains(body, "private-summary-marker") || strings.Contains(body, "hx-trigger=\"every") {
+			t.Fatalf("invalid summary for %s: %d %s", lang, rec.Code, body)
+		}
+	}
+}
+
+func TestActivityLiveIsBoundedWithoutHistoricalCount(t *testing.T) {
+	srv, store := setupTestAdminServer(t)
+	ctx := context.Background()
+	if _, err := store.DB().ExecContext(ctx, `INSERT INTO activity(actor,action,success,detail) VALUES ('old-live-fixture','RUN_COMMAND',1,'old-live-marker')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<1000)
+ INSERT INTO activity(actor,action,success,detail) SELECT 'recent-live-fixture','RUN_COMMAND',1,'recent-live-marker' FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	srv.handleActivity(rec, adminTestRequest(http.MethodGet, "/activity?actor=old-live-fixture&live=1"))
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "old-live-marker") || !strings.Contains(rec.Body.String(), "No matching activity in the recent window.") {
+		t.Fatalf("live view not bounded: %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	srv.handleActivity(rec, adminTestRequest(http.MethodGet, "/activity?actor=old-live-fixture"))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "old-live-marker") || !strings.Contains(rec.Body.String(), "Page 1 of 1") {
+		t.Fatalf("full history no longer accessible: %d", rec.Code)
 	}
 }
