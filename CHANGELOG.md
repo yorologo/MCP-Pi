@@ -6,6 +6,7 @@ All notable user-visible changes are documented here. Immutable Git tags/GitHub 
 
 ## 1.7.0
 
+- Preserve non-secret creation form input on validation and storage failures, report failed creation honestly without raw SQL errors, and require an end-to-end browser operator journey with least-privilege access and verified backup.
 - Add structured, correlated MCP error recovery guidance without automatic replay, and preserve stale Activity results with bounded refresh backoff and session-expiry pause.
 - Bound concurrent non-health MCP invocations per Core without queued execution, reduce Activity LIVE to a visible-tab 10-second bounded recent-window refresh, and report actual zram0 allocator usage and availability using Linux mm_stat.
 - Correlate metadata-only command/task intent and terminal audit events, retain outcome after caller cancellation within a bounded audit budget, classify failures and report uncertain audit outcomes without replay. Measure execution phases, enforce configured default timeout and bounded output, report truncation, and distinguish failed activity from explicit denials. Omit search patterns from audit; provide a bounded on-demand recent execution summary in Admin.

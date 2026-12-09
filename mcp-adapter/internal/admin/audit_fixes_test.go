@@ -382,3 +382,36 @@ func TestLiveActivityExpiredSessionDoesNotRedirectFragment(t *testing.T) {
 		t.Fatalf("authenticated fragment unavailable %d", rec.Code)
 	}
 }
+
+func TestCreationFailureRetainsNonSecretFormAndDoesNotReportSuccess(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, action string
+		values             url.Values
+	}{
+		{"target", "/targets/add", "add_target", url.Values{"id": {"test-target"}, "display_name": {"fixture-retry-name"}, "platform": {"linux"}, "host": {"127.0.0.1"}, "user": {"testuser"}, "port": {"22"}, "privilege_policy": {"never"}, "enabled": {"on"}}},
+		{"project", "/projects/add", "add_project", url.Values{"id": {"test-proj"}, "target_id": {"test-target"}, "display_name": {"fixture-retry-name"}, "root": {"/srv/test"}, "read": {"on"}, "enabled": {"on"}}},
+		{"client", "/clients/add", "add_client", url.Values{"id": {"test-client"}, "display_name": {"fixture-retry-name"}, "protocol": {"mcp"}, "enabled": {"on"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, store := setupTestAdminServer(t)
+			rec := httptest.NewRecorder()
+			req := adminPostForm(tc.path, tc.values)
+			switch tc.name {
+			case "target":
+				srv.handleTargetAdd(rec, req)
+			case "project":
+				srv.handleProjectAdd(rec, req)
+			case "client":
+				srv.handleClientAdd(rec, req)
+			}
+			body := rec.Body.String()
+			if rec.Code != http.StatusInternalServerError || !strings.Contains(body, "fixture-retry-name") || !strings.Contains(body, "could not be saved") || strings.Contains(body, "UNIQUE constraint failed") {
+				t.Fatalf("creation failure lost form or exposed internals: status=%d", rec.Code)
+			}
+			var n int
+			if err := store.DB().QueryRow("SELECT count(*) FROM activity WHERE action=? AND success=0 AND error_code='STORE_ERROR'", tc.action).Scan(&n); err != nil || n != 1 {
+				t.Fatalf("failure audit n=%d err=%v", n, err)
+			}
+		})
+	}
+}

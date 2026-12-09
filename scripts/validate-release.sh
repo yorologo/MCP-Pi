@@ -125,6 +125,7 @@ run_profile(){
       grep -Fq "ADMIN_BROWSER_PASS 84 " "$dir/admin-browser.log"
       grep -Fq "ADMIN_LIVE_VISIBILITY_PASS" "$dir/admin-browser.log"
       grep -Fq "ADMIN_LIVE_RECOVERY_PASS" "$dir/admin-browser.log"
+      grep -Fq "ADMIN_OPERATOR_JOURNEY_PASS" "$dir/admin-browser.log"
       grep -Fq -- "--- PASS: TestAdminBrowserSmoke" "$dir/admin-browser.log"
       ;;
   esac

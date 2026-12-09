@@ -14,7 +14,7 @@ async function waitFor(path, selector, language) {
     if (ready) return;
     await sleep(50);
   }
-  throw new Error(`Admin page did not become ready: ${path} / ${selector} / ${language || ""}`);
+  throw new Error(`Admin page did not become ready: ${path} / ${selector} / ${language || ""}; actual: ${await evaluate("location.pathname + ' ' + document.body.innerText.slice(0,800)")}`);
 }
 async function navigate(path,selector,language){
   await call("Page.navigate",{url:origin+path});
@@ -56,6 +56,43 @@ try {
     await sleep(50);
   }
   assert.equal(await evaluate('document.documentElement.outerHTML.includes("browser-fixture-key")'),false);
+  await navigate("/settings","#admin-language","pt");
+  await chooseLanguage("en","/settings");
+  async function submitForm(selector, values, path, expected) {
+    await evaluate(`(()=>{const form=document.querySelector(${JSON.stringify(selector)}); if(!form)throw Error("form missing"); for(const [name,value] of Object.entries(${JSON.stringify(values)})){const field=form.elements.namedItem(name); if(!field)throw Error("missing field "+name); if(field.type==="checkbox")field.checked=value;else field.value=value;field.dispatchEvent(new Event("change",{bubbles:true}));} form.requestSubmit();})()`);
+    await waitFor(path,expected,"en");
+  }
+  const targetForm='form:has(#target-id)';
+  await navigate("/targets/add","#target-id","en");
+  await submitForm(targetForm,{id:"journey-target",display_name:"Journey target",platform:"linux",port:"1",host:"",user:"fixture",privilege_policy:"never"},"/targets/add",'[role="alert"]');
+  assert.equal(await evaluate('document.querySelector("#target-id").value'),"journey-target");
+  assert.equal(await evaluate('document.querySelector("#target-port").value'),"1");
+  await submitForm(targetForm,{host:"127.0.0.1"},"/targets/journey-target/edit","#target-display-name");
+  await navigate("/projects/add","#project-id","en");
+  await submitForm('form:has(#project-id)',{target_id:"journey-target",id:"journey-project",display_name:"Journey project",root:"/srv/fixture",read:true,write:false,enabled:true},"/projects",'a[href="/projects/journey-target/journey-project/edit"]');
+  await navigate("/clients/add","#client-id","en");
+  await submitForm('form:has(#client-id)',{id:"journey-client",display_name:"Journey client",provider:"fixture",protocol:"mcp",enabled:true},"/clients",'a[href="/clients/journey-client/grants"]');
+  await navigate("/clients/journey-client/grants","#grant-form","en");
+  async function checkRead(allowed) {
+    await submitForm('form[action$="/grants/check"]',{target_id:"journey-target",project_id:"journey-project",tool_name:"read_file"},"/clients/journey-client/grants/check",'.font-semibold.'+(allowed?'text-emerald-300':'text-rose-300'));
+    assert.ok(await evaluate(`document.querySelector('form[action$="/grants/check"]').innerText.includes(${JSON.stringify(allowed?"ALLOWED":"DENIED")})`));
+  }
+  await checkRead(false);
+  await navigate("/clients/journey-client/grants","#grant-form","en");
+  await evaluate('document.querySelector("#grant-target").value="journey-target";document.querySelector("#grant-target").dispatchEvent(new Event("change",{bubbles:true}));document.querySelector("#grant-project").value="journey-project";document.querySelector("#capability-read").click();document.querySelector("#grant-form").requestSubmit()');
+  await waitFor("/clients/journey-client/grants",'form[action$="/status"]',"en");
+  await checkRead(true);
+  await navigate("/clients/journey-client/grants",'form[action$="/status"]',"en");
+  await evaluate(`document.querySelector('form[action$="/status"]').requestSubmit()`);
+  await waitFor("/clients/journey-client/grants",'button[role="checkbox"][aria-checked="false"]',"en");
+  await checkRead(false);
+  await navigate("/maintenance",'form[action="/maintenance/backup"]',"en");
+  await evaluate(`document.querySelector('form[action="/maintenance/backup"]').requestSubmit()`);
+  await waitFor("/maintenance",'form[action="/maintenance/verify-backup"]',"en");
+  await evaluate(`document.querySelector('form[action="/maintenance/verify-backup"]').requestSubmit()`);
+  await waitFor("/maintenance/verify-backup","h2.text-emerald-300","en");
+  assert.match(await evaluate("document.body.innerText"),/SQLite integrity verified/);
+  console.log("ADMIN_OPERATOR_JOURNEY_PASS");
   let layouts=0;
   for(const lang of ["en","es","pt"]){
     await navigate("/settings","#admin-language");

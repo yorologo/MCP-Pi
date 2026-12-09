@@ -117,8 +117,12 @@ func parseTargetForm(r *http.Request, targetID string) (registry.Target, error) 
 	if r.Form.Has("adb_serial") || r.Form.Has("adb_enabled") {
 		return target, fmt.Errorf("Use the dedicated Android ADB configuration form")
 	}
-	if target.ID == "" {
-		return target, fmt.Errorf("target id is required")
+	var portErr error
+	if target.Platform != registry.AndroidADBPlatform {
+		target.Port, portErr = parseBoundedFormInt(r, "port", 1, 65535)
+	}
+	if _, err := registry.ValidateStableID(target.ID); err != nil {
+		return target, fmt.Errorf("invalid target id: %w", err)
 	}
 	if target.Platform == registry.AndroidADBPlatform {
 		if target.User != "" && target.User != "shell" {
@@ -134,6 +138,9 @@ func parseTargetForm(r *http.Request, targetID string) (registry.Target, error) 
 	if err := registry.ValidateADBTarget(target); err != nil {
 		return target, err
 	}
+	if portErr != nil {
+		return target, portErr
+	}
 	if target.Host == "" || target.User == "" {
 		return target, fmt.Errorf("host and user are required")
 	}
@@ -142,11 +149,7 @@ func parseTargetForm(r *http.Request, targetID string) (registry.Target, error) 
 	default:
 		return target, fmt.Errorf("unsupported platform %q", r.FormValue("platform"))
 	}
-	port, err := parseBoundedFormInt(r, "port", 1, 65535)
-	target.Port = port
-	if err != nil {
-		return target, err
-	}
+
 	privilegePolicy, err := policy.NormalizePrivilegePolicy(target.PrivilegePolicy)
 	if err != nil {
 		return target, err
@@ -583,12 +586,13 @@ func (s *Server) handleTargetAdd(w http.ResponseWriter, r *http.Request) {
 	activity := s.auditEntry(r, "add_target", target.ID, "", true, "", fmt.Sprintf("Added target '%s'", target.ID))
 	if err := s.cfg.Store.AddTargetAudited(r.Context(), target, activity); err != nil {
 		sess := getSession(r)
-		sess.Flash(fmt.Sprintf("Error creating target: %v", err), "danger")
-		s.render(w, r, "target_form.html", pongo2.Context{
+		s.RecordAudit(r, "add_target", target.ID, "", false, "STORE_ERROR", "Target creation failed", false)
+		sess.Flash("Target could not be saved. Check whether the identifier already exists and review diagnostics.", "danger")
+		s.renderStatus(w, r, "target_form.html", pongo2.Context{
 			"is_edit": false,
 			"target":  target,
 			"section": "targets",
-		})
+		}, http.StatusInternalServerError)
 		return
 	}
 	sess := getSession(r)
@@ -1415,8 +1419,10 @@ func (s *Server) handleProjectAdd(w http.ResponseWriter, r *http.Request) {
 		Enabled:     r.FormValue("enabled") == "on",
 	}
 	sess := getSession(r)
-	if project.TargetID == "" || project.ID == "" || project.Root == "" {
-		sess.Flash("Target, Project ID, and Root are required.", "danger")
+	_, projectIDErr := registry.ValidateStableID(project.ID)
+	_, targetIDErr := registry.ValidateStableID(project.TargetID)
+	if projectIDErr != nil || targetIDErr != nil || project.Root == "" {
+		sess.Flash("A valid Target, Project identifier and Root are required.", "danger")
 		s.renderStatus(w, r, "project_form.html", pongo2.Context{
 			"is_edit": false,
 			"project": project,
@@ -1427,7 +1433,10 @@ func (s *Server) handleProjectAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	s.RecordAudit(r, "add_project_attempt", project.TargetID, project.ID, true, "", fmt.Sprintf("Add project '%s'", project.ID), true)
 	activity := s.auditEntry(r, "add_project", project.TargetID, project.ID, true, "", fmt.Sprintf("Added project '%s'", project.ID))
-	if s.failStoreMutation(w, r, "add_project", project.TargetID, project.ID, s.cfg.Store.AddProjectAudited(r.Context(), project, activity)) {
+	if err := s.cfg.Store.AddProjectAudited(r.Context(), project, activity); err != nil {
+		s.RecordAudit(r, "add_project", project.TargetID, project.ID, false, "STORE_ERROR", "Project creation failed", false)
+		sess.Flash("Project could not be saved. Check the Target, identifier and diagnostics.", "danger")
+		s.renderStatus(w, r, "project_form.html", pongo2.Context{"is_edit": false, "project": project, "targets": targets, "section": "projects"}, http.StatusInternalServerError)
 		return
 	}
 	sess.Flash(fmt.Sprintf("Project '%s' created successfully.", project.ID), "success")
@@ -1712,8 +1721,9 @@ func (s *Server) handleClientAdd(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sess := getSession(r)
-	if client.ID == "" || client.DisplayName == "" {
-		sess.Flash("Client ID and Display Name are required.", "danger")
+	_, clientIDErr := registry.ValidateStableID(client.ID)
+	if clientIDErr != nil || client.DisplayName == "" {
+		sess.Flash("A valid Client identifier and Display Name are required.", "danger")
 		s.renderStatus(w, r, "client_form.html", pongo2.Context{
 			"is_edit": false,
 			"client":  client,
@@ -1733,7 +1743,10 @@ func (s *Server) handleClientAdd(w http.ResponseWriter, r *http.Request) {
 
 	s.RecordAudit(r, "add_client_attempt", "", "", true, "", fmt.Sprintf("Add AI client '%s'", client.ID), true)
 	activity := s.auditEntry(r, "add_client", "", "", true, "", fmt.Sprintf("Added AI client '%s'", client.ID))
-	if s.failStoreMutation(w, r, "add_client", "", "", s.cfg.Store.AddClientAudited(r.Context(), client, activity)) {
+	if err := s.cfg.Store.AddClientAudited(r.Context(), client, activity); err != nil {
+		s.RecordAudit(r, "add_client", "", "", false, "STORE_ERROR", "Client creation failed", false)
+		sess.Flash("Client could not be saved. Check whether the identifier already exists and review diagnostics.", "danger")
+		s.renderStatus(w, r, "client_form.html", pongo2.Context{"is_edit": false, "client": client, "section": "clients"}, http.StatusInternalServerError)
 		return
 	}
 	sess.Flash(fmt.Sprintf("Client '%s' registered.", client.ID), "success")

@@ -17,7 +17,7 @@ func TestAdminBrowserSmoke(t *testing.T) {
 		t.Skip("explicit browser profile required")
 	}
 	srv, store := setupTestAdminServer(t)
-	if _, err := store.DB().Exec("UPDATE admin_users SET enabled=0"); err != nil {
+	if _, err := store.DB().Exec("DELETE FROM grants; DELETE FROM projects; DELETE FROM targets; DELETE FROM ai_clients; UPDATE admin_users SET enabled=0"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(srv.cfg.BootstrapTokenFile, []byte("browser-fixture-token\n"), 0600); err != nil {
@@ -33,7 +33,7 @@ func TestAdminBrowserSmoke(t *testing.T) {
 	}
 	cmd := exec.CommandContext(ctx, "node", script, debugger, server.URL)
 	output, err := cmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(output), "ADMIN_BROWSER_PASS 84 ") || !strings.Contains(string(output), "ADMIN_LIVE_VISIBILITY_PASS") || !strings.Contains(string(output), "ADMIN_LIVE_RECOVERY_PASS") {
+	if err != nil || !strings.Contains(string(output), "ADMIN_BROWSER_PASS 84 ") || !strings.Contains(string(output), "ADMIN_LIVE_VISIBILITY_PASS") || !strings.Contains(string(output), "ADMIN_LIVE_RECOVERY_PASS") || !strings.Contains(string(output), "ADMIN_OPERATOR_JOURNEY_PASS") {
 		t.Fatalf("browser acceptance failed: %v\n%s", err, output)
 	}
 	t.Log(strings.TrimSpace(string(output)))
@@ -45,4 +45,21 @@ func TestAdminBrowserSmoke(t *testing.T) {
 	if err != nil || lang != "pt" {
 		t.Fatal("browser language choice not persisted")
 	}
+	target, err := store.GetTarget(ctx, "journey-target", true)
+	if err != nil || target.Port != 1 || target.PrivilegePolicy != "never" {
+		t.Fatalf("browser Target not persisted: %v", err)
+	}
+	project, err := store.GetProject(ctx, "journey-target", "journey-project", true)
+	if err != nil || !project.Read || project.Write {
+		t.Fatalf("browser Project not least-privilege: %v", err)
+	}
+	grants, err := store.ListGrants(ctx, "journey-client")
+	if err != nil || len(grants) != 1 || grants[0].Capability != "read" || grants[0].Enabled {
+		t.Fatalf("browser grant revoke not persisted: %v", err)
+	}
+	var n int
+	if err := store.DB().QueryRowContext(ctx, "SELECT count(*) FROM activity WHERE action='verify_backup' AND success=1").Scan(&n); err != nil || n != 1 {
+		t.Fatalf("browser backup verification audit n=%d err=%v", n, err)
+	}
+
 }
