@@ -487,6 +487,12 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sess := getSession(r)
 		if sess.Username == "" {
+			// A background activity refresh must not swap the login page into
+			// the current view or disguise an expired session as a success.
+			if r.Method == http.MethodGet && r.URL.Path == "/activity" && r.URL.Query().Get("live") == "1" && r.Header.Get("HX-Request") == "true" {
+				http.Error(w, "Authentication required.", http.StatusUnauthorized)
+				return
+			}
 			nextURL := r.URL.RequestURI()
 			http.Redirect(w, r, URLFor("auth.login", nextURL), http.StatusFound)
 			return

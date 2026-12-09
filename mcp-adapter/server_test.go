@@ -948,3 +948,53 @@ func TestMiniServerIdentity(t *testing.T) {
 		t.Fatal("Mini icon metadata differs from canonical asset")
 	}
 }
+
+func TestAdapterFailureEnvelopeIsStructuredAndSanitized(t *testing.T) {
+	state := NewAdapterState()
+	state.SetReady(false, "private-fixture-diagnostic", nil)
+	handler := makeToolHandler("health", getTestBridgeConfig(t), state)
+	result, err := handler(context.Background(), nil)
+	if err != nil || result == nil || !result.IsError {
+		t.Fatalf("expected tool-level failure: %v", err)
+	}
+	raw := result.Content[0].(*mcp.TextContent).Text
+	if strings.Contains(raw, "private-fixture-diagnostic") {
+		t.Fatal("internal diagnostic disclosed")
+	}
+	var text map[string]any
+	if err := json.Unmarshal([]byte(raw), &text); err != nil {
+		t.Fatal(err)
+	}
+	requestID, _ := text["request_id"].(string)
+	structured, ok := result.StructuredContent.(map[string]any)
+	if !ok || structured["request_id"] != text["request_id"] || !strings.HasPrefix(requestID, "req-") {
+		t.Fatal("missing correlation")
+	}
+	e := structured["error"].(map[string]any)
+	if e["code"] != "ADAPTER_NOT_READY" || e["recovery"].(map[string]any)["operation_state"] != "not_started" {
+		t.Fatalf("wrong recovery %#v", e)
+	}
+}
+
+func TestBridgePreDispatchFailureIsNotProtocolError(t *testing.T) {
+	for _, tc := range []struct {
+		bridge     *BridgeConfig
+		args, code string
+	}{
+		{nil, "{}", "CORE_UNAVAILABLE"},
+		{getTestBridgeConfig(t), "[1]", "INVALID_ARGUMENTS"},
+	} {
+		raw, isErr, err := tc.bridge.CallBridge(context.Background(), "health", []byte(tc.args), "req-bridge-fixture")
+		if err != nil || !isErr {
+			t.Fatalf("wrong bridge error %v", err)
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		body := decoded["error"].(map[string]any)
+		if body["code"] != tc.code || decoded["request_id"] != "req-bridge-fixture" || body["recovery"].(map[string]any)["operation_state"] != "not_started" {
+			t.Fatalf("bad response %#v", decoded)
+		}
+	}
+}

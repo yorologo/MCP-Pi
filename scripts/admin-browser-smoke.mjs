@@ -89,6 +89,22 @@ try {
   }
   await evaluate('delete document.hidden');
   console.log("ADMIN_LIVE_VISIBILITY_PASS");
+  // Expire only the disposable fixture's session, then use the actual
+  // background request. Its last good table must remain visible.
+  await sleep(350);
+  await call("Network.clearBrowserCookies");
+  await evaluate('window.fixturePoll()');
+  for(let attempt=0;attempt<60;attempt++){
+    if(await evaluate('document.querySelector("#activity-results")?.dataset.refreshPaused==="true" && !document.querySelector("#activity-refresh-warning").hidden'))break;
+    if(attempt===59)throw new Error("expired Activity session was not surfaced");
+    await sleep(50);
+  }
+  assert.equal(await evaluate('!!document.querySelector("#activity-results table")'),true);
+  const sends=await evaluate("window.fixturePollSends");
+  await evaluate('window.fixturePoll()');
+  await sleep(200);
+  assert.equal(await evaluate("window.fixturePollSends"),sends,"expired session must pause polling");
+  console.log("ADMIN_LIVE_RECOVERY_PASS");
   assert.deepEqual(exceptions,[]);
   console.log(`ADMIN_BROWSER_PASS ${layouts} page/width/language combinations; setup, language persistence, write-only tunnel form.`);
 } finally {

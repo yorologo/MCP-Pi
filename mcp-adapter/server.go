@@ -132,16 +132,20 @@ func (b *BridgeConfig) CheckBridgeCompatibility(_ context.Context) (*BridgeVersi
 // CallBridge invokes the in-process Go Core. The legacy method name remains
 // internal only; there is no external bridge process.
 func (b *BridgeConfig) CallBridge(ctx context.Context, toolName string, argsJSON []byte, requestID string) ([]byte, bool, error) {
+	fail := func(code, message string) ([]byte, bool, error) {
+		raw, err := json.Marshal(core.ToolFailure(toolName, code, message, requestID, true))
+		return raw, true, err
+	}
 	c, err := b.requireCore()
 	if err != nil {
-		return nil, true, err
+		return fail("CORE_UNAVAILABLE", "Gateway core is unavailable.")
 	}
 	if len(argsJSON) == 0 {
 		argsJSON = []byte("{}")
 	}
 	var args map[string]any
 	if err := json.Unmarshal(argsJSON, &args); err != nil {
-		return nil, true, fmt.Errorf("invalid tool arguments JSON: %w", err)
+		return fail("INVALID_ARGUMENTS", "Tool arguments must be a JSON object.")
 	}
 	resp := c.Invoke(ctx, core.Invocation{
 		ClientID:  b.ClientID,
@@ -387,43 +391,25 @@ func syncServerTools(server *mcp.Server, bridge *BridgeConfig, state *AdapterSta
 
 func makeToolHandler(toolName string, bridge *BridgeConfig, state *AdapterState) mcp.ToolHandler {
 	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if bridge != nil && bridge.ClientID == "NONE" {
-			errJSON, _ := json.Marshal(map[string]any{
-				"ok":   false,
-				"tool": toolName,
-				"error": map[string]any{
-					"code":    "ANONYMOUS_CLIENT_DENIED",
-					"message": "Anonymous callers are not authorized to call tools",
-				},
-			})
-			return &mcp.CallToolResult{
-				IsError: true,
-				Content: []mcp.Content{
-					&mcp.TextContent{Text: string(errJSON)},
-				},
-			}, nil
-		}
-
-		if state != nil && !state.IsReady() {
-			_, notReadyMsg, _ := state.GetStatus()
-			errJSON, _ := json.Marshal(map[string]any{
-				"ok":   false,
-				"tool": toolName,
-				"error": map[string]any{
-					"code":    "ADAPTER_NOT_READY",
-					"message": notReadyMsg,
-				},
-			})
-			return &mcp.CallToolResult{
-				IsError: true,
-				Content: []mcp.Content{
-					&mcp.TextContent{Text: string(errJSON)},
-				},
-			}, nil
-		}
-
-		rawArgs := req.Params.Arguments
 		reqID := generateRequestID()
+		failure := func(code, message string, notStarted bool) (*mcp.CallToolResult, error) {
+			structured := core.ToolFailure(toolName, code, message, reqID, notStarted)
+			raw, err := json.Marshal(structured)
+			if err != nil {
+				return nil, err
+			}
+			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}, StructuredContent: structured}, nil
+		}
+		if bridge != nil && bridge.ClientID == "NONE" {
+			return failure("ANONYMOUS_CLIENT_DENIED", "Anonymous callers are not authorized to call tools", true)
+		}
+		if state != nil && !state.IsReady() {
+			return failure("ADAPTER_NOT_READY", "Gateway is not ready. Check readiness and administrator diagnostics.", true)
+		}
+		if req == nil || req.Params == nil {
+			return failure("INVALID_ARGUMENTS", "Tool arguments are missing.", true)
+		}
+		rawArgs := req.Params.Arguments
 
 		// Interactive lifecycle tools must leave response time within the
 		// transport's 60-second write deadline. The scheduled CLI is separate.
@@ -434,11 +420,13 @@ func makeToolHandler(toolName string, bridge *BridgeConfig, state *AdapterState)
 		}
 		outBytes, isErr, err := bridge.CallBridge(ctx, toolName, rawArgs, reqID)
 		if err != nil {
-			return nil, err
+			return failure("INTERNAL_ERROR", "Tool result could not be produced. Verify operation state before retrying.", false)
 		}
 
 		var structured map[string]any
-		_ = json.Unmarshal(outBytes, &structured)
+		if err := json.Unmarshal(outBytes, &structured); err != nil || structured == nil {
+			return failure("INTERNAL_ERROR", "Tool result could not be decoded. Verify operation state before retrying.", false)
+		}
 
 		return &mcp.CallToolResult{
 			IsError: isErr,

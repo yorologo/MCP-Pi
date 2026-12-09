@@ -6,6 +6,7 @@ All notable user-visible changes are documented here. Immutable Git tags/GitHub 
 
 ## 1.7.0
 
+- Add structured, correlated MCP error recovery guidance without automatic replay, and preserve stale Activity results with bounded refresh backoff and session-expiry pause.
 - Bound concurrent non-health MCP invocations per Core without queued execution, reduce Activity LIVE to a visible-tab 10-second bounded recent-window refresh, and report actual zram0 allocator usage and availability using Linux mm_stat.
 - Correlate metadata-only command/task intent and terminal audit events, retain outcome after caller cancellation within a bounded audit budget, classify failures and report uncertain audit outcomes without replay. Measure execution phases, enforce configured default timeout and bounded output, report truncation, and distinguish failed activity from explicit denials. Omit search patterns from audit; provide a bounded on-demand recent execution summary in Admin.
 - Add persistent English, Spanish and Portuguese Admin localization, including first setup and login, and a real Admin browser gate across responsive layouts. Add confidential, reauthenticated, audited write-only ChatGPT tunnel configuration with stale-form protection, private atomic file replacement, readback and compensating restoration. Reuse packaged tunnel defaults before private overrides so first-time Web setup needs only provider credentials. No service activation or provider acceptance is implied.

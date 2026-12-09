@@ -23,7 +23,12 @@ type Invocation struct {
 // Invoke is the in-process MCP tool dispatch boundary.
 // It preserves bridge authorization precedence and dispatches only tools that
 // have already demonstrated Go parity. Unported tools fail closed.
-func (c *Core) Invoke(ctx context.Context, invocation Invocation, toolName string, args map[string]any) map[string]any {
+func (c *Core) Invoke(ctx context.Context, invocation Invocation, toolName string, args map[string]any) (out map[string]any) {
+	defer func() {
+		if out != nil && out["ok"] == false && invocation.RequestID != "" {
+			out["request_id"] = invocation.RequestID
+		}
+	}()
 	if args == nil {
 		args = map[string]any{}
 	}
@@ -41,7 +46,7 @@ func (c *Core) Invoke(ctx context.Context, invocation Invocation, toolName strin
 
 	decision, err := c.Authorize(ctx, clientID, targetID, projectID, toolName, false)
 	if err != nil {
-		return directError(toolName, "CORE_INIT_ERROR", "Failed to initialize gateway core: "+err.Error())
+		return directError(toolName, "CORE_INIT_ERROR", "Gateway authorization is unavailable. Check gateway readiness and Registry health.")
 	}
 	if !decision.Allowed {
 		message := decision.Reason
@@ -63,11 +68,7 @@ func (c *Core) Invoke(ctx context.Context, invocation Invocation, toolName strin
 		case c.invocationSlots <- struct{}{}:
 			defer func() { <-c.invocationSlots }()
 		default:
-			response := directError(toolName, "GATEWAY_BUSY", "Concurrent MCP operation limit reached. No operation was started. Retry after another operation finishes.")
-			if invocation.RequestID != "" {
-				response["request_id"] = invocation.RequestID
-			}
-			return response
+			return directError(toolName, "GATEWAY_BUSY", "Concurrent MCP operation limit reached. No operation was started. Retry after another operation finishes.")
 		}
 		if ctx.Err() != nil {
 			return directError(toolName, "REQUEST_CANCELLED", "Request cancelled before execution.")
@@ -414,14 +415,7 @@ func argTruthy(value any) bool {
 }
 
 func directError(tool, code, message string) map[string]any {
-	return map[string]any{
-		"ok":   false,
-		"tool": tool,
-		"error": map[string]any{
-			"code":    code,
-			"message": message,
-		},
-	}
+	return ToolFailure(tool, code, message, "", true)
 }
 
 func responseMap(response Response) map[string]any {
@@ -434,10 +428,7 @@ func responseMap(response Response) map[string]any {
 		out["result"] = response.Result
 	}
 	if response.Error != nil {
-		out["error"] = map[string]any{
-			"code":    response.Error.Code,
-			"message": response.Error.Message,
-		}
+		out["error"] = errorDetails(response.Error.Code, response.Error.Message, false)
 	}
 	if response.RequestID != "" {
 		out["request_id"] = response.RequestID

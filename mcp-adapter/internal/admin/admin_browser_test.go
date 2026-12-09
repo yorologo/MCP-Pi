@@ -33,7 +33,7 @@ func TestAdminBrowserSmoke(t *testing.T) {
 	}
 	cmd := exec.CommandContext(ctx, "node", script, debugger, server.URL)
 	output, err := cmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(output), "ADMIN_BROWSER_PASS 84 ") || !strings.Contains(string(output), "ADMIN_LIVE_VISIBILITY_PASS") {
+	if err != nil || !strings.Contains(string(output), "ADMIN_BROWSER_PASS 84 ") || !strings.Contains(string(output), "ADMIN_LIVE_VISIBILITY_PASS") || !strings.Contains(string(output), "ADMIN_LIVE_RECOVERY_PASS") {
 		t.Fatalf("browser acceptance failed: %v\n%s", err, output)
 	}
 	t.Log(strings.TrimSpace(string(output)))

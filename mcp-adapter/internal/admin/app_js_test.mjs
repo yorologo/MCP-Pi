@@ -164,3 +164,27 @@ assert.equal(prevented,2,'other requests are not cancelled');
 document.hidden=false;
 listeners['htmx:beforeRequest'](pollEvent());
 assert.equal(prevented,2,'visible activity refresh allowed');
+
+// A failed background read leaves the last result in place and delays polling.
+// Session expiration stops automatic requests until the user reloads.
+const warning = {hidden:true,querySelector:()=>warningText};
+const warningText = {textContent:''};
+const liveNode = {dataset:{activityLive:'true',staleMessage:'stale',authMessage:'expired'},querySelector:()=>warning};
+const liveEvent = status=>({detail:{elt:liveNode,xhr:{status}},preventDefault:()=>prevented++});
+listeners['htmx:sendError'](liveEvent(0));
+assert.equal(warning.hidden,false);
+assert.equal(warningText.textContent,'stale');
+assert.ok(Number(liveNode.dataset.refreshAfter)>Date.now());
+let previousPrevented=prevented;
+listeners['htmx:beforeRequest'](liveEvent(0));
+assert.equal(prevented,previousPrevented+1);
+liveNode.dataset.refreshAfter='0';
+previousPrevented=prevented;
+listeners['htmx:beforeRequest'](liveEvent(0));
+assert.equal(prevented,previousPrevented);
+listeners['htmx:responseError'](liveEvent(401));
+assert.equal(warningText.textContent,'expired');
+assert.equal(liveNode.dataset.refreshPaused,'true');
+liveNode.dataset.refreshAfter='0';
+listeners['htmx:beforeRequest'](liveEvent(0));
+assert.equal(prevented,previousPrevented+1);

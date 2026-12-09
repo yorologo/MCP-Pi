@@ -124,6 +124,7 @@ run_profile(){
       (cd mcp-adapter && MCP_ADMIN_BROWSER_CDP="http://127.0.0.1:$port" go test -count=1 -v -run '^TestAdminBrowserSmoke$' ./internal/admin) | tee "$dir/admin-browser.log"
       grep -Fq "ADMIN_BROWSER_PASS 84 " "$dir/admin-browser.log"
       grep -Fq "ADMIN_LIVE_VISIBILITY_PASS" "$dir/admin-browser.log"
+      grep -Fq "ADMIN_LIVE_RECOVERY_PASS" "$dir/admin-browser.log"
       grep -Fq -- "--- PASS: TestAdminBrowserSmoke" "$dir/admin-browser.log"
       ;;
   esac

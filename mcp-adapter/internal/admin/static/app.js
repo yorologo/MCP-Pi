@@ -340,11 +340,46 @@ if (typeof globalThis !== 'undefined') {
   globalThis.MCPGrantUI = { applyGrantPreset, isHighImpactGrantSelection, summarizeGrantAccess };
 }
 
-// Cancel only background Activity polling, not manual actions or other HTMX
-// requests. The document-level listener survives outerHTML replacements.
+// Keep the last successful read-only Activity results visible and explicitly
+// marked stale. Never replay a mutation, and stop polling on expired auth.
+function activityPollElement(event) {
+  const el = event.detail?.elt;
+  return el?.dataset?.activityLive === 'true' ? el : null;
+}
 document.addEventListener('htmx:beforeRequest', event => {
-  if (document.hidden && event.detail?.elt?.dataset?.activityLive === 'true') {
+  const el = activityPollElement(event);
+  if (el && (document.hidden || el.dataset.refreshPaused === 'true' ||
+      Date.now() < Number(el.dataset.refreshAfter || 0))) {
     event.preventDefault();
+  }
+});
+function activityRefreshFailed(event) {
+  const el = activityPollElement(event);
+  if (!el) return;
+  const status = event.detail?.xhr?.status;
+  const expired = status === 401 || status === 403;
+  if (expired) el.dataset.refreshPaused = 'true';
+  // One bounded pause; no new timer or retry queue.
+  el.dataset.refreshAfter = String(Date.now() + 30000);
+  const warning = el.querySelector('[id="activity-refresh-warning"]');
+  const message = warning?.querySelector('[data-refresh-message]');
+  if (warning && message) {
+    message.textContent = expired ? el.dataset.authMessage : el.dataset.staleMessage;
+    warning.hidden = false;
+  }
+}
+for (const name of ['htmx:responseError', 'htmx:sendError', 'htmx:timeout', 'htmx:swapError']) {
+  document.addEventListener(name, activityRefreshFailed);
+}
+// The successful outerHTML swap replaces the warning and retry state together
+// with the data. Do not mark stale data fresh merely because HTTP returned 200.
+document.addEventListener('htmx:beforeSwap', event => {
+  const el = activityPollElement(event);
+  if (!el || !event.detail.shouldSwap) return;
+  const response = new DOMParser().parseFromString(event.detail.serverResponse || '', 'text/html');
+  if (!response.querySelector('#activity-results[data-activity-live="true"]')) {
+    event.detail.shouldSwap = false;
+    activityRefreshFailed(event);
   }
 });
 

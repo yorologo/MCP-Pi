@@ -364,3 +364,21 @@ func TestActivityLiveIsBoundedWithoutHistoricalCount(t *testing.T) {
 		t.Fatalf("full history no longer accessible: %d", rec.Code)
 	}
 }
+
+func TestLiveActivityExpiredSessionDoesNotRedirectFragment(t *testing.T) {
+	srv, _ := setupTestAdminServer(t)
+	f := &adminHTTPFixture{srv: srv}
+	rec := f.request(http.MethodGet, "/activity?live=1", nil, "127.0.0.1:43210", map[string]string{"HX-Request": "true"})
+	if rec.Code != http.StatusUnauthorized || rec.Header().Get("Location") != "" {
+		t.Fatalf("expired fragment status=%d", rec.Code)
+	}
+	rec = f.local(http.MethodGet, "/activity?live=1", nil)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("ordinary navigation did not redirect %d", rec.Code)
+	}
+	f.login(t, "testpass")
+	rec = f.request(http.MethodGet, "/activity?live=1", nil, "127.0.0.1:43210", map[string]string{"HX-Request": "true"})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "activity-refresh-warning") {
+		t.Fatalf("authenticated fragment unavailable %d", rec.Code)
+	}
+}

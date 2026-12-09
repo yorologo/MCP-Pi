@@ -1,0 +1,61 @@
+package core
+
+// ToolFailure is the common MCP error envelope. notStarted is evidence from
+// the dispatch boundary, not an inference from a transport error code.
+// Recovery advice is advisory only; it never authorizes or executes a retry.
+func ToolFailure(tool, code, message, requestID string, notStarted bool) map[string]any {
+	out := map[string]any{"ok": false, "tool": tool, "error": errorDetails(code, message, notStarted)}
+	if requestID != "" {
+		out["request_id"] = requestID
+	}
+	return out
+}
+
+func errorDetails(code, message string, notStarted bool) map[string]any {
+	state, action, guidance := "unknown", "verify_state", "Verify the operation and current state before repeating it. Use the request ID for diagnosis."
+	if notStarted {
+		state = "not_started"
+		action = "diagnose"
+		guidance = "Review the error and gateway readiness before submitting a new request."
+	}
+	switch code {
+	case "GATEWAY_BUSY":
+		if notStarted {
+			action = "retry_after_capacity"
+			guidance = "Wait for an admitted operation to finish, then submit a new authorized request. Do not loop aggressively."
+		}
+	case "INVALID_ARGUMENTS", "INVALID_EXECUTION_LIMIT", "INVALID_PATH":
+		if notStarted {
+			action = "correct_request"
+			guidance = "Review the tool schema and supplied arguments before submitting a corrected request."
+		}
+	case "TOOL_NOT_ALLOWED", "ANONYMOUS_CLIENT_DENIED", "GATEWAY_DISABLED", "TOOL_NOT_IMPLEMENTED":
+		if notStarted {
+			action = "check_access"
+			guidance = "Check the authorized tool catalog, effective access and administrator settings. Do not bypass access controls."
+		}
+	case "ADAPTER_NOT_READY", "CORE_INIT_ERROR", "CORE_UNAVAILABLE":
+		if notStarted {
+			action = "check_readiness"
+			guidance = "Check gateway readiness and diagnostics before trying again."
+		}
+	case "REQUEST_CANCELLED":
+		if notStarted {
+			action = "review_cancellation"
+			guidance = "The operation was not started. Submit a new request only if it is still needed."
+		}
+	case "COMMAND_EXIT_NONZERO", "TASK_EXIT_NONZERO":
+		action = "inspect_result"
+		guidance = "Inspect the returned exit status and output; partial changes may already exist. Do not repeat blindly."
+	case "PATH_NOT_FOUND":
+		action = "check_target"
+		guidance = "Check target reachability and the authorized project path. A connection failure may also prevent path resolution. Verify state before repeating."
+	case "SSH_TIMEOUT", "SSH_CANCELLED":
+		action = "verify_state"
+		guidance = "Local waiting ended; remote completion is not confirmed. Verify remote state before repeating."
+	case "AUDIT_UNAVAILABLE":
+		action = "verify_state"
+		guidance = "Audit evidence is unavailable. Check gateway diagnostics and remote state before repeating."
+	}
+	return map[string]any{"code": code, "message": message, "recovery": map[string]any{"operation_state": state, "action": action, "guidance": guidance}}
+}

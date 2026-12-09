@@ -64,12 +64,21 @@
        {% if live %}
        hx-get="{{ live_url }}"
        data-activity-live="true"
+       data-stale-message="{{ tr("Refresh failed. Showing the last successful results. Automatic refresh will retry after a short pause.") }}"
+       data-auth-message="{{ tr("Session expired. Automatic refresh is paused. Refresh the page to sign in again.") }}"
+       hx-request='{"timeout":5000}'
        hx-trigger="every 10s"
        hx-select="#activity-results"
        hx-target="#activity-results"
        hx-swap="outerHTML show:none"
        hx-sync="this:drop"
        {% endif %}>
+    {% if live %}
+    <div id="activity-refresh-warning" hidden role="status" class="rounded-xl border border-amber-800 bg-amber-950 p-3 text-sm text-amber-200">
+      <span data-refresh-message></span>
+      <a class="ml-2 underline" href="{{ live_url }}">{{ tr("Refresh page") }}</a>
+    </div>
+    {% endif %}
     <p class="text-sm text-slate-400">
       {% if live %}
         <span class="text-emerald-300">{{ tr("LIVE") }}</span> · {{ shown }} {{ tr("shown") }} · {{ tr("Matching the last audit rows only:") }} {{ recent_limit }}.
