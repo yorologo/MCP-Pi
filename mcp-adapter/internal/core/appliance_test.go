@@ -132,7 +132,7 @@ func TestLoadDeploymentProvenanceFromRuntime(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(runtimeDir, ".deployment.json"), []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got := loadDeploymentProvenance()
+	got := loadDeploymentProvenance(context.Background())
 	if got["available"] != true || got["commit"] != "abc123" || got["branch"] != "develop" || got["verified"] != true {
 		t.Fatalf("unexpected deployment provenance: %#v", got)
 	}
@@ -158,7 +158,7 @@ func TestLoadDeploymentProvenanceRejectsStaleAcceptedRecord(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(runtimeDir, ".deployment.json"), []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got := loadDeploymentProvenance()
+	got := loadDeploymentProvenance(context.Background())
 	if got["recorded_verified"] != true || got["verified"] != false {
 		t.Fatalf("stale accepted record must not verify live: %#v", got)
 	}
@@ -167,9 +167,41 @@ func TestLoadDeploymentProvenanceRejectsStaleAcceptedRecord(t *testing.T) {
 	}
 }
 
+func TestLoadDeploymentProvenanceBudgetDoesNotReuseRecordedPass(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("MCP_GATEWAY_HOME", home)
+	dir := filepath.Join(home, "mcp-gateway")
+	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("synthetic-runtime")
+	sum := sha256.Sum256(payload)
+	for name, data := range map[string][]byte{
+		"bin/mcp-gateway-adapter": payload,
+		".deployed-git-sha":       []byte("fixture\n"),
+		".deployment.json":        []byte(fmt.Sprintf(`{"commit":"fixture","adapter_sha256":%q,"runtime":"go-only","verified":true}`, hex.EncodeToString(sum[:]))),
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	got := loadDeploymentProvenance(ctx)
+	if got["recorded_verified"] != true || got["verified"] != false || got["live_adapter_sha256"] != nil {
+		t.Fatalf("cancelled observation misrepresented as current verification: %#v", got)
+	}
+	if !strings.Contains(fmt.Sprint(got["verification_message"]), "budget exhausted") {
+		t.Fatalf("missing budget diagnostic: %#v", got)
+	}
+	if n, err := (deploymentContextReader{ctx: ctx, reader: strings.NewReader("fixture")}).Read(make([]byte, 8)); n != 0 || err != context.Canceled {
+		t.Fatalf("cancelled reader n=%d err=%v", n, err)
+	}
+}
+
 func TestLoadDeploymentProvenanceMissing(t *testing.T) {
 	t.Setenv("MCP_GATEWAY_HOME", t.TempDir())
-	got := loadDeploymentProvenance()
+	got := loadDeploymentProvenance(context.Background())
 	if got["available"] != false {
 		t.Fatalf("missing deployment provenance must be unavailable: %#v", got)
 	}

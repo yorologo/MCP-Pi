@@ -24,6 +24,9 @@
   {% else %}
   <section class="card space-y-3 p-4 sm:p-5">
     <h2 class="text-base font-semibold text-white">{{ tr("Live appliance observations") }}</h2>
+    {% if observation.observation_budget_exhausted %}
+    <p role="status" class="text-sm text-amber-300">{{ tr("Observation time budget exhausted. Some live checks are incomplete; unknown does not mean healthy.") }}</p>
+    {% endif %}
     <dl class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
       <div><dt class="text-slate-400">{{ tr("Uptime (seconds)") }}</dt><dd>{{ observation.uptime_seconds }}</dd></div>
       <div><dt class="text-slate-400">{{ tr("CPU load (1 / 5 / 15 min)") }}</dt><dd>{{ observation.cpu_load.get('1m') }} / {{ observation.cpu_load.get('5m') }} / {{ observation.cpu_load.get('15m') }}</dd></div>

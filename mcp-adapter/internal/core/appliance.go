@@ -108,12 +108,14 @@ func (c *Core) GatewayStatus(ctx context.Context, requestID string) Response {
 	}
 
 	durMS := time.Since(started).Milliseconds()
-	_ = c.store.RecordActivity(ctx, registry.Activity{
+	auditCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	_ = c.store.RecordActivity(auditCtx, registry.Activity{
 		Actor:      "system",
 		Action:     "STATUS_CHECK",
 		DurationMS: &durMS,
 		Success:    true,
-		Detail:     mustJSON(map[string]any{"tool": "gateway_status"}),
+		Detail:     mustJSON(map[string]any{"tool": "gateway_status", "request_id": requestID}),
 	})
 
 	return successResponse("gateway_status", res, requestID, "", "", started)
@@ -123,6 +125,23 @@ func (c *Core) GatewayStatus(ctx context.Context, requestID string) Response {
 // and the already-authorized GatewayStatus path. It does not write Activity
 // or require the gateway kill switch to be open.
 func (c *Core) ApplianceSnapshot(ctx context.Context) (map[string]any, error) {
+	// Required Registry observations must succeed before optional hardware probes.
+	registryCtx, cancelRegistry := context.WithTimeout(ctx, 2*time.Second)
+	writesEnabled, err := c.boolSetting(registryCtx, "writes_enabled", false)
+	if err != nil {
+		cancelRegistry()
+		return nil, fmt.Errorf("read writes_enabled: %w", err)
+	}
+	targetCount, err := c.store.TargetCount(registryCtx)
+	cancelRegistry()
+	if err != nil {
+		return nil, fmt.Errorf("Failed to count configured targets: %w", err)
+	}
+
+	// A shared budget prevents independently bounded optional probes from
+	// accumulating latency. Unknown observations must remain unknown.
+	probeCtx, cancelProbes := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelProbes()
 	uptimeSec := getUptimeSeconds()
 	load1, load5, load15 := getCPULoad()
 	mem := getMemoryInfo()
@@ -133,16 +152,9 @@ func (c *Core) ApplianceSnapshot(ctx context.Context) (map[string]any, error) {
 	}
 	storage := getDiskInfo("/")
 	tempC := getTemperature()
-	throttled := getThrottled(ctx)
-	services := getServiceStates(ctx, ApplianceObservedServiceUnits())
-	writesEnabled, err := c.boolSetting(ctx, "writes_enabled", false)
-	if err != nil {
-		return nil, fmt.Errorf("read writes_enabled: %w", err)
-	}
-	targetCount, err := c.store.TargetCount(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("Failed to count configured targets: %w", err)
-	}
+	throttled := getThrottled(probeCtx)
+	services := getServiceStates(probeCtx, ApplianceObservedServiceUnits())
+	deployment := loadDeploymentProvenance(probeCtx)
 
 	dbPath := c.dbPath()
 	var dbSize int64
@@ -160,14 +172,15 @@ func (c *Core) ApplianceSnapshot(ctx context.Context) (map[string]any, error) {
 			"5m":  round2(load5),
 			"15m": round2(load15),
 		},
-		"memory":        mem,
-		"zram_used_mb":  zramUsedMB,
-		"zram":          zram,
-		"storage":       storage,
-		"temperature_c": tempC,
-		"throttled":     throttled,
-		"services":      services,
-		"deployment":    loadDeploymentProvenance(),
+		"memory":                       mem,
+		"zram_used_mb":                 zramUsedMB,
+		"zram":                         zram,
+		"storage":                      storage,
+		"temperature_c":                tempC,
+		"throttled":                    throttled,
+		"services":                     services,
+		"deployment":                   deployment,
+		"observation_budget_exhausted": probeCtx.Err() != nil,
 		"database": map[string]any{
 			"path":           dbPath,
 			"size_bytes":     dbSize,
@@ -1352,7 +1365,21 @@ func getSecurityUpdatesStatus() string {
 	return "unattended-upgrades not installed"
 }
 
-func loadDeploymentProvenance() map[string]any {
+// Check cancellation between reads of the root-owned runtime binary; never
+// infer a valid digest from an interrupted read or an earlier verification.
+type deploymentContextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r deploymentContextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(p)
+}
+
+func loadDeploymentProvenance(ctx context.Context) map[string]any {
 	home := os.Getenv("MCP_GATEWAY_HOME")
 	if home == "" {
 		home = "/home/mcp-gateway"
@@ -1392,14 +1419,22 @@ func loadDeploymentProvenance() map[string]any {
 			return out
 		}
 
+		if ctx.Err() != nil {
+			out["verification_message"] = "deployment verification budget exhausted; live adapter not verified"
+			return out
+		}
 		adapter, err := os.Open(filepath.Join(runtimeDir, "bin", "mcp-gateway-adapter"))
 		if err != nil {
 			out["verification_message"] = "live adapter is unavailable"
 			return out
 		}
 		hash := sha256.New()
-		_, copyErr := io.Copy(hash, adapter)
+		_, copyErr := io.Copy(hash, deploymentContextReader{ctx: ctx, reader: adapter})
 		closeErr := adapter.Close()
+		if ctx.Err() != nil {
+			out["verification_message"] = "deployment verification budget exhausted; live adapter not verified"
+			return out
+		}
 		if copyErr != nil || closeErr != nil {
 			out["verification_message"] = "live adapter could not be hashed"
 			return out
