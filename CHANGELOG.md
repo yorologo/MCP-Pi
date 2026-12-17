@@ -6,6 +6,7 @@ All notable user-visible changes are documented here. Immutable Git tags/GitHub 
 
 ## 1.7.0
 
+- Provide platform-specific copyable SSH setup and independent host-fingerprint verification, use the configured public identity only, and guide Android Wi-Fi pairing with local prerequisites and explicit remaining security gates.
 - Reject interactive HTTP command/task execution that cannot fit the remaining response budget before remote execution; retain non-HTTP limits and provide explicit recovery guidance.
 - Bound live appliance observation work with shared diagnostic deadlines and cancellation-aware deployment hashing; preserve unknown/unverified status on an exhausted budget.
 - Preserve non-secret creation form input on validation and storage failures, report failed creation honestly without raw SQL errors, and require an end-to-end browser operator journey with least-privilege access and verified backup.

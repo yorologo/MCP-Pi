@@ -791,7 +791,7 @@ func (s *Server) renderTargetEdit(w http.ResponseWriter, r *http.Request, formTa
 	formTarget.Platform = persistedTarget.Platform
 
 	if persistedTarget.Platform == registry.AndroidADBPlatform {
-		s.renderStatus(w, r, "target_form.html", pongo2.Context{"target": formTarget, "is_edit": true, "section": "targets"}, status)
+		s.renderStatus(w, r, "target_form.html", pongo2.Context{"target": formTarget, "is_edit": true, "section": "targets", "adb_prerequisites": adbPrerequisites(r.Context())}, status)
 		return true
 	}
 	sshIdent, _ := s.cfg.Discovery.InspectTargetIdentity(discovery.TargetConfig{
@@ -817,22 +817,22 @@ func (s *Server) renderTargetEdit(w http.ResponseWriter, r *http.Request, formTa
 		privScopes,
 		s.cfg.Core.TargetStatus(r.Context(), "", persistedTarget.ID),
 	)
+	var adbStates []connectionPrerequisite
+	if registry.IsAndroidPlatform(persistedTarget.Platform) {
+		adbStates = adbPrerequisites(r.Context())
+	}
 	s.renderStatus(w, r, "target_form.html", pongo2.Context{
-		"target":  formTarget,
-		"is_edit": true,
+		"adb_prerequisites": adbStates,
+		"target":            formTarget,
+		"is_edit":           true,
 		"ssh_identity": map[string]interface{}{
 			"ok":     sshIdent != nil,
 			"result": sshIdent,
 		},
-		"gateway_public_key": map[string]interface{}{
-			"ok": s.gatewayPubKey != "",
-			"result": map[string]string{
-				"public_key": s.gatewayPubKey,
-			},
-		},
-		"privilege_status": privilegeStatus,
-		"privilege_scopes": privScopes,
-		"section":          "targets",
+		"gateway_public_key": remote.NewSSHTransport().PublicKeySetup(persistedTarget.Platform),
+		"privilege_status":   privilegeStatus,
+		"privilege_scopes":   privScopes,
+		"section":            "targets",
 	}, status)
 	return true
 }

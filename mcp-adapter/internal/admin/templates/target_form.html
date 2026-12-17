@@ -98,7 +98,32 @@
   {% if is_edit and (target.platform == 'android-adb' or target.platform == 'android-termux') %}
   <section class="card space-y-4 p-4 sm:p-6" aria-labelledby="adb-heading">
     <h2 id="adb-heading" class="text-lg font-semibold text-white">{{ tr("Android Wi-Fi diagnostics") }}</h2>
-    <p class="field-help">{{ tr("Independent of SSH and its privileges. Pair the phone in Android Wireless debugging using the trusted appliance terminal; do not enter a pairing code here. USB and raw IP:port selectors are not supported.") }}</p>
+    <p class="field-help">{{ tr("Independent of SSH and its privileges. USB and legacy ADB are not supported.") }}</p>
+    <div class="rounded-lg border border-slate-700 p-3 space-y-3">
+      <h3 class="font-semibold">{{ tr("Wi-Fi pairing guide") }}</h3>
+      {% for item in adb_prerequisites %}
+      <div class="text-sm"><strong>{{ tr(item.name) }}:</strong> {{ tr(item.state) }}</div>
+      {% endfor %}
+      <ol class="list-decimal pl-5 space-y-2 text-sm">
+        <li>{{ tr("Check that the appliance administrator has installed a compatible ADB host and started the private loopback daemon. Presence alone does not verify compatibility.") }}
+          <textarea readonly id="adb-version-command" rows="2" class="field font-mono text-xs mt-2">adb version</textarea>
+          <button type="button" class="btn-secondary mt-2" data-copy-field="adb-version-command" data-copied="{{ tr("Copied") }}" data-copy-manual="{{ tr("Selected. Copy manually.") }}">{{ tr("Copy command") }}</button>
+          <span role="status" data-copy-status class="text-xs"></span>
+          <p class="field-help mt-2">{{ tr("If adb version fails or reports an illegal instruction, stop. Do not install or start an unverified package. If the administrator has approved the native binary, use the following command on the appliance to start its loopback-only daemon.") }}</p>
+          <textarea readonly id="adb-start-command" rows="3" class="field font-mono text-xs mt-2">sudo -H -u mcp-gateway env ADB_MDNS_AUTO_CONNECT=adb-tls-connect adb -L tcp:127.0.0.1:5037 start-server</textarea>
+          <button type="button" class="btn-secondary mt-2" data-copy-field="adb-start-command" data-copied="{{ tr("Copied") }}" data-copy-manual="{{ tr("Selected. Copy manually.") }}">{{ tr("Copy command") }}</button>
+          <span role="status" data-copy-status class="text-xs"></span>
+        </li>
+        <li>{{ tr("On the phone, open Developer options → Wireless debugging → Pair device with pairing code. Keep that screen open.") }}</li>
+        <li>{{ tr("On the trusted appliance terminal, replace PHONE_IP:PAIRING_PORT with the displayed pairing endpoint. Enter the temporary code only at the terminal prompt.") }}
+          <textarea readonly id="adb-pair-command" rows="2" class="field font-mono text-xs mt-2">sudo -H -u mcp-gateway adb pair PHONE_IP:PAIRING_PORT</textarea>
+          <button type="button" class="btn-secondary mt-2" data-copy-field="adb-pair-command" data-copied="{{ tr("Copied") }}" data-copy-manual="{{ tr("Selected. Copy manually.") }}">{{ tr("Copy command") }}</button>
+          <span role="status" data-copy-status class="text-xs"></span>
+        </li>
+        <li>{{ tr("Confirm the paired host on the phone, then find the connected Wi-Fi device below. Registration and enabling access are separate steps.") }}</li>
+      </ol>
+      <p class="field-help">{{ tr("Direct browser pairing is not enabled until confidential transport and the installed daemon's secret handling are verified. Never paste pairing codes into chat or logs.") }}</p>
+    </div>
     <p class="text-sm text-slate-300">{{ tr("ADB access:") }} {% if not target.enabled %}{{ tr("Blocked by disabled Target") }}{% elif target.adb_enabled %}{{ tr("Enabled — connection not verified") }}{% else %}{{ tr("Disabled") }}{% endif %}</p>
     {% if target.enabled and not target.adb_serial %}
     <form method="POST" action="{{ url_for('admin.target_adb_inventory', target.id) }}">
@@ -226,6 +251,15 @@
       <p class="field-help mt-1">{{ tr("The Target key is pinned to a verified SSH host fingerprint. Unknown or changed keys remain blocked until explicitly reviewed.") }}</p>
     </div>
 
+    {% if gateway_public_key.verify_command %}
+      <div class="space-y-2">
+          <h4 class="font-semibold">{{ tr("Verify the Target host fingerprint independently") }}</h4>
+          <p class="field-help">{{ tr("Run on the Target to list default public host keys. Compare the matching algorithm and SHA-256 fingerprint shown in this section before trusting it. Custom host key paths may differ.") }}</p>
+          <textarea readonly id="target-fingerprint-command" rows="3" class="field font-mono text-xs">{{ gateway_public_key.verify_command }}</textarea>
+          <button type="button" class="btn-secondary" data-copy-field="target-fingerprint-command" data-copied="{{ tr("Copied") }}" data-copy-manual="{{ tr("Selected. Copy manually.") }}">{{ tr("Copy command") }}</button>
+          <span role="status" data-copy-status class="text-xs"></span>
+      </div>
+    {% endif %}
     {% if ssh_identity and ssh_identity.ok %}
       {% set ident = ssh_identity.result %}
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -251,7 +285,10 @@
       <div>
         <div class="text-xs uppercase tracking-wide text-slate-500">{{ tr("Pinned fingerprint") }}{% if ident.trusted_keys|length > 1 %}s{% endif %}</div>
         {% for key in ident.trusted_keys %}
-          <div class="mt-1 break-all font-mono text-sm text-slate-200">{{ key.key_type }} · {{ key.fingerprint }}</div>
+          <div class="text-xs">{{ key.key_type }}</div>
+          <textarea readonly aria-label="{{ tr("Pinned fingerprint") }}" id="pinned-key-{{ forloop.Counter }}" rows="2" class="field font-mono text-xs">{{ key.fingerprint }}</textarea>
+          <button type="button" class="btn-secondary mt-1" data-copy-field="pinned-key-{{ forloop.Counter }}" data-copied="{{ tr("Copied") }}" data-copy-manual="{{ tr("Selected. Copy manually.") }}">{{ tr("Copy fingerprint") }}</button>
+          <span role="status" data-copy-status class="text-xs"></span>
         {% endfor %}
       </div>
       {% endif %}
@@ -259,7 +296,10 @@
       {% if ident.presented_key %}
       <div class="rounded-lg border border-slate-700 bg-slate-950/50 p-4">
         <div class="text-xs uppercase tracking-wide text-slate-500">{{ tr("Currently presented by Target") }}</div>
-        <div class="mt-2 break-all font-mono text-sm text-white">{{ ident.presented_key.key_type }} · {{ ident.presented_key.fingerprint }}</div>
+        <div class="text-xs">{{ ident.presented_key.key_type }}</div>
+        <textarea readonly aria-label="{{ tr("Currently presented by Target") }}" id="presented-fingerprint" rows="2" class="field font-mono text-xs">{{ ident.presented_key.fingerprint }}</textarea>
+        <button type="button" class="btn-secondary mt-1" data-copy-field="presented-fingerprint" data-copied="{{ tr("Copied") }}" data-copy-manual="{{ tr("Selected. Copy manually.") }}">{{ tr("Copy fingerprint") }}</button>
+        <span role="status" data-copy-status class="text-xs"></span>
         {% if ident.status == 'UNTRUSTED' or ident.status == 'CHANGED' %}
           <p class="mt-3 text-xs text-amber-200">{{ tr("Verify this SHA256 fingerprint independently on the Target before trusting it.") }}</p>
           <form method="POST" action="{{ url_for('admin.target_ssh_trust', target.id) }}" class="mt-4">
@@ -294,7 +334,28 @@
       <h3 class="text-sm font-semibold text-white">{{ tr("Gateway Authentication") }}</h3>
       {% if gateway_public_key and gateway_public_key.ok %}
         <p class="field-help mt-1">{{ tr("Install this public key on the Target account when public-key authentication is not yet authorized. Private key material is never displayed.") }}</p>
-        <div class="mt-3 break-all rounded-lg border border-slate-800 bg-slate-950/60 p-3 font-mono text-xs text-slate-200">{{ gateway_public_key.result.public_key }}</div>
+        <p class="field-help">{{ tr("Public companion of the configured gateway SSH identity. This does not prove that the private key matches or that authentication succeeds.") }}</p>
+        <label for="gateway-public-key" class="field-label mt-3">{{ tr("Gateway public key") }}</label>
+        <textarea readonly id="gateway-public-key" rows="3" class="field font-mono text-xs">{{ gateway_public_key.public_key }}</textarea>
+        <button type="button" class="btn-secondary mt-2" data-copy-field="gateway-public-key" data-copied="{{ tr("Copied") }}" data-copy-manual="{{ tr("Selected. Copy manually.") }}">{{ tr("Copy public key") }}</button>
+        <span role="status" data-copy-status class="text-xs"></span>
+        <label for="gateway-key-fingerprint" class="field-label mt-3">{{ tr("Gateway public key fingerprint (SHA-256)") }}</label>
+        <textarea readonly id="gateway-key-fingerprint" rows="2" class="field font-mono text-xs">{{ gateway_public_key.fingerprint }}</textarea>
+        <button type="button" class="btn-secondary mt-2" data-copy-field="gateway-key-fingerprint" data-copied="{{ tr("Copied") }}" data-copy-manual="{{ tr("Selected. Copy manually.") }}">{{ tr("Copy fingerprint") }}</button>
+        <span role="status" data-copy-status class="text-xs"></span>
+        {% if gateway_public_key.install_command %}
+        <div class="mt-4 space-y-2">
+          <h4 class="font-semibold">{{ tr("Install on the Target") }} · {{ target.platform }}</h4>
+          <p class="field-help">{{ tr("Run as the configured Target account, not on the gateway. The command preserves existing keys and does not add a duplicate key if it already appears with restrictions.") }}</p>
+          {% if target.platform == 'windows' %}
+          <p class="field-help">{{ tr("PowerShell command for a standard Windows OpenSSH account using the default user key file. Administrator accounts and custom AuthorizedKeysFile settings require separate configuration; consult Microsoft OpenSSH documentation. Do not run this as an administrator.") }}</p>
+          {% endif %}
+          <textarea readonly id="gateway-install-command" rows="10" class="field font-mono text-xs">{{ gateway_public_key.install_command }}</textarea>
+          <button type="button" class="btn-secondary" data-copy-field="gateway-install-command" data-copied="{{ tr("Copied") }}" data-copy-manual="{{ tr("Selected. Copy manually.") }}">{{ tr("Copy command") }}</button>
+          <span role="status" data-copy-status class="text-xs"></span>
+
+        </div>
+        {% endif %}
       {% else %}
         <p class="field-help mt-1">{{ tr("Gateway public key is unavailable on this runtime.") }}</p>
       {% endif %}

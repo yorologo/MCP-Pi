@@ -383,6 +383,25 @@ document.addEventListener('htmx:beforeSwap', event => {
   }
 });
 
+// Copy only explicitly designated read-only fields. On insecure LAN HTTP,
+ // select the text for manual copying rather than falsely claiming success.
+document.addEventListener('click', async event => {
+  const button = event.target?.closest?.('[data-copy-field]');
+  if (!button) return;
+  const field = document.getElementById(button.dataset.copyField);
+  if (!field || field.tagName !== 'TEXTAREA' || !field.readOnly) return;
+  const status = button.nextElementSibling;
+  try {
+    if (!globalThis.navigator?.clipboard?.writeText) throw new Error('clipboard unavailable');
+    await navigator.clipboard.writeText(field.value);
+    if (status) status.textContent = button.dataset.copied;
+  } catch {
+    field.focus();
+    field.select();
+    if (status) status.textContent = button.dataset.copyManual;
+  }
+});
+
 document.addEventListener('DOMContentLoaded', () => {
   const navButton = document.querySelector('[data-nav-toggle]');
   const navigation = document.getElementById('primary-navigation');

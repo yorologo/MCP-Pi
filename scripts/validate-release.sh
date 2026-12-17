@@ -83,10 +83,11 @@ run_profile(){
       go_native
       [ "$(go env GOOS)" = windows ] || fail "native Windows Go host required"
       command -v powershell.exe >/dev/null
-      (cd mcp-adapter && go test -count=1 -v ./internal/remote -run 'TestGeneratedWindowsScripts(HaveBalancedBlocks|ParseWithNativePowerShell)$') >"$dir/windows-test.log" 2>&1 || { cat "$dir/windows-test.log"; fail "Windows regression failed"; }
+      (cd mcp-adapter && go test -count=1 -v ./internal/remote -run '(TestGeneratedWindowsScripts(HaveBalancedBlocks|ParseWithNativePowerShell)|TestGeneratedSSHSetupParseWithNativePowerShell)$') >"$dir/windows-test.log" 2>&1 || { cat "$dir/windows-test.log"; fail "Windows regression failed"; }
       cat "$dir/windows-test.log"
       grep -Fq -- '--- PASS: TestGeneratedWindowsScriptsParseWithNativePowerShell' "$dir/windows-test.log"
       grep -Fq -- '--- PASS: TestGeneratedWindowsScriptsHaveBalancedBlocks' "$dir/windows-test.log"
+      grep -Fq -- '--- PASS: TestGeneratedSSHSetupParseWithNativePowerShell' "$dir/windows-test.log"
       if grep -Fq -- '--- SKIP:' "$dir/windows-test.log"; then fail "required Windows test skipped"; fi
       ;;
     web-static)
@@ -126,6 +127,7 @@ run_profile(){
       grep -Fq "ADMIN_LIVE_VISIBILITY_PASS" "$dir/admin-browser.log"
       grep -Fq "ADMIN_LIVE_RECOVERY_PASS" "$dir/admin-browser.log"
       grep -Fq "ADMIN_OPERATOR_JOURNEY_PASS" "$dir/admin-browser.log"
+      grep -Fq "ADMIN_CONNECTION_GUIDE_PASS" "$dir/admin-browser.log"
       grep -Fq -- "--- PASS: TestAdminBrowserSmoke" "$dir/admin-browser.log"
       ;;
   esac

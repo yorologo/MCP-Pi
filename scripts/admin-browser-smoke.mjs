@@ -68,6 +68,23 @@ try {
   assert.equal(await evaluate('document.querySelector("#target-id").value'),"journey-target");
   assert.equal(await evaluate('document.querySelector("#target-port").value'),"1");
   await submitForm(targetForm,{host:"127.0.0.1"},"/targets/journey-target/edit","#target-display-name");
+  assert.match(await evaluate('document.querySelector("#gateway-public-key").value'),/^ssh-ed25519 /);
+  assert.match(await evaluate('document.querySelector("#gateway-key-fingerprint").value'),/^SHA256:/);
+  assert.match(await evaluate('document.querySelector("#gateway-install-command").value'),/authorized_keys/);
+  // Force clipboard unavailable to exercise the manual-selection fallback.
+  await evaluate('Object.defineProperty(navigator,"clipboard",{configurable:true,value:undefined});document.querySelector(\'[data-copy-field="gateway-public-key"]\').click()');
+  assert.equal(await evaluate('document.activeElement.id'),"gateway-public-key");
+  assert.equal(await evaluate('document.querySelector("#gateway-public-key").selectionEnd'),await evaluate('document.querySelector("#gateway-public-key").value.length'));
+  await evaluate('delete navigator.clipboard');
+  await assertLayout(390,"target-setup","en");
+  await navigate("/targets/add","#target-id","en");
+  await submitForm(targetForm,{id:"journey-adb",display_name:"Journey Android",platform:"android-adb",enabled:true},"/targets/journey-adb/edit","#adb-heading");
+  assert.match(await evaluate('document.querySelector("#adb-pair-command").value'),/adb pair PHONE_IP:PAIRING_PORT/);
+  assert.equal(await evaluate('document.querySelector("#adb-version-command").value'),"adb version");
+  assert.match(await evaluate('document.querySelector("#adb-start-command").value'),/tcp:127\.0\.0\.1:5037/);
+  assert.equal(await evaluate('!!document.querySelector("input[name=pairing_code]")'),false);
+  await assertLayout(390,"adb-guide","en");
+  console.log("ADMIN_CONNECTION_GUIDE_PASS");
   await navigate("/projects/add","#project-id","en");
   await submitForm('form:has(#project-id)',{target_id:"journey-target",id:"journey-project",display_name:"Journey project",root:"/srv/fixture",read:true,write:false,enabled:true},"/projects",'a[href="/projects/journey-target/journey-project/edit"]');
   await navigate("/clients/add","#client-id","en");

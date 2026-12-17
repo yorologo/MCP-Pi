@@ -2,6 +2,9 @@ package admin
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"golang.org/x/crypto/ssh"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -17,6 +20,20 @@ func TestAdminBrowserSmoke(t *testing.T) {
 		t.Skip("explicit browser profile required")
 	}
 	srv, store := setupTestAdminServer(t)
+	identity := filepath.Join(t.TempDir(), "browser-identity")
+	t.Setenv("MCP_GATEWAY_SSH_IDENTITY_FILE", identity)
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(identity+".pub", ssh.MarshalAuthorizedKey(key), 0600); err != nil {
+		t.Fatal(err)
+	}
+
 	if _, err := store.DB().Exec("DELETE FROM grants; DELETE FROM projects; DELETE FROM targets; DELETE FROM ai_clients; UPDATE admin_users SET enabled=0"); err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +50,7 @@ func TestAdminBrowserSmoke(t *testing.T) {
 	}
 	cmd := exec.CommandContext(ctx, "node", script, debugger, server.URL)
 	output, err := cmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(output), "ADMIN_BROWSER_PASS 84 ") || !strings.Contains(string(output), "ADMIN_LIVE_VISIBILITY_PASS") || !strings.Contains(string(output), "ADMIN_LIVE_RECOVERY_PASS") || !strings.Contains(string(output), "ADMIN_OPERATOR_JOURNEY_PASS") {
+	if err != nil || !strings.Contains(string(output), "ADMIN_BROWSER_PASS 84 ") || !strings.Contains(string(output), "ADMIN_LIVE_VISIBILITY_PASS") || !strings.Contains(string(output), "ADMIN_LIVE_RECOVERY_PASS") || !strings.Contains(string(output), "ADMIN_OPERATOR_JOURNEY_PASS") || !strings.Contains(string(output), "ADMIN_CONNECTION_GUIDE_PASS") {
 		t.Fatalf("browser acceptance failed: %v\n%s", err, output)
 	}
 	t.Log(strings.TrimSpace(string(output)))

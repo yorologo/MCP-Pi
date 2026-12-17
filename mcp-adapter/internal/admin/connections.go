@@ -64,6 +64,11 @@ func connectionPrerequisites(ctx context.Context, dir string) []connectionPrereq
 	} {
 		entries = append(entries, connectionPrerequisite{item.name, executableState(item.path), item.path})
 	}
+	return append(entries, adbPrerequisites(ctx)...)
+}
+
+func adbPrerequisites(ctx context.Context) []connectionPrerequisite {
+	entries := make([]connectionPrerequisite, 0, 2)
 	adbPath, err := exec.LookPath("adb")
 	if err != nil {
 		entries = append(entries, connectionPrerequisite{"ADB host executable", "Not found in Admin service PATH", "adb"})

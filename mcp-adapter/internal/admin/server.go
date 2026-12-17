@@ -46,7 +46,6 @@ type Server struct {
 	templates      *pongo2.TemplateSet
 	sessionMgr     *SessionManager
 	loginLimiter   *LoginLimiter
-	gatewayPubKey  string
 	maintenanceMu  sync.Mutex
 	tunnelConfigMu sync.Mutex
 }
@@ -94,38 +93,17 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	}
 
 	templates := NewTemplateSet()
-	pubKey := readGatewayPublicKey()
 
 	s := &Server{
-		cfg:           cfg,
-		mux:           http.NewServeMux(),
-		templates:     templates,
-		sessionMgr:    sessionMgr,
-		loginLimiter:  NewLoginLimiter(),
-		gatewayPubKey: pubKey,
+		cfg:          cfg,
+		mux:          http.NewServeMux(),
+		templates:    templates,
+		sessionMgr:   sessionMgr,
+		loginLimiter: NewLoginLimiter(),
 	}
 
 	s.registerRoutes()
 	return s, nil
-}
-
-func readGatewayPublicKey() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	candidates := []string{
-		filepath.Join(home, ".ssh", "id_ed25519.pub"),
-		filepath.Join(home, ".ssh", "id_rsa.pub"),
-		"/home/mcp-gateway/.ssh/id_ed25519.pub",
-	}
-	for _, p := range candidates {
-		data, err := os.ReadFile(p)
-		if err == nil && len(data) > 0 {
-			return strings.TrimSpace(string(data))
-		}
-	}
-	return ""
 }
 
 // Handler returns the root HTTP handler wrapped in security middleware.
