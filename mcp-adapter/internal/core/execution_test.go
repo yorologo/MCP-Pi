@@ -788,3 +788,29 @@ func TestExecutionOutputLimitKeepsHistoricalMemoryCap(t *testing.T) {
 		t.Fatal("invalid output budget did not fail closed")
 	}
 }
+
+func TestHTTPExecutionBudgetRejectsBeforeRemoteWork(t *testing.T) {
+	c, f, ctx := seededExecutionCore(t)
+	bounded := WithHTTPBudget(ctx, time.Now().Add(55*time.Second))
+	r := c.RunCommand(bounded, "req-http-budget", "test-client", "termux-main", "MCP_Local", "true", CommandRequest{Timeout: 90})
+	if r.OK || r.Error.Code != "EXECUTION_BUDGET_EXCEEDED" || !r.Error.NotStarted || f.runCalls != 0 || f.privilegeCalls != 0 {
+		t.Fatalf("command budget failed: %+v", r)
+	}
+	if _, err := c.store.DB().Exec("UPDATE project_tasks SET timeout=3600 WHERE task_name='build'"); err != nil {
+		t.Fatal(err)
+	}
+	r = c.RunTask(bounded, "req-http-task", "test-client", "termux-main", "MCP_Local", "build")
+	if r.OK || r.Error.Code != "EXECUTION_BUDGET_EXCEEDED" || !r.Error.NotStarted || f.runCalls != 0 {
+		t.Fatalf("task budget failed: %+v", r)
+	}
+	rec := responseMap(r)["error"].(map[string]any)["recovery"].(map[string]any)
+	if rec["operation_state"] != "not_started" || rec["action"] != "adjust_execution_budget" {
+		t.Fatalf("recovery %+v", rec)
+	}
+	if r = c.RunCommand(bounded, "req-http-short", "test-client", "termux-main", "MCP_Local", "true", CommandRequest{Timeout: 1}); !r.OK || f.lastTimeout != time.Second || f.runCalls != 1 {
+		t.Fatalf("short command rejected: %+v", r)
+	}
+	if r = c.RunTask(ctx, "req-local-long", "test-client", "termux-main", "MCP_Local", "build"); !r.OK || f.lastTimeout != time.Hour {
+		t.Fatalf("non HTTP limit changed: %+v", r)
+	}
+}

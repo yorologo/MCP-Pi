@@ -428,7 +428,7 @@ func responseMap(response Response) map[string]any {
 		out["result"] = response.Result
 	}
 	if response.Error != nil {
-		out["error"] = errorDetails(response.Error.Code, response.Error.Message, false)
+		out["error"] = errorDetails(response.Error.Code, response.Error.Message, response.Error.NotStarted)
 	}
 	if response.RequestID != "" {
 		out["request_id"] = response.RequestID

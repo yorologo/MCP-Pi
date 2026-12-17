@@ -321,6 +321,9 @@ func (c *Core) RunCommand(
 		return errorResponse("run_command", "INVALID_EXECUTION_LIMIT", "Execution timeout is invalid; review Settings or the requested timeout.", requestID, targetID, projectID, started)
 	}
 	trace.TimeoutSeconds = timeoutSec
+	if !executionFitsHTTPBudget(ctx, timeoutSec) {
+		return executionBudgetError("run_command", requestID, targetID, projectID, started)
+	}
 	outputLimit, err := c.executionOutputLimit(ctx)
 	if err != nil {
 		return errorResponse("run_command", "INVALID_EXECUTION_LIMIT", "Execution output limit is invalid; review Settings.", requestID, targetID, projectID, started)
@@ -392,6 +395,9 @@ func (c *Core) RunCommand(
 	trace.PrivilegeRequest = privReq
 	trace.PrivilegeGuarded = privilegeGuarded
 	trace.PrivilegeEffective = privilegeEffective
+	if !executionFitsHTTPBudget(ctx, timeoutSec) {
+		return executionBudgetError("run_command", requestID, targetID, projectID, started)
+	}
 	phase = time.Now()
 	attemptDetail := map[string]any{"request_id": requestID, "privilege_request": privReq, "privilege_guarded": privilegeGuarded, "privilege_effective": privilegeEffective, "timeout_seconds": timeoutSec, "output_limit_bytes_per_stream": outputLimit}
 	if err := c.recordAuditRequired(ctx, actor, "RUN_COMMAND_ATTEMPT", targetID, projectID, attemptDetail, started); err != nil {
@@ -400,6 +406,9 @@ func (c *Core) RunCommand(
 
 	attempted = true
 	trace.IntentMS = time.Since(phase).Milliseconds()
+	if !executionFitsHTTPBudget(ctx, timeoutSec) {
+		return executionBudgetError("run_command", requestID, targetID, projectID, started)
+	}
 	phase = time.Now()
 	timeoutDuration := time.Duration(timeoutSec) * time.Second
 
@@ -540,6 +549,9 @@ func (c *Core) RunTask(
 		return errorResponse("run_task", "INVALID_EXECUTION_LIMIT", "Execution timeout is invalid; review Settings or the requested timeout.", requestID, targetID, projectID, started)
 	}
 	trace.TimeoutSeconds = timeoutSec
+	if !executionFitsHTTPBudget(ctx, timeoutSec) {
+		return executionBudgetError("run_task", requestID, targetID, projectID, started)
+	}
 	outputLimit, err := c.executionOutputLimit(ctx)
 	if err != nil {
 		return errorResponse("run_task", "INVALID_EXECUTION_LIMIT", "Execution output limit is invalid; review Settings.", requestID, targetID, projectID, started)
@@ -570,6 +582,9 @@ func (c *Core) RunTask(
 	trace.PrivilegeRequest = "standard"
 	trace.PrivilegeGuarded = privilegeState.Guarded
 	trace.PrivilegeEffective = privilegeState.Effective
+	if !executionFitsHTTPBudget(ctx, timeoutSec) {
+		return executionBudgetError("run_task", requestID, targetID, projectID, started)
+	}
 	phase = time.Now()
 	attemptDetail := map[string]any{"request_id": requestID, "privilege_guarded": trace.PrivilegeGuarded, "privilege_effective": trace.PrivilegeEffective, "timeout_seconds": timeoutSec, "output_limit_bytes_per_stream": outputLimit}
 	if err := c.recordAuditRequired(ctx, actor, "RUN_TASK_ATTEMPT", targetID, projectID, attemptDetail, started); err != nil {
@@ -578,6 +593,9 @@ func (c *Core) RunTask(
 
 	attempted = true
 	trace.IntentMS = time.Since(phase).Milliseconds()
+	if !executionFitsHTTPBudget(ctx, timeoutSec) {
+		return executionBudgetError("run_task", requestID, targetID, projectID, started)
+	}
 	phase = time.Now()
 	res, err := transport.RunCommand(ctx, target, quotedCmd, remote.CommandOptions{
 		CWD:            rootCanonical,

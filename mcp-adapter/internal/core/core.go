@@ -24,8 +24,9 @@ type Config struct {
 }
 
 type ErrorBody struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Code       string `json:"code"`
+	Message    string `json:"message"`
+	NotStarted bool   `json:"-"`
 }
 
 type Response struct {

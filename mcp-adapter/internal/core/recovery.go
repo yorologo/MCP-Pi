@@ -24,6 +24,11 @@ func errorDetails(code, message string, notStarted bool) map[string]any {
 			action = "retry_after_capacity"
 			guidance = "Wait for an admitted operation to finish, then submit a new authorized request. Do not loop aggressively."
 		}
+	case "EXECUTION_BUDGET_EXCEEDED":
+		if notStarted {
+			action = "adjust_execution_budget"
+			guidance = "Use a shorter timeout for short work, or start an authorized managed job on the target and inspect its status in separate calls. Do not split a non-idempotent operation blindly."
+		}
 	case "INVALID_ARGUMENTS", "INVALID_EXECUTION_LIMIT", "INVALID_PATH":
 		if notStarted {
 			action = "correct_request"

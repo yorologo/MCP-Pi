@@ -998,3 +998,50 @@ func TestBridgePreDispatchFailureIsNotProtocolError(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPBudgetSurvivesBothProtocolRequestContexts(t *testing.T) {
+	server := mcp.NewServer(&mcp.Implementation{Name: "budget-fixture", Version: "1"}, nil)
+	server.AddTool(&mcp.Tool{Name: "budget_fixture", InputSchema: map[string]any{"type": "object"}}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		deadline, ok := core.HTTPBudget(ctx)
+		if !ok || time.Until(deadline) <= 0 || time.Until(deadline) > mcpHTTPWorkBudget {
+			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "BUDGET_MISSING"}}}, nil
+		}
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "BUDGET_PRESENT"}}}, nil
+	})
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: true, PropagateRequestCancellation: true})
+	ts := httptest.NewServer(withMCPHTTPBudget(handler))
+	defer ts.Close()
+	for _, version := range []string{"2025-11-25", "2026-07-28"} {
+		t.Run(version, func(t *testing.T) {
+			params := map[string]any{"name": "budget_fixture", "arguments": map[string]any{}}
+			if version == "2026-07-28" {
+				params["_meta"] = map[string]any{"io.modelcontextprotocol/protocolVersion": version, "io.modelcontextprotocol/clientInfo": map[string]any{"name": "fixture", "version": "1"}, "io.modelcontextprotocol/clientCapabilities": map[string]any{}}
+			}
+			raw, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := http.NewRequest(http.MethodPost, ts.URL, bytes.NewReader(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			req.Header.Set("MCP-Protocol-Version", version)
+			if version == "2026-07-28" {
+				req.Header.Set("Mcp-Method", "tools/call")
+				req.Header.Set("Mcp-Name", "budget_fixture")
+			}
+			client := &http.Client{Timeout: 3 * time.Second}
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			body, err := io.ReadAll(io.LimitReader(resp.Body, 65536))
+			if err != nil || resp.StatusCode != 200 || !strings.Contains(string(body), "BUDGET_PRESENT") || strings.Contains(string(body), "BUDGET_MISSING") {
+				t.Fatalf("budget not propagated: status=%d body=%s err=%v", resp.StatusCode, body, err)
+			}
+		})
+	}
+}

@@ -410,6 +410,11 @@ func makeToolHandler(toolName string, bridge *BridgeConfig, state *AdapterState)
 			return failure("INVALID_ARGUMENTS", "Tool arguments are missing.", true)
 		}
 		rawArgs := req.Params.Arguments
+		if deadline, ok := core.HTTPBudget(ctx); ok {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, deadline)
+			defer cancel()
+		}
 
 		// Interactive lifecycle tools must leave response time within the
 		// transport's 60-second write deadline. The scheduled CLI is separate.
@@ -870,7 +875,7 @@ func registerToolByName(server *mcp.Server, toolName string, bridge *BridgeConfi
 					},
 					"timeout": map[string]any{
 						"type":        "integer",
-						"description": "Execution timeout in seconds",
+						"description": "Execution timeout in seconds (0 uses Settings). HTTP calls must fit the remaining interactive budget; use authorized target-side managed jobs for longer work.",
 					},
 					"stdin": map[string]any{
 						"type":        "string",
@@ -928,6 +933,18 @@ func ValidateToken(r *http.Request, expectedToken string) (hasToken bool, isVali
 		return true, false
 	}
 	return false, false
+}
+
+// Keep the response deadline separate from the tool budget. The SDK may
+// detach cancellation for older protocol versions, but preserves values.
+const mcpHTTPWriteTimeout = 60 * time.Second
+const mcpHTTPWorkBudget = 55 * time.Second
+
+func withMCPHTTPBudget(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := core.WithHTTPBudget(r.Context(), time.Now().Add(mcpHTTPWorkBudget))
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
 }
 
 // RunHTTP starts the Streamable HTTP server on the specified bind address.
@@ -1002,7 +1019,7 @@ func RunHTTP(ctx context.Context, server *mcp.Server, bindAddr string, state *Ad
 	})
 
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", mcpAuthHandler)
+	mux.Handle("/mcp", withMCPHTTPBudget(mcpAuthHandler))
 
 	// /live endpoint: only indicates process is alive, no DB, no SSH
 	mux.HandleFunc("/live", func(w http.ResponseWriter, r *http.Request) {
@@ -1120,7 +1137,7 @@ func RunHTTP(ctx context.Context, server *mcp.Server, bindAddr string, state *Ad
 		Addr:           bindAddr,
 		Handler:        SecurityMiddleware(mux, allowedHosts...),
 		ReadTimeout:    60 * time.Second,
-		WriteTimeout:   60 * time.Second,
+		WriteTimeout:   mcpHTTPWriteTimeout,
 		MaxHeaderBytes: 65536,
 	}
 
