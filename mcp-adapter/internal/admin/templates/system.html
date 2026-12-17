@@ -17,6 +17,7 @@
       <div><dt class="text-slate-400">{{ tr("Session inactivity limit") }}</dt><dd>{{ session_minutes }} {{ tr("minutes") }}</dd></div>
       <div><dt class="text-slate-400">{{ tr("Configuration authority") }}</dt><dd>{{ tr("Service configuration · restart required") }}</dd></div>
     </dl>
+    <div class="text-sm"><strong>{{ tr("Initial setup status") }}:</strong> {{ tr(bootstrap_state) }}</div>
     <div class="rounded-lg border border-slate-700 p-3 space-y-2">
       <h3 class="font-semibold">{{ tr("Admin connection security") }}</h3>
       {% if direct_tls %}<p>{{ tr("Current request: direct HTTPS") }}</p>

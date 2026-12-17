@@ -6,6 +6,7 @@ All notable user-visible changes are documented here. Immutable Git tags/GitHub 
 
 ## 1.7.0
 
+- Commit Web bootstrap with its audit and stale-account condition in one transaction; show residual token state and serialize expensive Web credential operations without weakening password hashing.
 - Add explicit native Admin HTTPS configuration, public certificate diagnostics, and warnings on unverified HTTP access; invalid TLS configuration fails closed without HTTP fallback.
 - Provide platform-specific copyable SSH setup and independent host-fingerprint verification, use the configured public identity only, and guide Android Wi-Fi pairing with local prerequisites and explicit remaining security gates.
 - Reject interactive HTTP command/task execution that cannot fit the remaining response budget before remote execution; retain non-HTTP limits and provide explicit recovery guidance.

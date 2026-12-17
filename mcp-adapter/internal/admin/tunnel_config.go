@@ -347,6 +347,10 @@ func (s *Server) handleChatGPTConnection(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "Account unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	if !s.beginCredentialWork(w, r) {
+		return
+	}
+	defer s.credentialWorkMu.Unlock()
 	if len(password) == 0 || len(password) > 1024 || !CheckPasswordHash(user.PasswordHash, password) {
 		s.loginLimiter.RecordFailure(limiterKey)
 		s.RecordAudit(r, "tunnel_config_denied", "", "", false, "AUTH_FAILED", "Tunnel credential reauthentication rejected", false)

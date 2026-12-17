@@ -22,6 +22,10 @@ Replace USER and APPLIANCE with your SSH login and host, keep the tunnel open, a
 
 A fresh non-interactive install exposes `/setup` only while no enabled Admin exists and a valid one-time bootstrap token is present. Successful Web or CLI setup removes the token.
 
+The Web bootstrap commits the initial Admin and its audit in one Registry transaction, conditioned on no enabled Admin existing. A stale submission cannot overwrite a concurrently configured account. Token cleanup follows commit; it is not a filesystem/SQLite transaction. If a response is interrupted, open Login to check the current state instead of repeating setup blindly. System displays residual token metadata without the value. A residual token cannot reopen bootstrap while an enabled Admin exists; review cleanup locally.
+
+Web password verification, initial setup and password changes share one non-queueing credential-work admission per Admin process. The scrypt parameters are unchanged (N=32768,r=8,p=1, approximately 32 MiB for its main working array). Concurrent submissions receive a recoverable 503 with Retry-After and a return link, without replaying credentials. This does not bound all process memory, other processes or local CLI recovery.
+
 Local first-time setup:
 
     sudo -u mcp-gateway mcp-gateway setup

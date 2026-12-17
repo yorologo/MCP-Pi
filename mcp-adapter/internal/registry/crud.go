@@ -712,6 +712,37 @@ ON CONFLICT(username) DO UPDATE SET password_hash = excluded.password_hash, enab
 	return nil
 }
 
+// ErrBootstrapComplete is returned when an enabled Admin already exists.
+var ErrBootstrapComplete = errors.New("initial Admin already configured")
+
+// BootstrapAdminAudited consumes the no-enabled-Admin condition atomically
+// with account creation and audit. A stale Web request cannot replace a
+// concurrently configured account. Local CLI recovery retains its own path.
+func (s *Store) BootstrapAdminAudited(ctx context.Context, passwordHash string, activity Activity) error {
+	if passwordHash == "" {
+		return errors.New("empty bootstrap password hash")
+	}
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `
+INSERT INTO admin_users(username,password_hash,enabled,created_at)
+SELECT 'admin',?,1,?
+WHERE NOT EXISTS(SELECT 1 FROM admin_users WHERE enabled=1)
+ON CONFLICT(username) DO UPDATE SET password_hash=excluded.password_hash,enabled=1
+`, passwordHash, time.Now().UTC().Format(time.RFC3339))
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return ErrBootstrapComplete
+		}
+		return recordActivityExec(ctx, tx, activity)
+	})
+}
+
 // ChangeAdminPasswordAudited uses compare-and-swap so concurrent recovery
 // or a disabled account cannot be overwritten by a stale browser request.
 func (s *Store) ChangeAdminPasswordAudited(ctx context.Context, username, oldHash, newHash string, activity Activity) error {

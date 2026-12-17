@@ -258,6 +258,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if hasAdmin {
+		getSession(r).Flash("Admin is already configured. Sign in instead of repeating initial setup.", "info")
 		http.Redirect(w, r, "/login", http.StatusFound)
 		return
 	}
@@ -290,24 +291,33 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 
 	password := r.FormValue("password")
 	confirmation := r.FormValue("password_confirm")
-	if password == "" || password != confirmation {
-		s.renderStatus(w, r, "setup.html", pongo2.Context{"error": "Passwords must be non-empty and match."}, http.StatusUnprocessableEntity)
+	if password == "" || len(password) > 1024 || password != confirmation {
+		s.renderStatus(w, r, "setup.html", pongo2.Context{"error": "Passwords must be non-empty, at most 1024 bytes and match."}, http.StatusUnprocessableEntity)
 		return
 	}
 
+	if !s.beginCredentialWork(w, r) {
+		return
+	}
+	defer s.credentialWorkMu.Unlock()
 	hash, err := GeneratePasswordHash(password)
 	if err != nil {
 		http.Error(w, "Failed to prepare Admin credentials.", http.StatusInternalServerError)
 		return
 	}
-	if err := s.cfg.Store.SetAdminPassword(r.Context(), "admin", hash); err != nil {
-		http.Error(w, "Failed to store Admin credentials.", http.StatusInternalServerError)
+	activity := s.auditEntry(r, "admin_bootstrap", "", "", true, "", "Initial Admin user configured")
+	if err := s.cfg.Store.BootstrapAdminAudited(r.Context(), hash, activity); err != nil {
+		if errors.Is(err, registry.ErrBootstrapComplete) {
+			getSession(r).Flash("Admin is already configured. Sign in instead of repeating initial setup.", "info")
+			http.Redirect(w, r, "/login", http.StatusFound)
+			return
+		}
+		s.renderStatus(w, r, "setup.html", pongo2.Context{"error": "Initial setup could not be confirmed. Open Login to check the current state before repeating."}, http.StatusServiceUnavailable)
 		return
 	}
 	if err := os.Remove(s.cfg.BootstrapTokenFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 		s.RecordAudit(r, "admin_bootstrap_token_cleanup", "", "", false, "TOKEN_CLEANUP_FAILED", err.Error(), false)
 	}
-	s.RecordAudit(r, "admin_bootstrap", "", "", true, "", "Initial Admin user configured", false)
 	getSession(r).Flash("Initial Admin account configured. Sign in to continue.", "success")
 	http.Redirect(w, r, "/login", http.StatusFound)
 }
@@ -383,7 +393,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !CheckPasswordHash(adminUser.PasswordHash, password) {
+	if !s.beginCredentialWork(w, r) {
+		return
+	}
+	defer s.credentialWorkMu.Unlock()
+	if len(password) == 0 || len(password) > 1024 || !CheckPasswordHash(adminUser.PasswordHash, password) {
 		s.loginLimiter.RecordFailure(ip)
 		s.loginLimiter.RecordFailure(username)
 		s.RecordAudit(r, "admin_login_failed", "", "", false, "AUTH_FAILED", fmt.Sprintf("Bad password for user '%s'", username), false)
@@ -1353,7 +1367,11 @@ func (s *Server) handleTargetPrivilegeAlwaysAllow(w http.ResponseWriter, r *http
 	}
 
 	adminUser, err := s.cfg.Store.GetAdminUser(r.Context(), sess.Username)
-	if err != nil || adminUser == nil || !CheckPasswordHash(adminUser.PasswordHash, password) {
+	if !s.beginCredentialWork(w, r) {
+		return
+	}
+	defer s.credentialWorkMu.Unlock()
+	if err != nil || adminUser == nil || !adminUser.Enabled || len(password) == 0 || len(password) > 1024 || !CheckPasswordHash(adminUser.PasswordHash, password) {
 		sess.Flash("Invalid admin password for confirmation.", "danger")
 		http.Redirect(w, r, fmt.Sprintf("/targets/%s/privileges/always-allow", targetID), http.StatusFound)
 		return
@@ -2864,6 +2882,10 @@ func (s *Server) handleAdminPassword(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Account unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	if !s.beginCredentialWork(w, r) {
+		return
+	}
+	defer s.credentialWorkMu.Unlock()
 	if !CheckPasswordHash(user.PasswordHash, current) {
 		s.loginLimiter.RecordFailure(key)
 		s.RecordAudit(r, "admin_password_change_denied", "", "", false, "AUTH_FAILED", "Current Admin password rejected", false)
@@ -3130,6 +3152,20 @@ func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
+	bootstrapState := "Bootstrap state unavailable"
+	if enabled, err := s.cfg.Store.HasEnabledAdmin(ctx); err == nil {
+		if enabled {
+			if _, err := os.Lstat(s.cfg.BootstrapTokenFile); err == nil {
+				bootstrapState = "Admin configured; bootstrap token cleanup pending. Review locally. The token cannot configure an enabled Admin."
+			} else if os.IsNotExist(err) {
+				bootstrapState = "Admin configured; bootstrap token absent"
+			} else {
+				bootstrapState = "Admin configured; bootstrap token cleanup unverified"
+			}
+		} else {
+			bootstrapState = "No enabled Admin configured"
+		}
+	}
 	observation, observeErr := s.cfg.Core.ApplianceSnapshot(ctx)
 	s.render(w, r, "system.html", pongo2.Context{
 		"gateway_version": s.cfg.Version,
@@ -3148,6 +3184,7 @@ func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
 		"admin_bind":               net.JoinHostPort(s.cfg.Host, strconv.Itoa(s.cfg.Port)),
 		"admin_hosts":              strings.Join(s.cfg.AllowedHosts, ", "),
 		"admin_tls":                tlsPublicMetadata(s.cfg.TLSConfig),
+		"bootstrap_state":          bootstrapState,
 		"session_minutes":          int(SessionTimeout.Minutes()),
 		"connection_prerequisites": connectionPrerequisites(ctx, s.cfg.ConfigDir),
 	})

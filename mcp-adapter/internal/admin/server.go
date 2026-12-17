@@ -43,13 +43,14 @@ type ServerConfig struct {
 
 // Server implements the complete Go-only Admin Web console.
 type Server struct {
-	cfg            ServerConfig
-	mux            *http.ServeMux
-	templates      *pongo2.TemplateSet
-	sessionMgr     *SessionManager
-	loginLimiter   *LoginLimiter
-	maintenanceMu  sync.Mutex
-	tunnelConfigMu sync.Mutex
+	cfg              ServerConfig
+	mux              *http.ServeMux
+	templates        *pongo2.TemplateSet
+	sessionMgr       *SessionManager
+	loginLimiter     *LoginLimiter
+	maintenanceMu    sync.Mutex
+	tunnelConfigMu   sync.Mutex
+	credentialWorkMu sync.Mutex
 }
 
 // BootstrapTokenPath returns the one-time Admin bootstrap token path used by
@@ -474,6 +475,17 @@ func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, templateNa
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_, _ = w.Write([]byte(out))
+}
+
+// Admit at most one memory-intensive credential operation per Admin process.
+// Do not queue or retry a credential-bearing POST.
+func (s *Server) beginCredentialWork(w http.ResponseWriter, r *http.Request) bool {
+	if s.credentialWorkMu.TryLock() {
+		return true
+	}
+	w.Header().Set("Retry-After", "5")
+	s.renderStatus(w, r, "credential_busy.html", pongo2.Context{"retry_path": r.URL.Path}, http.StatusServiceUnavailable)
+	return false
 }
 
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {

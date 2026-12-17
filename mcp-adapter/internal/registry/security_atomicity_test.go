@@ -2,6 +2,7 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 )
@@ -610,5 +611,59 @@ func TestSetGrantScopeEnabledAuditedRollsBackWhenAuditFails(t *testing.T) {
 		if grant.Enabled {
 			t.Fatalf("failed status update survived rollback: %+v", grant)
 		}
+	}
+}
+
+func TestBootstrapAdminAuditedRollsBackAndRejectsStaleRequests(t *testing.T) {
+	store := newSecurityTestStore(t)
+	ctx := context.Background()
+	activity := Activity{Actor: "system", Action: "admin_bootstrap", Success: true, Detail: "synthetic bootstrap"}
+	if _, err := store.DB().Exec("CREATE TRIGGER reject_bootstrap_audit BEFORE INSERT ON activity WHEN NEW.action='admin_bootstrap' BEGIN SELECT RAISE(ABORT,'fixture'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.BootstrapAdminAudited(ctx, "fixture-hash-one", activity); err == nil {
+		t.Fatal("bootstrap committed without audit")
+	}
+	if enabled, err := store.HasEnabledAdmin(ctx); err != nil || enabled {
+		t.Fatal("failed bootstrap enabled an account")
+	}
+	if _, err := store.DB().Exec("DROP TRIGGER reject_bootstrap_audit"); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		hash string
+		err  error
+	}
+	results := make(chan result, 2)
+	start := make(chan struct{})
+	for _, hash := range []string{"fixture-hash-one", "fixture-hash-two"} {
+		go func(hash string) { <-start; results <- result{hash, store.BootstrapAdminAudited(ctx, hash, activity)} }(hash)
+	}
+	close(start)
+	winner := ""
+	for i := 0; i < 2; i++ {
+		r := <-results
+		if r.err == nil {
+			if winner != "" {
+				t.Fatal("two successful bootstrap operations")
+			}
+			winner = r.hash
+		} else if !errors.Is(r.err, ErrBootstrapComplete) {
+			t.Fatalf("unexpected rejection: %v", r.err)
+		}
+	}
+	if winner == "" {
+		t.Fatal("no successful bootstrap")
+	}
+	if err := store.BootstrapAdminAudited(ctx, "fixture-stale-hash", activity); !errors.Is(err, ErrBootstrapComplete) {
+		t.Fatal("stale bootstrap accepted")
+	}
+	user, err := store.GetAdminUser(ctx, "admin")
+	if err != nil || user == nil || !user.Enabled || user.PasswordHash != winner {
+		t.Fatal("winning credentials not preserved")
+	}
+	var n int
+	if err := store.DB().QueryRow("SELECT count(*) FROM activity WHERE action='admin_bootstrap' AND success=1").Scan(&n); err != nil || n != 1 {
+		t.Fatalf("bootstrap audit n=%d err=%v", n, err)
 	}
 }

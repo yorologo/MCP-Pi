@@ -415,3 +415,68 @@ func TestCreationFailureRetainsNonSecretFormAndDoesNotReportSuccess(t *testing.T
 		})
 	}
 }
+
+func TestCredentialWorkBusyIsRecoverableAndNeverEchoesPassword(t *testing.T) {
+	srv, _ := setupTestAdminServer(t)
+	f := &adminHTTPFixture{srv: srv}
+	rec := f.local(http.MethodGet, "/login", nil)
+	form := url.Values{"username": {"admin"}, "password": {"testpass"}, "csrf_token": {extractCSRFToken(rec.Body.String())}}
+	srv.credentialWorkMu.Lock()
+	rec = f.local(http.MethodPost, "/login", form)
+	srv.credentialWorkMu.Unlock()
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "5" || !strings.Contains(rec.Body.String(), "Credential verification busy") || strings.Contains(rec.Body.String(), "testpass") {
+		t.Fatalf("wrong busy response %d", rec.Code)
+	}
+	rec = f.local(http.MethodPost, "/login", form)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("login did not recover %d", rec.Code)
+	}
+}
+func TestWebBootstrapAuditFailureAndResidualTokenStatus(t *testing.T) {
+	srv, store := setupTestAdminServer(t)
+	if _, err := store.DB().Exec("UPDATE admin_users SET enabled=0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(srv.cfg.BootstrapTokenFile, []byte("synthetic-bootstrap-fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f := &adminHTTPFixture{srv: srv}
+	rec := f.local(http.MethodGet, "/setup", nil)
+	form := url.Values{"bootstrap_token": {"synthetic-bootstrap-fixture"}, "password": {"synthetic-new-password"}, "password_confirm": {"synthetic-new-password"}, "csrf_token": {extractCSRFToken(rec.Body.String())}}
+	if _, err := store.DB().Exec("CREATE TRIGGER reject_bootstrap_audit BEFORE INSERT ON activity WHEN NEW.action='admin_bootstrap' BEGIN SELECT RAISE(ABORT,'fixture'); END"); err != nil {
+		t.Fatal(err)
+	}
+	rec = f.local(http.MethodPost, "/setup", form)
+	if rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "synthetic-new-password") {
+		t.Fatalf("bootstrap failure status=%d", rec.Code)
+	}
+	if enabled, err := store.HasEnabledAdmin(context.Background()); err != nil || enabled {
+		t.Fatal("failed audited bootstrap enabled account")
+	}
+	if _, err := os.Stat(srv.cfg.BootstrapTokenFile); err != nil {
+		t.Fatal("token lost on rollback")
+	}
+	if _, err := store.DB().Exec("DROP TRIGGER reject_bootstrap_audit"); err != nil {
+		t.Fatal(err)
+	}
+	rec = f.local(http.MethodPost, "/setup", form)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("bootstrap retry status=%d", rec.Code)
+	}
+	if _, err := os.Stat(srv.cfg.BootstrapTokenFile); !os.IsNotExist(err) {
+		t.Fatal("completed bootstrap token not cleaned")
+	}
+	// Simulate a residual file after interruption, without repeating bootstrap.
+	if err := os.WriteFile(srv.cfg.BootstrapTokenFile, []byte("synthetic-residual-fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.login(t, "synthetic-new-password")
+	rec = f.local(http.MethodGet, "/system", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "bootstrap token cleanup pending") || strings.Contains(rec.Body.String(), "synthetic-residual-fixture") {
+		t.Fatalf("residual token observation status=%d", rec.Code)
+	}
+	rec = f.local(http.MethodGet, "/setup", nil)
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/login" {
+		t.Fatal("residual token reopened bootstrap")
+	}
+}
