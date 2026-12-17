@@ -746,6 +746,8 @@ func cmdServeAdmin(args []string) int {
 	allowedHostsFlag := fs.String("allowed-hosts", "", "Comma-separated allowed Host headers")
 	secretDirFlag := fs.String("secret-dir", "", "Path to admin secret directory")
 	dbFlag := fs.String("db", "", "Path to SQLite database")
+	certFlag := fs.String("tls-cert", "", "Admin TLS certificate PEM (or MCP_ADMIN_TLS_CERT)")
+	keyFlag := fs.String("tls-key", "", "Admin TLS private key PEM (or MCP_ADMIN_TLS_KEY)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -792,6 +794,19 @@ func cmdServeAdmin(args []string) int {
 		secretFile = filepath.Join(secretDir, "admin-secret")
 	}
 
+	certPath, keyPath := *certFlag, *keyFlag
+	if certPath == "" {
+		certPath = os.Getenv("MCP_ADMIN_TLS_CERT")
+	}
+	if keyPath == "" {
+		keyPath = os.Getenv("MCP_ADMIN_TLS_KEY")
+	}
+	tlsConfig, err := admin.LoadTLSConfig(certPath, keyPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[ERROR] %v\n", err)
+		return 2
+	}
+
 	dbPath := resolveDBPath(*dbFlag)
 	targetDisc := discovery.NewTargetDiscovery("")
 	store, c, err := initStoreAndCoreWithDiscovery(dbPath, targetDisc)
@@ -808,33 +823,33 @@ func cmdServeAdmin(args []string) int {
 		Core:         c,
 		Discovery:    targetDisc,
 		Version:      buildinfo.GatewayVersion,
+		TLSConfig:    tlsConfig,
 	})
 	if err != nil {
 		log.Fatalf("Failed to create admin server: %v", err)
 	}
 
-	addr := fmt.Sprintf("%s:%d", host, port)
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		log.Fatalf("Failed to bind admin console to %s: %v", addr, err)
 	}
 	defer listener.Close()
 
-	log.Printf("MCP Gateway Admin Console listening on http://%s (allowed hosts: %v)", addr, allowedHosts)
+	scheme := "http"
+	if tlsConfig != nil {
+		scheme = "https"
+	}
+	log.Printf("MCP Gateway Admin Console listening on %s://%s (allowed hosts: %v)", scheme, addr, allowedHosts)
 
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 
-	httpServer := &http.Server{
-		Handler:      adminServer.Handler(),
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 30 * time.Second,
-		IdleTimeout:  60 * time.Second,
-	}
+	httpServer := adminServer.HTTPServer()
 
 	errChan := make(chan error, 1)
 	go func() {
-		errChan <- httpServer.Serve(listener)
+		errChan <- adminServer.ServeHTTPServer(httpServer, listener)
 	}()
 
 	select {

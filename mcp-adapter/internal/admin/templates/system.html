@@ -17,6 +17,26 @@
       <div><dt class="text-slate-400">{{ tr("Session inactivity limit") }}</dt><dd>{{ session_minutes }} {{ tr("minutes") }}</dd></div>
       <div><dt class="text-slate-400">{{ tr("Configuration authority") }}</dt><dd>{{ tr("Service configuration · restart required") }}</dd></div>
     </dl>
+    <div class="rounded-lg border border-slate-700 p-3 space-y-2">
+      <h3 class="font-semibold">{{ tr("Admin connection security") }}</h3>
+      {% if direct_tls %}<p>{{ tr("Current request: direct HTTPS") }}</p>
+      {% elif confidential_access %}<p>{{ tr("Current request: local HTTP; trust the local access path") }}</p>
+      {% else %}<p role="alert" class="text-amber-300">{{ tr("Current request: HTTP without verified confidential transport") }}</p>{% endif %}
+      {% if admin_tls %}
+        <p class="field-help">{{ tr("Native HTTPS configured. Browser trust must be established independently.") }}</p>
+        <p class="break-all text-sm">{{ tr("Certificate names:") }} {{ admin_tls.names }}</p>
+        <p class="text-sm">{{ tr("Valid from:") }} {{ admin_tls.not_before }}</p>
+        <p class="text-sm">{{ tr("Valid until:") }} {{ admin_tls.not_after }}</p>
+        {% if not admin_tls.currently_valid %}<p role="alert" class="text-rose-300">{{ tr("Certificate is outside its validity period") }}</p>{% endif %}
+        <label for="admin-cert-sha" class="field-label">{{ tr("TLS certificate SHA-256") }}</label>
+        <textarea readonly id="admin-cert-sha" rows="2" class="field font-mono text-xs">{{ admin_tls.fingerprint }}</textarea>
+        <button type="button" class="btn-secondary" data-copy-field="admin-cert-sha" data-copied="{{ tr("Copied") }}" data-copy-manual="{{ tr("Selected. Copy manually.") }}">{{ tr("Copy fingerprint") }}</button>
+        <span role="status" data-copy-status class="text-xs"></span>
+      {% else %}
+        <p class="field-help">{{ tr("Native HTTPS is not configured. The appliance administrator can provision a trusted certificate and private key using MCP_ADMIN_TLS_CERT and MCP_ADMIN_TLS_KEY in admin.env. Restart is required. Do not bypass browser certificate warnings.") }}</p>
+      {% endif %}
+      <p class="field-help">{{ tr("Private key material is never displayed. Verify the expected certificate and trust chain through an independent trusted channel.") }}</p>
+    </div>
     <p class="field-help">{{ tr("Host allowlists are not network authentication or TLS. Keep Admin on a trusted access path. Operational limits and account settings are under") }} <a class="underline" href="/settings">{{ tr("Settings") }}</a>{{ tr(". Bind and service lifecycle settings currently require the appliance administrator; arbitrary root commands are not exposed here.") }}</p>
   </section>
   {% if observation_failed %}

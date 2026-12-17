@@ -10,6 +10,9 @@
     </div>
 
     {% include "locale_picker.html" %}
+    {% if not confidential_access %}
+    <p role="alert" class="rounded-lg border border-amber-800 p-3 text-sm text-amber-300">{{ tr("This connection is not verified confidential. Use trusted HTTPS or a trusted local SSH forward before entering credentials.") }}</p>
+    {% endif %}
 
     {% if error %}
     <div class="p-3 bg-rose-950/80 border border-rose-800 text-rose-300 text-sm rounded-lg">

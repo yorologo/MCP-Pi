@@ -3147,6 +3147,7 @@ func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
 		"observation_failed":       observeErr != nil,
 		"admin_bind":               net.JoinHostPort(s.cfg.Host, strconv.Itoa(s.cfg.Port)),
 		"admin_hosts":              strings.Join(s.cfg.AllowedHosts, ", "),
+		"admin_tls":                tlsPublicMetadata(s.cfg.TLSConfig),
 		"session_minutes":          int(SessionTimeout.Minutes()),
 		"connection_prerequisites": connectionPrerequisites(ctx, s.cfg.ConfigDir),
 	})

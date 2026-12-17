@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,6 +38,7 @@ type ServerConfig struct {
 	Core               *core.Core
 	Discovery          *discovery.TargetDiscovery
 	Version            string
+	TLSConfig          *tls.Config
 }
 
 // Server implements the complete Go-only Admin Web console.
@@ -113,6 +115,11 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.cfg.TLSConfig != nil && r.TLS == nil {
+			http.Error(w, "HTTPS required", http.StatusBadRequest)
+			return
+		}
+
 		// 1. Host header validation (prevent DNS rebinding)
 		host := r.Host
 		if colon := strings.LastIndex(host, ":"); colon != -1 {
@@ -269,20 +276,26 @@ func (w *sessionResponseWriter) Write(b []byte) (int, error) {
 	return w.ResponseWriter.Write(b)
 }
 
-// Serve starts listening and serving HTTP traffic.
-func (s *Server) Serve(listener net.Listener) error {
-	server := &http.Server{
-		Handler:      s.Handler(),
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 30 * time.Second,
-		IdleTimeout:  60 * time.Second,
+// HTTPServer is the single source of Admin HTTP and TLS timeouts.
+func (s *Server) HTTPServer() *http.Server {
+	return &http.Server{Handler: s.Handler(), ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, TLSConfig: s.cfg.TLSConfig}
+}
+
+// ServeHTTPServer uses the explicitly configured transport, without fallback.
+func (s *Server) ServeHTTPServer(server *http.Server, listener net.Listener) error {
+	if s.cfg.TLSConfig != nil {
+		return server.ServeTLS(listener, "", "")
 	}
 	return server.Serve(listener)
 }
 
+func (s *Server) Serve(listener net.Listener) error {
+	return s.ServeHTTPServer(s.HTTPServer(), listener)
+}
+
 // ListenAndServe binds to Host:Port and serves traffic.
 func (s *Server) ListenAndServe() error {
-	addr := fmt.Sprintf("%s:%d", s.cfg.Host, s.cfg.Port)
+	addr := net.JoinHostPort(s.cfg.Host, fmt.Sprint(s.cfg.Port))
 	l, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
@@ -421,6 +434,8 @@ func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, templateNa
 		ctx["error"] = translate(message)
 	}
 	ctx["locale"] = locale
+	ctx["confidential_access"] = confidentialAdminRequest(r)
+	ctx["direct_tls"] = r.TLS != nil
 	ctx["tr"] = translate
 	ctx["locale_return"] = "/settings"
 	if templateName == "setup.html" {

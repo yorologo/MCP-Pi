@@ -68,6 +68,9 @@
   <!-- Main Content Area -->
   <main id="main-content" tabindex="-1" class="min-w-0 flex-1 bg-slate-900">
     <div class="mx-auto w-full max-w-7xl space-y-6 px-4 py-5 sm:px-6 sm:py-7 lg:px-8">
+      {% if session.user and not confidential_access %}
+      <p role="alert" class="rounded-lg border border-amber-800 p-3 text-sm text-amber-300">{{ tr("This connection is not verified confidential. Use trusted HTTPS or a trusted local SSH forward before entering credentials.") }} <a href="/system" class="underline">{{ tr("Admin connection security") }}</a></p>
+      {% endif %}
       <!-- Flash Messages -->
       {% with messages = get_flashed_messages() %}
         {% if messages %}
