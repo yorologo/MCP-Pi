@@ -1,6 +1,6 @@
 module mcp-gateway-adapter
 
-go 1.27.1
+go 1.27.5
 
 require (
 	github.com/flosch/pongo2/v6 v6.1.0

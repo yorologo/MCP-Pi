@@ -48,6 +48,23 @@ func TestProjectMetadataMatchesGoContract(t *testing.T) {
 	if got := manifest["runtime"]; got != "go" {
 		t.Fatalf("manifest runtime=%v want=go", got)
 	}
+	// The module directive is the minimum compiler version; metadata must
+	// not advertise an older (potentially vulnerable) build toolchain.
+	module, err := os.ReadFile("go.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	minGo := ""
+	for _, line := range strings.Split(string(module), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[0] == "go" {
+			minGo = fields[1]
+			break
+		}
+	}
+	if minGo == "" || compat["runtime"].(map[string]any)["go_build_version"] != minGo || manifest["go_build_version"] != minGo {
+		t.Fatalf("minimum Go version metadata differs from go.mod: %q", minGo)
+	}
 	jsonInts := func(value any) []int {
 		items, ok := value.([]any)
 		if !ok {

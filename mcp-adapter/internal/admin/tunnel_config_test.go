@@ -51,7 +51,7 @@ func TestTunnelEnvRejectsAmbiguousSyntaxAndPreservesOtherAssignments(t *testing.
 }
 
 func TestTunnelPrivateFilesRejectSymlinksPermissiveModesAndStaleWrites(t *testing.T) {
-	dirPath := t.TempDir()
+	dirPath := privateAdminTempDir(t)
 	dir, err := openPrivateTunnelDir(dirPath)
 	if err != nil {
 		t.Fatal(err)
@@ -243,7 +243,7 @@ func TestChatGPTWebConfigurationIsWriteOnlyAuthenticatedAndAudited(t *testing.T)
 }
 
 func TestTunnelRestoreInitialFileAndRejectUnrelatedReplacement(t *testing.T) {
-	dir, err := openPrivateTunnelDir(t.TempDir())
+	dir, err := openPrivateTunnelDir(privateAdminTempDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

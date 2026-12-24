@@ -188,3 +188,39 @@ assert.equal(liveNode.dataset.refreshPaused,'true');
 liveNode.dataset.refreshAfter='0';
 listeners['htmx:beforeRequest'](liveEvent(0));
 assert.equal(prevented,previousPrevented+1);
+
+// Table preferences are URL input, not CSS selector syntax. A malformed sort
+// key must not abort initialization or prevent usable controls on the page.
+const previousQueryAll = document.querySelectorAll;
+const testHeader = key => ({
+  dataset: {sortKey:key}, textContent:key, attributes:{},
+  appendChild(button){this.button=button;},
+  setAttribute(name,value){this.attributes[name]=value;},
+  querySelector(){return this.button?.child;},
+});
+const tableHeaders=[testHeader('id'),testHeader('count')];
+tableHeaders.forEach(header=>{header.parentElement={children:tableHeaders};});
+tableHeaders[1].dataset.sortType='number';
+const testTableRows=[10,2].map(count=>({dataset:{},children:[{dataset:{},textContent:'item'},{dataset:{},textContent:String(count)}]}));
+let renderedRows=[];
+const tableFixture={
+  tBodies:[{querySelectorAll:()=>testTableRows,appendChild(row){renderedRows.push(row);}}], dataset:{},
+  querySelectorAll:selector=>selector==='th[data-sort-key]'?tableHeaders:[],
+  querySelector:selector=>{
+    const match=/^th\[data-sort-key="([^"\\]*)"\]$/.exec(selector);
+    if(!match) throw new SyntaxError('Invalid CSS selector: '+selector);
+    return tableHeaders.find(header=>header.dataset.sortKey===match[1])||null;
+  },
+};
+document.createElement=()=>({setAttribute(){},addEventListener(){},appendChild(child){this.child=child;}});
+document.querySelectorAll=selector=>selector==='table[data-admin-table]'?[tableFixture]:previousQueryAll(selector);
+for(const [requested,expected] of [['"',''],['unknown',''],['count','count']]){
+  const url=new URL('https://fixture.invalid/targets');
+  url.searchParams.set('sort',requested);url.searchParams.set('dir','asc');
+  globalThis.window={location:url,history:{replaceState(_state,_title,value){window.location=new URL(value);}}};
+  renderedRows=[];
+  assert.doesNotThrow(()=>listeners.DOMContentLoaded(),`sort preference ${requested} should be recoverable`);
+  assert.equal(window.location.searchParams.get('sort')||'',expected);
+  assert.equal(tableHeaders[1].attributes['aria-sort'],expected?'ascending':'none');
+  assert.deepEqual(renderedRows.map(row=>row.children[1].textContent),expected?['2','10']:['10','2']);
+}

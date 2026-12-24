@@ -19,7 +19,7 @@
   },
   "runtime": {
     "implementation": "go",
-    "go_build_version": "1.27.1",
+    "go_build_version": "1.27.5",
     "static_binary": true,
     "architecture": [
       "armv6l",

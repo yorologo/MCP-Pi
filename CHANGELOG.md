@@ -4,6 +4,10 @@ All notable user-visible changes are documented here. Immutable Git tags/GitHub 
 
 ## Unreleased
 
+- Recover from malformed or outdated Admin table sort preferences in shared URLs without interrupting page controls.
+- Reject truncated SSH canonical-path, directory, file-stat, Git status and search responses rather than reporting partial structured results as successful.
+- Require Go 1.27.5 or newer for builds to incorporate the December 2026 standard-library security fixes.
+
 ## 1.7.0
 
 - Commit Web bootstrap with its audit and stale-account condition in one transaction; show residual token state and serialize expensive Web credential operations without weakening password hashing.

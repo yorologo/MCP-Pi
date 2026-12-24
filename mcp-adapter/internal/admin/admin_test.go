@@ -20,10 +20,21 @@ import (
 	"mcp-gateway-adapter/internal/remote"
 )
 
+// Test configuration must mirror the appliance's 0700 private directory.
+// testing.T.TempDir does not guarantee the permissions of its child directory.
+func privateAdminTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp(t.TempDir(), "private-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func setupTestAdminServer(t *testing.T) (*Server, *registry.Store) {
 	t.Helper()
 	ctx := context.Background()
-	tempDir := t.TempDir()
+	tempDir := privateAdminTempDir(t)
 	dbPath := filepath.Join(tempDir, "registry.db")
 	if err := registry.MigratePath(ctx, dbPath); err != nil {
 		t.Fatalf("failed to initialize registry: %v", err)

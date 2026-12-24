@@ -85,6 +85,12 @@ try {
   assert.equal(await evaluate('!!document.querySelector("input[name=pairing_code]")'),false);
   await assertLayout(390,"adb-guide","en");
   console.log("ADMIN_CONNECTION_GUIDE_PASS");
+  // Invalid sort preferences in a shared URL must not disable the table UI.
+  await call("Page.navigate",{url:origin+"/targets?sort=%22&dir=asc"});
+  await waitFor("/targets",'input[type="search"]',"en");
+  assert.equal(await evaluate('new URLSearchParams(location.search).has("sort")'),false);
+  await evaluate(`document.querySelector('th[data-sort-key="target"] button').click()`);
+  assert.equal(await evaluate(`document.querySelector('th[data-sort-key="target"]').getAttribute("aria-sort")`),"ascending");
   await navigate("/projects/add","#project-id","en");
   await submitForm('form:has(#project-id)',{target_id:"journey-target",id:"journey-project",display_name:"Journey project",root:"/srv/fixture",read:true,write:false,enabled:true},"/projects",'a[href="/projects/journey-target/journey-project/edit"]');
   await navigate("/clients/add","#client-id","en");

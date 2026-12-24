@@ -26,6 +26,8 @@ function setupDataTable(table) {
   if (!tbody) return;
 
   const rows = Array.from(tbody.querySelectorAll('tr')).filter(row => row.children.length > 1);
+  const headers = Array.from(table.querySelectorAll('th[data-sort-key]'));
+  const findHeader = key => headers.find(header => header.dataset.sortKey === key);
   rows.forEach((row, index) => { row.dataset.originalIndex = String(index); });
 
   let search = '';
@@ -40,7 +42,7 @@ function setupDataTable(table) {
       row.hidden = !(matchesSearch && matchesImpact);
     });
 
-    const header = sortKey ? table.querySelector('th[data-sort-key="' + sortKey + '"]') : null;
+    const header = sortKey ? findHeader(sortKey) : null;
     if (!header || !sortDirection) {
       rows
         .slice()
@@ -109,7 +111,7 @@ function setupDataTable(table) {
     table.parentElement?.insertAdjacentElement('beforebegin', controls);
   }
 
-  table.querySelectorAll('th[data-sort-key]').forEach(header => {
+  headers.forEach(header => {
     const label = header.textContent.trim();
     const button = document.createElement('button');
     button.type = 'button';
@@ -135,7 +137,7 @@ function setupDataTable(table) {
         sortDirection = 'asc';
       }
 
-      table.querySelectorAll('th[data-sort-key]').forEach(other => {
+      headers.forEach(other => {
         const active = other === header && Boolean(sortDirection);
         other.setAttribute('aria-sort', active ? (sortDirection === 'asc' ? 'ascending' : 'descending') : 'none');
         const marker = other.querySelector('button span[aria-hidden="true"]');
@@ -149,7 +151,7 @@ function setupDataTable(table) {
     const params = new URLSearchParams(window.location.search || '');
     const requestedSort = params.get('sort') || '';
     const requestedDirection = params.get('dir') || '';
-    const header = requestedSort ? table.querySelector('th[data-sort-key="' + requestedSort + '"]') : null;
+    const header = requestedSort ? findHeader(requestedSort) : null;
     if (header && ['asc', 'desc'].includes(requestedDirection)) {
       sortKey = requestedSort;
       sortDirection = requestedDirection;

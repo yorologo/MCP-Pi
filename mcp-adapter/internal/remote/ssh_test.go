@@ -502,3 +502,46 @@ func TestWriteFileAtomicHelperEnforcesCreateAndSHA(t *testing.T) {
 		t.Fatalf("overwritten file data=%q err=%v", data, err)
 	}
 }
+
+// Structured read operations must not return a successful partial result when
+// the SSH capture limit is reached. A partial git status is especially unsafe
+// because an agent can mistakenly conclude the worktree has no other changes.
+func TestStructuredReadsRejectTruncatedSSHOutput(t *testing.T) {
+	transport := localSSHShim(t)
+	target := localTarget()
+	ctx := context.Background()
+	root := t.TempDir()
+	if output, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("initialize fixture: %v: %s", err, output)
+	}
+	file := filepath.Join(root, "long-untracked-name-for-capture-limit.txt")
+	if err := os.WriteFile(file, []byte("needle "+strings.Repeat("x", 256)+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		cap  int
+		read func() error
+	}{
+		{"canonical path", 16, func() error { _, err := transport.ResolveCanonicalPath(ctx, target, file, time.Second); return err }},
+		{"directory", 16, func() error { _, err := transport.ListDirectory(ctx, target, root, 200, time.Second); return err }},
+		{"file stat", 13, func() error { _, err := transport.FileStat(ctx, target, file, time.Second); return err }},
+		{"git status", 16, func() error { _, err := transport.GitStatus(ctx, target, root, time.Second); return err }},
+		{"search", 16, func() error {
+			_, err := transport.Search(ctx, target, root, root, "needle", false, 100, time.Second)
+			return err
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			transport.MaxOutputBytes = defaultMaxOutput
+			if err := tc.read(); err != nil {
+				t.Fatalf("complete output failed: %v", err)
+			}
+			transport.MaxOutputBytes = tc.cap
+			if err := tc.read(); ErrorCode(err) != "SSH_FAILED" || !strings.Contains(err.Error(), "output was truncated") {
+				t.Fatalf("truncated output accepted or not identified: %v", err)
+			}
+		})
+	}
+}

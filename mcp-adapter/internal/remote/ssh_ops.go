@@ -26,6 +26,15 @@ func windowsResolveCanonicalPathScript(candidatePath string) string {
 		"[IO.Path]::GetFullPath($item.FullName)"
 }
 
+// Structured reads must use complete transport payloads. A zero exit status
+// alone says nothing about the local capture boundary.
+func rejectTruncatedRead(result CommandResult) error {
+	if result.StdoutTruncated {
+		return NewError("SSH_FAILED", "Remote output was truncated; verify the result using a narrower authorized request", result.ExitCode)
+	}
+	return nil
+}
+
 func (s *SSHTransport) ResolveCanonicalPath(
 	ctx context.Context,
 	target registry.Target,
@@ -50,6 +59,9 @@ func (s *SSHTransport) ResolveCanonicalPath(
 			return "", NewError("NOT_FOUND", "Path does not exist: "+candidatePath, result.ExitCode)
 		}
 		return "", NewError("SSH_FAILED", nonEmptyRemote(result.Stderr, "Unable to resolve canonical path on target"), result.ExitCode)
+	}
+	if err := rejectTruncatedRead(result); err != nil {
+		return "", err
 	}
 	canonical := lastNonEmptyLine(result.Stdout)
 	if canonical == "" {
@@ -98,6 +110,9 @@ func (s *SSHTransport) ListDirectory(
 		return nil, NewError("SSH_FAILED", nonEmptyRemote(result.Stderr, "Failed to list directory"), result.ExitCode)
 	}
 
+	if err := rejectTruncatedRead(result); err != nil {
+		return nil, err
+	}
 	var entries []DirectoryEntry
 	if isWindowsTarget(target) {
 		for _, line := range strings.Split(strings.TrimSpace(result.Stdout), "\n") {
@@ -182,6 +197,9 @@ func (s *SSHTransport) FileStat(
 	}
 	if !result.OK() {
 		return FileStat{}, NewError("SSH_FAILED", nonEmptyRemote(result.Stderr, "Stat failed"), result.ExitCode)
+	}
+	if err := rejectTruncatedRead(result); err != nil {
+		return FileStat{}, err
 	}
 	parts := strings.Split(strings.TrimSpace(result.Stdout), "\t")
 	if len(parts) != 3 {
@@ -272,6 +290,9 @@ func (s *SSHTransport) GitStatus(
 	if !result.OK() {
 		return "", NewError("SSH_FAILED", strings.TrimSpace(result.Stderr), result.ExitCode)
 	}
+	if err := rejectTruncatedRead(result); err != nil {
+		return "", err
+	}
 	return result.Stdout, nil
 }
 
@@ -317,6 +338,9 @@ func (s *SSHTransport) Search(
 	}
 	if !result.OK() {
 		return nil, NewError("SSH_FAILED", nonEmptyRemote(result.Stderr, "Search failed"), result.ExitCode)
+	}
+	if err := rejectTruncatedRead(result); err != nil {
+		return nil, err
 	}
 	var matches []SearchMatch
 	for _, line := range strings.Split(strings.TrimSpace(result.Stdout), "\n") {
