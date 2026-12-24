@@ -235,7 +235,7 @@ func (s *SSHTransport) ReadFile(
 	} else {
 		command = "p=" + shellQuote(canonicalPath) + "; limit=" + strconv.FormatInt(maxBytes, 10) + `; ` +
 			`if [ ! -e "$p" ]; then exit 2; fi; if [ -L "$p" ] || [ ! -f "$p" ]; then exit 3; fi; size=$(wc -c < "$p") || exit 5; ` +
-			`if [ "$size" -gt "$limit" ]; then exit 4; fi; base64 < "$p" | tr -d '\n'`
+			`if [ "$size" -gt "$limit" ]; then exit 4; fi; base64 -w 0 < "$p"`
 	}
 	maxOutput := int(maxBytes + maxBytes/3 + 8192)
 	if maxOutput < defaultMaxOutput {
@@ -255,6 +255,9 @@ func (s *SSHTransport) ReadFile(
 		return "", NewError("FILE_TOO_LARGE", fmt.Sprintf("File size exceeds allowed limit of %d bytes", maxBytes), result.ExitCode)
 	default:
 		return "", NewError("SSH_FAILED", nonEmptyRemote(result.Stderr, "Error reading file"), result.ExitCode)
+	}
+	if err := rejectTruncatedRead(result); err != nil {
+		return "", err
 	}
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(result.Stdout))
 	if err != nil {

@@ -545,3 +545,47 @@ func TestStructuredReadsRejectTruncatedSSHOutput(t *testing.T) {
 		})
 	}
 }
+
+func TestReadFileRejectsFailedRemoteEncoder(t *testing.T) {
+	transport := localSSHShim(t)
+	ctx := context.Background()
+	file := filepath.Join(t.TempDir(), "fixture.txt")
+	if err := os.WriteFile(file, []byte("complete text"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := transport.ReadFile(ctx, localTarget(), file, 1024, time.Second); err != nil || got != "complete text" {
+		t.Fatalf("normal read = %q, %v", got, err)
+	}
+	// Exercise the default size boundary with multibyte UTF-8 and no line wraps.
+	const limit = 1048576
+	large := strings.Repeat("á", limit/2)
+	largeFile := filepath.Join(t.TempDir(), "large.txt")
+	if err := os.WriteFile(largeFile, []byte(large), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := transport.ReadFile(ctx, localTarget(), largeFile, limit, 5*time.Second); err != nil || got != large {
+		t.Fatalf("boundary read length=%d, error=%v", len(got), err)
+	}
+	if got, err := transport.ReadFile(ctx, localTarget(), largeFile, limit-1, 5*time.Second); ErrorCode(err) != "FILE_TOO_LARGE" || got != "" {
+		t.Fatalf("oversize read length=%d, error=%v", len(got), err)
+	}
+
+	// Simulate an encoder that writes a syntactically valid prefix before an
+	// I/O error. POSIX pipeline status must not turn that into a successful read.
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "base64"), []byte("#!/bin/sh\nprintf YWJj\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if got, err := transport.ReadFile(ctx, localTarget(), file, 1024, time.Second); ErrorCode(err) != "SSH_FAILED" || got != "" {
+		t.Fatalf("failed encoder returned %q, %v; want SSH_FAILED and no partial payload", got, err)
+	}
+	// A successful encoder exit cannot override an exhausted capture budget.
+	encoder := fmt.Sprintf("#!/bin/sh\nhead -c %d /dev/zero | tr '\\000' Y\n", defaultMaxOutput+4)
+	if err := os.WriteFile(filepath.Join(bin, "base64"), []byte(encoder), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := transport.ReadFile(ctx, localTarget(), file, 1024, time.Second); ErrorCode(err) != "SSH_FAILED" || !strings.Contains(err.Error(), "output was truncated") || got != "" {
+		t.Fatalf("truncated read length=%d, error=%v", len(got), err)
+	}
+}
