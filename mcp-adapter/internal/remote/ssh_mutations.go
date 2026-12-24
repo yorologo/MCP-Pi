@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"path"
 	"strconv"
@@ -151,7 +152,7 @@ func (s *SSHTransport) ProbePath(
 			`exists=0; islink=0; isfile=0; isdir=0; canon=''; sha=''; size=0; ` +
 			`if [ -L "$p" ]; then exists=1; islink=1; canon=$(realpath -m -- "$p" 2>/dev/null || true); ` +
 			`elif [ -e "$p" ]; then exists=1; canon=$(realpath -e -- "$p") || exit 9; ` +
-			`if [ -f "$p" ]; then isfile=1; size=$(wc -c < "$p") || exit 9; sha=$(sha256sum -- "$p" | awk '{print $1}') || exit 9; ` +
+			`if [ -f "$p" ]; then isfile=1; size=$(wc -c < "$p") || exit 9; sha=$(sha256sum < "$p") || exit 9; sha=${sha%% *}; ` +
 			`elif [ -d "$p" ]; then isdir=1; fi; fi; ` +
 			`parent=$(dirname -- "$p"); parent_exists=0; parent_link=0; parent_canon=''; ` +
 			`if [ -L "$parent" ]; then parent_exists=1; parent_link=1; parent_canon=$(realpath -m -- "$parent" 2>/dev/null || true); ` +
@@ -170,6 +171,18 @@ func (s *SSHTransport) ProbePath(
 		return PathProbe{}, err
 	}
 	kv := parseKVLines(result.Stdout)
+	// The probe is a structured precondition for mutations. Missing or
+	// contradictory metadata is not evidence that a path is absent or safe.
+	for _, key := range []string{"exists", "is_symlink", "is_file", "is_dir", "parent_exists", "parent_is_symlink"} {
+		if kv[key] != "0" && kv[key] != "1" {
+			return PathProbe{}, NewError("SSH_FAILED", "Invalid path probe flag: "+key, 0)
+		}
+	}
+	for _, key := range []string{"canonical_b64", "parent_canonical_b64", "sha256", "size"} {
+		if _, ok := kv[key]; !ok {
+			return PathProbe{}, NewError("SSH_FAILED", "Missing path probe field: "+key, 0)
+		}
+	}
 	canonical, err := decodeB64(kv["canonical_b64"])
 	if err != nil {
 		return PathProbe{}, NewError("SSH_FAILED", "Invalid canonical path encoding in probe", 0)
@@ -178,17 +191,34 @@ func (s *SSHTransport) ProbePath(
 	if err != nil {
 		return PathProbe{}, NewError("SSH_FAILED", "Invalid parent canonical path encoding in probe", 0)
 	}
-	size, _ := strconv.ParseInt(kv["size"], 10, 64)
+	size, err := strconv.ParseInt(strings.TrimSpace(kv["size"]), 10, 64)
+	if err != nil || size < 0 {
+		return PathProbe{}, NewError("SSH_FAILED", "Invalid size in path probe", 0)
+	}
+	exists, isLink, isFile, isDir := kv["exists"] == "1", kv["is_symlink"] == "1", kv["is_file"] == "1", kv["is_dir"] == "1"
+	parentExists, parentLink := kv["parent_exists"] == "1", kv["parent_is_symlink"] == "1"
+	if (!exists && (isLink || isFile || isDir)) || (isLink && (isFile || isDir)) || (isFile && isDir) || (parentLink && !parentExists) ||
+		(exists && !isLink && canonical == "") || (parentExists && !parentLink && parentCanonical == "") {
+		return PathProbe{}, NewError("SSH_FAILED", "Inconsistent path probe metadata", 0)
+	}
+	sha := strings.TrimSpace(kv["sha256"])
+	if isFile {
+		if digest, err := hex.DecodeString(sha); err != nil || len(digest) != 32 {
+			return PathProbe{}, NewError("SSH_FAILED", "Invalid SHA256 in path probe", 0)
+		}
+	} else if sha != "" || size != 0 {
+		return PathProbe{}, NewError("SSH_FAILED", "Unexpected file metadata in path probe", 0)
+	}
 	return PathProbe{
-		Exists:              kv["exists"] == "1",
-		IsSymlink:           kv["is_symlink"] == "1",
-		IsFile:              kv["is_file"] == "1",
-		IsDir:               kv["is_dir"] == "1",
+		Exists:              exists,
+		IsSymlink:           isLink,
+		IsFile:              isFile,
+		IsDir:               isDir,
 		CanonicalPath:       canonical,
-		ParentExists:        kv["parent_exists"] == "1",
-		ParentIsSymlink:     kv["parent_is_symlink"] == "1",
+		ParentExists:        parentExists,
+		ParentIsSymlink:     parentLink,
 		ParentCanonicalPath: parentCanonical,
-		SHA256:              strings.TrimSpace(kv["sha256"]),
+		SHA256:              sha,
 		Size:                size,
 	}, nil
 }

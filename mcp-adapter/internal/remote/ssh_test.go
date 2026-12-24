@@ -653,3 +653,63 @@ func TestProbePathReturnsBoundedMetadataForRegularFiles(t *testing.T) {
 		t.Fatalf("truncated metadata accepted: %v", err)
 	}
 }
+
+func TestProbePathRejectsUnverifiableMetadata(t *testing.T) {
+	transport := localSSHShim(t)
+	ctx := context.Background()
+	hash := strings.Repeat("a", 64)
+	valid := "exists=1\nis_symlink=0\nis_file=1\nis_dir=0\ncanonical_b64=L2ZpeHR1cmUvZmlsZQ==\nparent_exists=1\nparent_is_symlink=0\nparent_canonical_b64=L2ZpeHR1cmU=\nsha256=" + hash + "\nsize=3\n"
+	for _, tc := range []struct {
+		name, payload string
+		wantError     bool
+	}{
+		{"valid", valid, false},
+		{"missing-size", strings.Replace(valid, "size=3\n", "", 1), true},
+		{"bad-size", strings.Replace(valid, "size=3", "size=unknown", 1), true},
+		{"negative-size", strings.Replace(valid, "size=3", "size=-1", 1), true},
+		{"missing-existence", strings.Replace(valid, "exists=1\n", "", 1), true},
+		{"bad-flag", strings.Replace(valid, "is_symlink=0", "is_symlink=maybe", 1), true},
+		{"conflicting-type", strings.Replace(valid, "is_dir=0", "is_dir=1", 1), true},
+		{"missing-canonical", strings.Replace(valid, "canonical_b64=L2ZpeHR1cmUvZmlsZQ==", "canonical_b64=", 1), true},
+		{"missing-parent", strings.Replace(valid, "parent_canonical_b64=L2ZpeHR1cmU=", "parent_canonical_b64=", 1), true},
+		{"bad-hash", strings.Replace(valid, hash, strings.Repeat("g", 64), 1), true},
+		{"missing-hash", strings.Replace(valid, "sha256="+hash+"\n", "", 1), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(transport.SSHBinary, []byte("#!/bin/sh\nprintf '%s' "+shellQuote(tc.payload)+"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			probe, err := transport.ProbePath(ctx, localTarget(), "/fixture/file", time.Second)
+			if tc.wantError {
+				if ErrorCode(err) != "SSH_FAILED" || probe != (PathProbe{}) {
+					t.Errorf("unverified metadata accepted: %+v, %v", probe, err)
+				}
+			} else if err != nil || !probe.Exists || probe.Size != 3 || probe.SHA256 != hash || probe.CanonicalPath != "/fixture/file" {
+				t.Errorf("valid metadata rejected: %+v, %v", probe, err)
+			}
+		})
+	}
+}
+
+func TestProbePathRequiresSuccessfulSHA256(t *testing.T) {
+	transport := localSSHShim(t)
+	ctx := context.Background()
+	root := t.TempDir()
+	file := filepath.Join(root, "with\\slash.txt")
+	content := []byte("fixture text")
+	if err := os.WriteFile(file, content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("%x", sha256.Sum256(content))
+	if got, err := transport.ProbePath(ctx, localTarget(), file, time.Second); err != nil || got.SHA256 != want {
+		t.Errorf("escaped filename hash=%q, %v; want %s", got.SHA256, err, want)
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "sha256sum"), []byte("#!/bin/sh\nprintf '%s  -\\n' "+shellQuote(want)+"\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if got, err := transport.ProbePath(ctx, localTarget(), file, time.Second); ErrorCode(err) != "SSH_FAILED" || got != (PathProbe{}) {
+		t.Errorf("failed hash command accepted: %+v, %v", got, err)
+	}
+}
