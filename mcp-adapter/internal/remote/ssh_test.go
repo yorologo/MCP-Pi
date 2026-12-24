@@ -589,3 +589,67 @@ func TestReadFileRejectsFailedRemoteEncoder(t *testing.T) {
 		t.Fatalf("truncated read length=%d, error=%v", len(got), err)
 	}
 }
+
+func TestProbePathReturnsBoundedMetadataForRegularFiles(t *testing.T) {
+	transport := localSSHShim(t)
+	ctx := context.Background()
+	root := t.TempDir()
+	// Capture the full simulated remote response before the transport's cap, so
+	// the regression measures transferred bytes, not only the retained buffer.
+	output := filepath.Join(t.TempDir(), "remote-output")
+	t.Setenv("MCP_TEST_PROBE_OUTPUT", output)
+	shim := "#!/bin/sh\nfor last; do :; done\nsh -c \"$last\" > \"$MCP_TEST_PROBE_OUTPUT\"\nstatus=$?\ncat \"$MCP_TEST_PROBE_OUTPUT\"\nexit \"$status\"\n"
+	if err := os.WriteFile(transport.SSHBinary, []byte(shim), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"binary", []byte{0, 0xff, 0xfe, 0x01}},
+		{"large", []byte(strings.Repeat("a", 1048576))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(root, tc.name+".dat")
+			if err := os.WriteFile(file, tc.data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			probe, err := transport.ProbePath(ctx, localTarget(), file, 5*time.Second)
+			payload, readErr := os.ReadFile(output)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			t.Logf("file bytes=%d, remote probe payload bytes=%d", len(tc.data), len(payload))
+			if err != nil {
+				t.Errorf("metadata probe failed: %v", err)
+			}
+			if len(payload) > 4096 || strings.Contains(string(payload), "content_b64=") {
+				t.Errorf("metadata probe transferred file content: %d bytes", len(payload))
+			}
+			if !probe.Exists || !probe.IsFile || probe.IsDir || probe.IsSymlink || !probe.ParentExists || probe.CanonicalPath != file || probe.ParentCanonicalPath != root || probe.Size != int64(len(tc.data)) || probe.SHA256 != fmt.Sprintf("%x", sha256.Sum256(tc.data)) {
+				t.Errorf("incorrect metadata: exists=%v regular=%v size=%d sha=%q", probe.Exists, probe.IsFile, probe.Size, probe.SHA256)
+			}
+			if tc.name == "binary" {
+				if got, err := transport.ReadFile(ctx, localTarget(), file, 1024, time.Second); ErrorCode(err) != "BINARY_FILE_NOT_SUPPORTED" || got != "" {
+					t.Errorf("text read accepted binary: %q, %v", got, err)
+				}
+			}
+			dest := filepath.Join(root, tc.name+".copy")
+			safe, err := transport.ResolveSafeDestination(ctx, localTarget(), root, dest, false, 5*time.Second)
+			if err != nil || safe.Exists || safe.DestinationPath != dest {
+				t.Fatalf("safe destination: %+v, %v", safe, err)
+			}
+			if err := transport.CopyMovePath(ctx, localTarget(), file, safe.DestinationPath, false, 5*time.Second); err != nil {
+				t.Fatal(err)
+			}
+			copied, err := os.ReadFile(dest)
+			if err != nil || sha256.Sum256(copied) != sha256.Sum256(tc.data) {
+				t.Errorf("copied file mismatch: bytes=%d, %v", len(copied), err)
+			}
+		})
+	}
+	transport.MaxOutputBytes = 64
+	if _, err := transport.ProbePath(ctx, localTarget(), root, time.Second); ErrorCode(err) != "SSH_FAILED" || !strings.Contains(err.Error(), "output was truncated") {
+		t.Fatalf("truncated metadata accepted: %v", err)
+	}
+}

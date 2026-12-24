@@ -76,7 +76,6 @@ type PathProbe struct {
 	ParentCanonicalPath string `json:"parent_canonical_path"`
 	SHA256              string `json:"sha256"`
 	Size                int64  `json:"size"`
-	Content             string `json:"content"`
 }
 
 type SafeDestination struct {

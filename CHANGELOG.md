@@ -7,6 +7,7 @@ All notable user-visible changes are documented here. Immutable Git tags/GitHub 
 - Recover from malformed or outdated Admin table sort preferences in shared URLs without interrupting page controls.
 - Reject truncated SSH canonical-path, directory, file-stat, Git status and search responses rather than reporting partial structured results as successful.
 - Reject text-file reads when remote encoding fails or the capture is incomplete, rather than returning partial content.
+- Keep structured mutation path probes metadata-only to avoid transferring unused file contents and rejecting large or binary files during path verification.
 - Require Go 1.27.5 or newer for builds to incorporate the December 2026 standard-library security fixes.
 
 ## 1.7.0

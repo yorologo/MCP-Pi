@@ -112,7 +112,7 @@ func remoteJoin(base, elem string, windows bool) string {
 func windowsProbePathScript(candidatePath string) string {
 	return "$ErrorActionPreference='Stop';" +
 		"$p=" + powerShellQuote(candidatePath) + ";" +
-		"$exists=$false;$islink=$false;$isfile=$false;$isdir=$false;$canon='';$sha='';$size=0;$content='';" +
+		"$exists=$false;$islink=$false;$isfile=$false;$isdir=$false;$canon='';$sha='';$size=0;" +
 		"try{$i=Get-Item -LiteralPath $p -Force -ErrorAction Stop;$exists=$true;" +
 		"$islink=(($i.Attributes -band [IO.FileAttributes]::ReparsePoint)-ne 0);" +
 		"$isdir=$i.PSIsContainer -and -not $islink;$isfile=(-not $i.PSIsContainer) -and -not $islink;" +
@@ -133,7 +133,7 @@ func windowsProbePathScript(candidatePath string) string {
 		"function B64([string]$v){if([string]::IsNullOrEmpty($v)){return ''};return [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($v))};" +
 		"Write-Output ('exists='+([int]$exists));Write-Output ('is_symlink='+([int]$islink));Write-Output ('is_file='+([int]$isfile));Write-Output ('is_dir='+([int]$isdir));" +
 		"Write-Output ('canonical_b64='+(B64 $canon));Write-Output ('parent_exists='+([int]$parentExists));Write-Output ('parent_is_symlink='+([int]$parentLink));" +
-		"Write-Output ('parent_canonical_b64='+(B64 $parentCanon));Write-Output ('sha256='+$sha);Write-Output ('size='+$size);Write-Output ('content_b64='+$content)"
+		"Write-Output ('parent_canonical_b64='+(B64 $parentCanon));Write-Output ('sha256='+$sha);Write-Output ('size='+$size)"
 }
 
 func (s *SSHTransport) ProbePath(
@@ -148,16 +148,16 @@ func (s *SSHTransport) ProbePath(
 	} else {
 		command = "p=" + shellQuote(candidatePath) + `; ` +
 			`b64(){ if [ -z "$1" ]; then printf ''; else printf '%s' "$1" | base64 | tr -d '\n'; fi; }; ` +
-			`exists=0; islink=0; isfile=0; isdir=0; canon=''; sha=''; size=0; content=''; ` +
+			`exists=0; islink=0; isfile=0; isdir=0; canon=''; sha=''; size=0; ` +
 			`if [ -L "$p" ]; then exists=1; islink=1; canon=$(realpath -m -- "$p" 2>/dev/null || true); ` +
 			`elif [ -e "$p" ]; then exists=1; canon=$(realpath -e -- "$p") || exit 9; ` +
-			`if [ -f "$p" ]; then isfile=1; size=$(wc -c < "$p") || exit 9; sha=$(sha256sum -- "$p" | awk '{print $1}') || exit 9; content=$(base64 < "$p" | tr -d '\n') || exit 9; ` +
+			`if [ -f "$p" ]; then isfile=1; size=$(wc -c < "$p") || exit 9; sha=$(sha256sum -- "$p" | awk '{print $1}') || exit 9; ` +
 			`elif [ -d "$p" ]; then isdir=1; fi; fi; ` +
 			`parent=$(dirname -- "$p"); parent_exists=0; parent_link=0; parent_canon=''; ` +
 			`if [ -L "$parent" ]; then parent_exists=1; parent_link=1; parent_canon=$(realpath -m -- "$parent" 2>/dev/null || true); ` +
 			`elif [ -e "$parent" ]; then parent_exists=1; parent_canon=$(realpath -e -- "$parent") || exit 9; fi; ` +
-			`printf 'exists=%s\nis_symlink=%s\nis_file=%s\nis_dir=%s\ncanonical_b64=%s\nparent_exists=%s\nparent_is_symlink=%s\nparent_canonical_b64=%s\nsha256=%s\nsize=%s\ncontent_b64=%s\n' ` +
-			`"$exists" "$islink" "$isfile" "$isdir" "$(b64 "$canon")" "$parent_exists" "$parent_link" "$(b64 "$parent_canon")" "$sha" "$size" "$content"`
+			`printf 'exists=%s\nis_symlink=%s\nis_file=%s\nis_dir=%s\ncanonical_b64=%s\nparent_exists=%s\nparent_is_symlink=%s\nparent_canonical_b64=%s\nsha256=%s\nsize=%s\n' ` +
+			`"$exists" "$islink" "$isfile" "$isdir" "$(b64 "$canon")" "$parent_exists" "$parent_link" "$(b64 "$parent_canon")" "$sha" "$size"`
 	}
 	result, err := s.RunCommand(ctx, target, command, CommandOptions{Timeout: timeout})
 	if err != nil {
@@ -165,6 +165,9 @@ func (s *SSHTransport) ProbePath(
 	}
 	if !result.OK() {
 		return PathProbe{}, structuredRemoteError(result, "Path probe failed")
+	}
+	if err := rejectTruncatedRead(result); err != nil {
+		return PathProbe{}, err
 	}
 	kv := parseKVLines(result.Stdout)
 	canonical, err := decodeB64(kv["canonical_b64"])
@@ -174,13 +177,6 @@ func (s *SSHTransport) ProbePath(
 	parentCanonical, err := decodeB64(kv["parent_canonical_b64"])
 	if err != nil {
 		return PathProbe{}, NewError("SSH_FAILED", "Invalid parent canonical path encoding in probe", 0)
-	}
-	contentBytes, err := base64.StdEncoding.DecodeString(kv["content_b64"])
-	if err != nil && kv["content_b64"] != "" {
-		return PathProbe{}, NewError("SSH_FAILED", "Invalid file content encoding in probe", 0)
-	}
-	if len(contentBytes) > 0 && !utf8.Valid(contentBytes) {
-		return PathProbe{}, NewError("INVALID_ENCODING", "Existing file is not valid UTF-8", 0)
 	}
 	size, _ := strconv.ParseInt(kv["size"], 10, 64)
 	return PathProbe{
@@ -194,7 +190,6 @@ func (s *SSHTransport) ProbePath(
 		ParentCanonicalPath: parentCanonical,
 		SHA256:              strings.TrimSpace(kv["sha256"]),
 		Size:                size,
-		Content:             string(contentBytes),
 	}, nil
 }
 
