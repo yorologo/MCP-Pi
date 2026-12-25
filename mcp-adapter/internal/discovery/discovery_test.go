@@ -4,7 +4,9 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -262,5 +264,102 @@ func TestDiscoveryCacheKeyIncludesEndpoint(t *testing.T) {
 	}
 	if defaultPort != first {
 		t.Fatalf("default port cache key=%q want %q", defaultPort, first)
+	}
+}
+
+func TestRewriteKnownHostsPreservesOtherNamesOnSharedLine(t *testing.T) {
+	for _, operation := range []string{"remove", "replace"} {
+		t.Run(operation, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "known_hosts")
+			disc := NewTargetDiscovery(path)
+			oldKey, _, oldFP := generateTestHostKey(t)
+			newKey, _, newFP := generateTestHostKey(t)
+			original := "# untouched comment\nother,target,alias,third ssh-ed25519 " + oldKey + " shared key comment\n"
+			if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+				t.Fatal(err)
+			}
+			newLine := ""
+			if operation == "replace" {
+				newLine = "target ssh-ed25519 " + newKey
+			}
+			if err := disc.RewriteKnownHosts("target", "alias", newLine); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"other", "third"} {
+				keys, err := disc.GetCanonicalKeys(name, "")
+				if err != nil || len(keys) != 1 || keys[0].Fingerprint != oldFP {
+					t.Fatalf("untouched %s lost its key: %v %v", name, keys, err)
+				}
+			}
+			keys, err := disc.GetCanonicalKeys("target", "alias")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if operation == "remove" && len(keys) != 0 || operation == "replace" && (len(keys) != 1 || keys[0].Fingerprint != newFP) {
+				t.Fatalf("unexpected target keys %v", keys)
+			}
+			content, err := os.ReadFile(path)
+			if err != nil || !strings.Contains(string(content), "other,third ssh-ed25519 "+oldKey+" shared key comment") || !strings.HasPrefix(string(content), "# untouched comment\n") {
+				t.Fatalf("shared line or comment not preserved: %q (%v)", content, err)
+			}
+		})
+	}
+}
+
+func TestRewriteKnownHostsReadFailureLeavesOriginalUntouched(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	disc := NewTargetDiscovery(path)
+	key, _, _ := generateTestHostKey(t)
+	original := "# " + strings.Repeat("x", 70*1024) + "\nother ssh-ed25519 " + key + "\n"
+	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := disc.RewriteKnownHosts("target", "", "target ssh-ed25519 "+key); err == nil {
+		t.Error("rewrite accepted incomplete read")
+	}
+	content, err := os.ReadFile(path)
+	if err != nil || string(content) != original {
+		t.Fatal("rewrite changed original after read failure")
+	}
+}
+
+func TestTrustPresentedKeyRejectsIncompleteCanonicalRead(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "known_hosts")
+	disc := NewTargetDiscovery(path)
+	key, _, fp := generateTestHostKey(t)
+	original := "# " + strings.Repeat("x", 70*1024) + "\nother ssh-ed25519 " + key + "\n"
+	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	shim := "#!/bin/sh\nprintf '%s\\n' 'example.test ssh-ed25519 " + key + "'\n"
+	if err := os.WriteFile(filepath.Join(dir, "ssh-keyscan"), []byte(shim), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	if _, err := disc.TrustPresentedKey(TargetConfig{ID: "target", Host: "example.test", Port: 22}, fp, false); err == nil {
+		t.Error("trust proceeded despite unreadable canonical state")
+	}
+	content, err := os.ReadFile(path)
+	if err != nil || string(content) != original {
+		t.Fatal("trust changed original after incomplete read")
+	}
+}
+
+func TestRewriteKnownHostsPreservesMarkerAndUnrelatedComment(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	disc := NewTargetDiscovery(path)
+	key, _, _ := generateTestHostKey(t)
+	before := "  @revoked\tother,target\tssh-ed25519 " + key + "  preserve  spaces\n"
+	want := "  @revoked\tother\tssh-ed25519 " + key + "  preserve  spaces\n"
+	if err := os.WriteFile(path, []byte(before), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := disc.RewriteKnownHosts("target", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	actual, err := os.ReadFile(path)
+	if err != nil || string(actual) != want {
+		t.Fatalf("expected preserved marker and comment: %q (%v)", actual, err)
 	}
 }

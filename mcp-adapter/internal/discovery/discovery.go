@@ -379,20 +379,34 @@ func (d *TargetDiscovery) RewriteKnownHosts(targetID, alias, newLine string) err
 		for scanner.Scan() {
 			text := scanner.Text()
 			parsed := ParseKnownHostsLine(text)
-			drop := false
 			if parsed != nil {
+				remaining := make([]string, 0, len(parsed.Patterns))
 				for _, p := range parsed.Patterns {
-					if names[p] {
-						drop = true
-						break
+					if !names[p] {
+						remaining = append(remaining, p)
 					}
 				}
+				if len(remaining) == 0 {
+					continue
+				}
+				if len(remaining) != len(parsed.Patterns) {
+					// Remove only the requested names, not the other pins on
+					// the same line. Leave the marker, key and comment intact.
+					start := 0
+					if parsed.Marker != "" {
+						start = strings.Index(text, parsed.Marker) + len(parsed.Marker)
+					}
+					pattern := strings.Join(parsed.Patterns, ",")
+					text = text[:start] + strings.Replace(text[start:], pattern, strings.Join(remaining, ","), 1)
+				}
 			}
-			if !drop {
-				kept = append(kept, text)
-			}
+			kept = append(kept, text)
 		}
-		f.Close()
+		if err := errors.Join(scanner.Err(), f.Close()); err != nil {
+			return fmt.Errorf("read existing known_hosts: %w", err)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
 	}
 
 	if newLine != "" {
@@ -465,7 +479,10 @@ func (d *TargetDiscovery) TrustPresentedKey(target TargetConfig, expectedFP stri
 		return nil, errors.New("the Target no longer presents the reviewed host fingerprint")
 	}
 
-	trusted, _ := d.GetCanonicalKeys(targetID, alias)
+	trusted, err := d.GetCanonicalKeys(targetID, alias)
+	if err != nil {
+		return nil, fmt.Errorf("read pinned SSH identities: %w", err)
+	}
 	for _, k := range trusted {
 		if k.Fingerprint == expectedFP {
 			return d.InspectTargetIdentity(target)
