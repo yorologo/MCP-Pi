@@ -1,7 +1,6 @@
 package remote
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -193,18 +192,13 @@ func (s *SSHTransport) runCommand(
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, sshBinary, args...)
-	if len(options.Stdin) > 0 {
-		cmd.Stdin = bytes.NewReader(options.Stdin)
-	}
 
 	var stdout, stderr limitedBuffer
 	stdout.max = maxOutput
 	stderr.max = maxOutput
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
 
 	started := time.Now()
-	err = cmd.Run()
+	err = runSSHProcess(runCtx, cmd, options.Stdin, &stdout, &stderr)
 	duration := time.Since(started).Milliseconds()
 
 	if runCtx.Err() == context.Canceled {
