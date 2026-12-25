@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"mcp-gateway-adapter/internal/processcapture"
 )
 
 // TargetConfig represents the minimal target information needed for discovery.
@@ -124,6 +126,10 @@ const (
 	defaultDiscoveryCooldown = 10 * time.Second
 	defaultDiscoveryTimeout  = 15 * time.Second
 	maxDiscoveryIPv4Hosts    = 2048
+	maxKeyscanStdout         = 64 * 1024
+	maxKeyscanStderr         = 16 * 1024
+	maxSubnetKeyscanStdout   = 512 * 1024
+	maxSubnetKeyscanStderr   = 128 * 1024
 )
 
 type TargetDiscovery struct {
@@ -243,6 +249,10 @@ func (d *TargetDiscovery) GetRemoteHostKeys(host string, port int, timeout time.
 }
 
 func (d *TargetDiscovery) getRemoteHostKeys(parent context.Context, host string, port int, timeout time.Duration) ([]*HostKeyEntry, error) {
+	return d.scanHostKeys(parent, host, port, timeout, maxKeyscanStdout, maxKeyscanStderr)
+}
+
+func (d *TargetDiscovery) scanHostKeys(parent context.Context, host string, port int, timeout time.Duration, stdoutLimit, stderrLimit int) ([]*HostKeyEntry, error) {
 	if port <= 0 {
 		port = 22
 	}
@@ -262,7 +272,15 @@ func (d *TargetDiscovery) getRemoteHostKeys(parent context.Context, host string,
 		host,
 	)
 
-	out, err := cmd.Output()
+	// Bound the complete transcript by scan scope. Abort a flood rather
+	// than retain unlimited output or parse a truncated identity.
+	stdout := processcapture.Buffer{Limit: stdoutLimit, OnTruncate: cancel}
+	stderr := processcapture.Buffer{Limit: stderrLimit, OnTruncate: cancel}
+	err := processcapture.Run(ctx, cmd, nil, &stdout, &stderr)
+	if stdout.Truncated || stderr.Truncated {
+		return nil, errors.New("SSH host-key scan exceeded its output limit")
+	}
+	out := stdout.Bytes()
 	if ctx.Err() != nil {
 		return nil, fmt.Errorf("SSH host-key scan did not complete: %w", ctx.Err())
 	}
@@ -654,7 +672,12 @@ func (d *TargetDiscovery) FindMovedTarget(ctx context.Context, target TargetConf
 		return nil, err
 	}
 	if result.Status == "TARGET_NOT_FOUND" {
-		result, err = d.findMovedTargetSubnets(ctx, target, GetActivePrivateIPv4Subnets(target.Host), scan)
+		// The existing bounded LAN fallback scans a CIDR, not a single
+		// endpoint. Give only that internal path a larger aggregate cap.
+		scanSubnet := func(subnet string, port int, timeout time.Duration) ([]*HostKeyEntry, error) {
+			return d.scanHostKeys(ctx, subnet, port, timeout, maxSubnetKeyscanStdout, maxSubnetKeyscanStderr)
+		}
+		result, err = d.findMovedTargetSubnets(ctx, target, GetActivePrivateIPv4Subnets(target.Host), scanSubnet)
 		if err != nil {
 			return nil, err
 		}

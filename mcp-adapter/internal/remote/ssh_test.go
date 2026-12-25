@@ -295,24 +295,6 @@ func TestProbeFactsRetriesTransientEmptyShizukuUID(t *testing.T) {
 	}
 }
 
-func TestLimitedBufferTruncatesWithoutShortWrite(t *testing.T) {
-	var buffer limitedBuffer
-	buffer.max = 4
-	n, err := buffer.Write([]byte("abcdef"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n != 6 {
-		t.Fatalf("reported write=%d want=6", n)
-	}
-	if !buffer.truncated {
-		t.Fatal("discarded bytes not marked")
-	}
-	if got := string(buffer.Bytes()); got != "abcd" {
-		t.Fatalf("buffer=%q want=abcd", got)
-	}
-}
-
 func localSSHShim(t *testing.T) *SSHTransport {
 	t.Helper()
 	if runtime.GOOS == "windows" {

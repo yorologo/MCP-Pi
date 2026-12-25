@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"mcp-gateway-adapter/internal/discovery"
+	"mcp-gateway-adapter/internal/processcapture"
 	"mcp-gateway-adapter/internal/registry"
 )
 
@@ -193,12 +194,12 @@ func (s *SSHTransport) runCommand(
 
 	cmd := exec.CommandContext(runCtx, sshBinary, args...)
 
-	var stdout, stderr limitedBuffer
-	stdout.max = maxOutput
-	stderr.max = maxOutput
+	var stdout, stderr processcapture.Buffer
+	stdout.Limit = maxOutput
+	stderr.Limit = maxOutput
 
 	started := time.Now()
-	err = runSSHProcess(runCtx, cmd, options.Stdin, &stdout, &stderr)
+	err = processcapture.Run(runCtx, cmd, options.Stdin, &stdout, &stderr)
 	duration := time.Since(started).Milliseconds()
 
 	if ctxErr := sshContextError(runCtx, timeout); ctxErr != nil {
@@ -229,8 +230,8 @@ func (s *SSHTransport) runCommand(
 		Stdout:          validUTF8(stdout.Bytes()),
 		Stderr:          validUTF8(stderr.Bytes()),
 		DurationMS:      duration,
-		StdoutTruncated: stdout.truncated,
-		StderrTruncated: stderr.truncated,
+		StdoutTruncated: stdout.Truncated,
+		StderrTruncated: stderr.Truncated,
 	}
 	if err == nil {
 		return result, nil
@@ -454,32 +455,6 @@ func nonEmptyRemote(value, fallback string) string {
 	}
 	return strings.TrimSpace(value)
 }
-
-type limitedBuffer struct {
-	max       int
-	data      []byte
-	truncated bool
-}
-
-func (b *limitedBuffer) Write(p []byte) (int, error) {
-	if b.max <= 0 {
-		b.truncated = b.truncated || len(p) > 0
-		return len(p), nil
-	}
-	remaining := b.max - len(b.data)
-	if len(p) > remaining {
-		b.truncated = true
-	}
-	if remaining > 0 {
-		if remaining > len(p) {
-			remaining = len(p)
-		}
-		b.data = append(b.data, p[:remaining]...)
-	}
-	return len(p), nil
-}
-
-func (b *limitedBuffer) Bytes() []byte { return b.data }
 
 func isSafeEnvIdentifier(key string) bool {
 	if len(key) == 0 {

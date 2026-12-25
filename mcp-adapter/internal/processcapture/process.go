@@ -1,4 +1,4 @@
-package remote
+package processcapture
 
 import (
 	"context"
@@ -10,10 +10,11 @@ import (
 	"syscall"
 )
 
-// runSSHProcess owns the capture pipes so that the command context also
+// Run owns the capture pipes so that the command context also
 // bounds draining them. CommandContext alone kills only the direct process;
-// descendants can keep inherited descriptors open even after it exits.
-func runSSHProcess(ctx context.Context, cmd *exec.Cmd, input []byte, stdout, stderr io.Writer) error {
+// descendants can keep inherited descriptors open even after it exits. The
+// caller must construct cmd with exec.CommandContext using the same context.
+func Run(ctx context.Context, cmd *exec.Cmd, input []byte, stdout, stderr io.Writer) error {
 	type pipe struct {
 		local, child *os.File
 	}

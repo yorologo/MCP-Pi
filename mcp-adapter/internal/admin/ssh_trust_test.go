@@ -36,6 +36,7 @@ func TestSSHTrustSeparatesLocalPinAndAuditFromReachability(t *testing.T) {
 		{"fingerprint-mismatch", other, oldFP, "", "", other, 302, 1, 1, 1, false},
 		{"unreachable-before-confirmation", other, fp, "", "", other, 302, 1, 1, 1, false},
 		{"partial-scan-rejected", other, fp, "", "", other, 302, 1, 1, 1, false},
+		{"scan-output-limit", other, fp, "", "", other, 302, 1, 1, 1, false},
 		{"intent-unavailable", other, fp, "", "trust_target_ssh_identity_attempt", other, 503, 0, 0, 0, false},
 		{"outcome-unavailable-after-pin", other, fp, "", "trust_target_ssh_identity", other + pin, 503, 1, 1, 0, false},
 		{"outcome-unavailable-after-rejection", other, oldFP, "", "trust_target_ssh_identity", other, 503, 1, 1, 0, false},
@@ -57,6 +58,13 @@ func TestSSHTrustSeparatesLocalPinAndAuditFromReachability(t *testing.T) {
 			}
 			if tc.name == "partial-scan-rejected" {
 				shim += "exit 2\n"
+			}
+			if tc.name == "scan-output-limit" {
+				flood := filepath.Join(dir, "flood")
+				if err := os.WriteFile(flood, []byte(strings.Repeat("# synthetic-line\n", 5000)), 0600); err != nil {
+					t.Fatal(err)
+				}
+				shim += "/bin/cat '" + flood + "'\n"
 			}
 			if err := os.WriteFile(filepath.Join(dir, "ssh-keyscan"), []byte(shim), 0700); err != nil {
 				t.Fatal(err)
@@ -143,8 +151,12 @@ func TestSSHTrustSeparatesLocalPinAndAuditFromReachability(t *testing.T) {
 			} else if session.Flashes[0].Category != "danger" {
 				t.Errorf("incorrect failure: %+v", session.Flashes)
 			}
-			if tc.name == "partial-scan-rejected" {
-				if !strings.Contains(session.Flashes[0].Message, "SSH host-key scan failed") {
+			if tc.name == "partial-scan-rejected" || tc.name == "scan-output-limit" {
+				reason := "SSH host-key scan failed"
+				if tc.name == "scan-output-limit" {
+					reason = "SSH host-key scan exceeded its output limit"
+				}
+				if !strings.Contains(session.Flashes[0].Message, reason) {
 					t.Errorf("partial scan reason absent: %+v", session.Flashes)
 				}
 				// A fresh edit page must show the scan failure, not an untrusted
@@ -157,7 +169,7 @@ func TestSSHTrustSeparatesLocalPinAndAuditFromReachability(t *testing.T) {
 				req.AddCookie(&http.Cookie{Name: DefaultSessionCookie, Value: cookie.Value})
 				page := httptest.NewRecorder()
 				srv.Handler().ServeHTTP(page, req)
-				if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "SSH identity inspection is unavailable") || !strings.Contains(page.Body.String(), "SSH host-key scan failed") || strings.Contains(page.Body.String(), fp) {
+				if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "SSH identity inspection is unavailable") || !strings.Contains(page.Body.String(), reason) || strings.Contains(page.Body.String(), fp) {
 					t.Errorf("edit page did not expose incomplete identity scan correctly: status=%d", page.Code)
 				}
 			}
