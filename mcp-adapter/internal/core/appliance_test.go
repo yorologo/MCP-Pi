@@ -970,3 +970,54 @@ func TestScalarObservationsPreserveStatusJSON(t *testing.T) {
 		})
 	}
 }
+
+func TestDoctorSeparatesClientInventoryFromEffectiveAccess(t *testing.T) {
+	for _, tc := range []struct {
+		name, setup, status, message string
+		ok                           bool
+	}{
+		{"empty", "", "SKIP", "0 enabled of 0 registered clients; external access not tested", true},
+		{"disabled-only", "INSERT INTO ai_clients(id,display_name,enabled) VALUES ('disabled','Disabled',0)", "SKIP", "0 enabled of 1 registered clients; external access not tested", true},
+		{"mixed", "INSERT INTO ai_clients(id,display_name,enabled,notes) VALUES ('disabled','Disabled',0,'fixture-note-private'),('enabled','Enabled',1,'fixture-note-private')", "SKIP", "1 enabled of 2 registered clients; external access not tested", true},
+		{"invalid-enabled", "INSERT INTO ai_clients(id,display_name,enabled) VALUES ('bad','Bad','not-an-integer')", "FAIL", "Client Registry inventory unavailable", false},
+		{"unreadable", "ALTER TABLE ai_clients RENAME TO unavailable_clients", "FAIL", "Client Registry inventory unavailable", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, ctx, _, _ := seededApplianceCore(t)
+			if tc.setup != "" {
+				if _, err := c.store.DB().ExecContext(ctx, tc.setup); err != nil {
+					t.Fatal(err)
+				}
+			}
+			resp := c.GatewayDoctor(ctx, "fixture-client-doctor", DoctorOptions{})
+			result := resp.Result.(map[string]any)
+			entry := result["control_path"].(map[string]any)["client_entrypoint"].(map[string]string)
+			if resp.OK != tc.ok || entry["status"] != tc.status || entry["message"] != tc.message {
+				t.Errorf("response ok=%v overall=%v entry=%v; want %v/%s/%s", resp.OK, result["status"], entry, tc.ok, tc.status, tc.message)
+			}
+			if !tc.ok && (resp.Error == nil || resp.Error.Code != "DOCTOR_FAILED" || result["status"] != "ERROR") {
+				t.Errorf("inventory failure not a required Doctor failure: %+v", resp)
+			}
+			found := false
+			for _, check := range result["checks"].([]DoctorCheck) {
+				if check.Name == "Client Registry" {
+					found = true
+					if !check.Required || check.Passed != tc.ok || !strings.Contains(check.Message, tc.message) {
+						t.Errorf("incorrect Client Registry check: %+v", check)
+					}
+				}
+			}
+			if !found {
+				t.Error("missing Client Registry diagnostic")
+			}
+			raw, err := json.Marshal(responseMap(resp))
+			if err != nil || strings.Contains(string(raw), "fixture-note-private") {
+				t.Fatal("inventory exposed private notes or failed to encode")
+			}
+			var auditSuccess bool
+			if err := c.store.DB().QueryRow("SELECT success FROM activity WHERE action='DOCTOR_CHECK' ORDER BY id DESC LIMIT 1").Scan(&auditSuccess); err != nil || auditSuccess != tc.ok {
+				t.Errorf("Doctor audit success=%v err=%v want=%v", auditSuccess, err, tc.ok)
+			}
+		})
+	}
+}

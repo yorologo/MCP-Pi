@@ -650,14 +650,16 @@ func (c *Core) GatewayDoctor(ctx context.Context, requestID string, opts DoctorO
 		})
 	}
 
-	clients, err := c.store.ListClients(ctx)
+	registered, enabled, err := c.store.ClientCounts(ctx)
 	clientStatus := "SKIP"
-	clientMsg := "No registered clients"
+	clientMsg := fmt.Sprintf("%d enabled of %d registered clients; external access not tested", enabled, registered)
+	clientCheck := DoctorCheck{Name: "Client Registry", Passed: true, Message: clientMsg, Severity: "error", Required: true}
 	if err != nil {
-		clientStatus, clientMsg = "FAIL", err.Error()
-	} else if len(clients) > 0 {
-		clientStatus, clientMsg = "PASS", "Registered client entrypoint available"
+		clientStatus, clientMsg = "FAIL", "Client Registry inventory unavailable"
+		clientCheck.Passed = false
+		clientCheck.Message = clientMsg + ": " + err.Error()
 	}
+	checks = append(checks, clientCheck)
 
 	controlPath := map[string]any{
 		"appliance":         map[string]string{"status": applianceStatus, "message": applianceMsg},

@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -422,4 +423,73 @@ func TestRetentionRechecksPolicyBetweenBatches(t *testing.T) {
 	if live, err := store.GetActivityCount(ctx); err != nil || live != 1501 {
 		t.Fatalf("live=%d err=%v", live, err)
 	}
+}
+
+func TestClientCountsPreserveEnrollmentAndRejectInvalidFlags(t *testing.T) {
+	store, ctx := seededStore(t)
+	if _, err := store.DB().ExecContext(ctx, `INSERT INTO ai_clients(id,display_name,enabled) VALUES ('off','Off',0),('nonzero','Nonzero',2)`); err != nil {
+		t.Fatal(err)
+	}
+	if total, enabled, err := store.ClientCounts(ctx); err != nil || total != 3 || enabled != 2 {
+		t.Fatalf("counts=%d/%d err=%v", total, enabled, err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if total, enabled, err := store.ClientCounts(cancelled); err == nil || total != 0 || enabled != 0 {
+		t.Fatalf("cancelled counts=%d/%d err=%v", total, enabled, err)
+	}
+	for _, value := range []any{"bad", 1.5} {
+		if _, err := store.DB().ExecContext(ctx, "UPDATE ai_clients SET enabled=? WHERE id='off'", value); err != nil {
+			t.Fatal(err)
+		}
+		if total, enabled, err := store.ClientCounts(ctx); err == nil || total != 0 || enabled != 0 {
+			t.Errorf("invalid flag %v: counts=%d/%d err=%v", value, total, enabled, err)
+		}
+	}
+	if _, err := store.DB().ExecContext(ctx, "UPDATE ai_clients SET enabled=? WHERE id='off'", int64(math.MaxInt64)); err != nil {
+		t.Fatal(err)
+	}
+	total, enabled, err := store.ClientCounts(ctx)
+	if int64(math.MaxInt) < int64(math.MaxInt64) {
+		if err == nil || total != 0 || enabled != 0 {
+			t.Errorf("architecture overflow accepted: %d/%d %v", total, enabled, err)
+		}
+	} else if err != nil || total != 3 || enabled != 3 {
+		t.Errorf("representable nonzero flag rejected: %d/%d %v", total, enabled, err)
+	}
+	if _, err := store.DB().ExecContext(ctx, "UPDATE ai_clients SET enabled=0 WHERE id='off'"); err != nil {
+		t.Fatal(err)
+	}
+	if total, enabled, err := store.ClientCounts(ctx); err != nil || total != 3 || enabled != 2 {
+		t.Fatalf("corrected counts=%d/%d err=%v", total, enabled, err)
+	}
+}
+
+func BenchmarkDoctorClientInventory(b *testing.B) {
+	store, ctx := seededStore(b)
+	notes := strings.Repeat("fixture ", 1024)
+	for i := 0; i < 128; i++ {
+		id := fmt.Sprintf("fixture-%03d", i)
+		if _, err := store.DB().ExecContext(ctx, "INSERT INTO ai_clients(id,display_name,enabled,notes) VALUES (?,?,?,?)", id, id, i%2, notes); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.Run("full_list", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			clients, err := store.ListClients(ctx)
+			if err != nil || len(clients) != 129 {
+				b.Fatalf("clients=%d err=%v", len(clients), err)
+			}
+		}
+	})
+	b.Run("counts", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			total, enabled, err := store.ClientCounts(ctx)
+			if err != nil || total != 129 || enabled != 65 {
+				b.Fatalf("counts=%d/%d err=%v", total, enabled, err)
+			}
+		}
+	})
 }

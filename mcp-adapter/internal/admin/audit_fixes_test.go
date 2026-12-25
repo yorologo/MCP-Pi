@@ -610,3 +610,36 @@ func TestSystemScalarObservationsRenderUnknownSeparatelyFromZero(t *testing.T) {
 		}
 	}
 }
+
+func TestMaintenanceShowsClientRegistryWithoutClaimingExternalAccess(t *testing.T) {
+	srv, store := setupTestAdminServer(t)
+	f := &adminHTTPFixture{srv: srv}
+	f.login(t, "testpass")
+	rec := f.local(http.MethodGet, "/maintenance", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("maintenance status=%d", rec.Code)
+	}
+	csrf := extractCSRFToken(rec.Body.String())
+	if csrf == "" {
+		t.Fatal("missing CSRF token")
+	}
+	if _, err := store.DB().Exec("UPDATE ai_clients SET enabled=0, notes='fixture-note-private' WHERE id='test-client'"); err != nil {
+		t.Fatal(err)
+	}
+	run := func() *httptest.ResponseRecorder {
+		return f.local(http.MethodPost, "/maintenance/doctor", url.Values{"scope": {"local"}, "csrf_token": {csrf}})
+	}
+	rec = run()
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, "Client Registry") || !strings.Contains(body, "0 enabled of 1 registered clients; external access not tested") || strings.Contains(body, "fixture-note-private") {
+		t.Fatalf("client inventory was not correctly rendered: status=%d", rec.Code)
+	}
+	if _, err := store.DB().Exec("ALTER TABLE ai_clients RENAME TO unavailable_clients"); err != nil {
+		t.Fatal(err)
+	}
+	rec = run()
+	body = rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, "Client Registry inventory unavailable") || !strings.Contains(body, "ERROR") {
+		t.Fatalf("required inventory failure was not rendered: status=%d", rec.Code)
+	}
+}

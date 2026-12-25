@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -464,6 +465,25 @@ ORDER BY task_name
 		return nil, fmt.Errorf("iterate tasks for %s/%s: %w", targetID, projectID, err)
 	}
 	return out, nil
+}
+
+// ClientCounts observes enrollment without hydrating client notes or IDs.
+// Preserve the existing nonzero integer enabled semantics and reject invalid
+// stored values rather than counting malformed flags as enabled.
+func (s *Store) ClientCounts(ctx context.Context) (registered, enabled int, err error) {
+	var invalid int
+	err = s.db.QueryRowContext(ctx, `
+SELECT COUNT(*), COUNT(CASE WHEN typeof(enabled)='integer' AND enabled<>0 THEN 1 END),
+       COUNT(CASE WHEN typeof(enabled)<>'integer' OR enabled NOT BETWEEN ? AND ? THEN 1 END)
+FROM ai_clients
+`, math.MinInt, math.MaxInt).Scan(&registered, &enabled, &invalid)
+	if err != nil {
+		return 0, 0, fmt.Errorf("count clients: %w", err)
+	}
+	if invalid != 0 {
+		return 0, 0, fmt.Errorf("%d invalid Client enabled flag(s)", invalid)
+	}
+	return registered, enabled, nil
 }
 
 func (s *Store) ListClients(ctx context.Context) ([]Client, error) {
