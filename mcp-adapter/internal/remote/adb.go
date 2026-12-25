@@ -99,20 +99,75 @@ func readADBInventory(conn io.ReadWriter) (string, error) {
 	return string(data), nil
 }
 
+// The daemon assigns transport IDs across its entire transport list. A
+// reused positive ID across rows means the snapshot is contradictory, even
+// when one row is USB, offline, malformed, or not an eligible Wi-Fi selector.
+// Do not publish any result derived from such a snapshot. The length-prefixed
+// smart socket frame bounds the number of IDs and fields examined.
+func walkADBInventory(inventory string, visit func(serial, line string)) error {
+	seenIDs := map[uint64]int{}
+	row := 0
+	for line := range strings.SplitSeq(inventory, "\n") {
+		row++
+		// Avoid allocating a field slice for unrelated transports. Only
+		// eligible or selected rows need the full metadata parser.
+		var serial string
+		fieldIndex := 0
+		for field := range strings.FieldsSeq(line) {
+			fieldIndex++
+			if fieldIndex == 1 {
+				serial = field
+			}
+			if fieldIndex <= 2 {
+				continue
+			}
+			raw, ok := strings.CutPrefix(field, "transport_id:")
+			if !ok {
+				continue
+			}
+			id := positiveADBTransportID(raw)
+			if id == 0 {
+				continue
+			}
+			if prior, exists := seenIDs[id]; exists && prior != row {
+				return NewError("ADB_IDENTITY_AMBIGUOUS", "ADB inventory contains conflicting transport identities", -1)
+			}
+			seenIDs[id] = row
+		}
+		if serial != "" {
+			visit(serial, line)
+		}
+	}
+	return nil
+}
+
+func positiveADBTransportID(raw string) uint64 {
+	id, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return id
+}
+
 func selectADBDevice(inventory, serial string) (map[string]any, error) {
 	if !registry.ValidADBSerial(serial) {
 		return nil, NewError("ADB_INVALID_SERIAL", "Invalid configured ADB Wi-Fi selector", -1)
 	}
 	var selected []string
-	for _, line := range strings.Split(inventory, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 0 || fields[0] != serial {
-			continue
+	ambiguous := false
+	if err := walkADBInventory(inventory, func(candidate, line string) {
+		if candidate != serial {
+			return
 		}
 		if selected != nil {
-			return nil, NewError("ADB_IDENTITY_AMBIGUOUS", "Configured device serial is ambiguous", -1)
+			ambiguous = true
 		}
-		selected = fields
+		selected = strings.Fields(line)
+	}); err != nil {
+		return nil, err
+	}
+	if ambiguous {
+		return nil, NewError("ADB_IDENTITY_AMBIGUOUS", "Configured device serial is ambiguous", -1)
 	}
 	return parseADBDevice(selected)
 }
@@ -138,8 +193,7 @@ func parseADBDevice(selected []string) (map[string]any, error) {
 		case "usb":
 			return nil, NewError("ADB_TRANSPORT_UNVERIFIED", "USB transport is not supported", -1)
 		case "transport_id":
-			id, err := strconv.ParseUint(value, 10, 64)
-			if transportID || err != nil || id == 0 {
+			if transportID || positiveADBTransportID(value) == 0 {
 				return nil, NewError("ADB_TRANSPORT_UNVERIFIED", "Invalid or ambiguous ADB transport ID", -1)
 			}
 			transportID = true
@@ -183,23 +237,23 @@ func AndroidCandidates(ctx context.Context) ([]ADBCandidate, error) {
 func selectADBCandidates(inventory string) ([]ADBCandidate, error) {
 	seen := map[string]bool{}
 	candidates := map[string]ADBCandidate{}
-	for _, line := range strings.Split(inventory, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 0 || !registry.ValidADBSerial(fields[0]) {
-			continue
+	if err := walkADBInventory(inventory, func(selector, line string) {
+		if !registry.ValidADBSerial(selector) {
+			return
 		}
-		selector := fields[0]
 		if seen[selector] {
 			delete(candidates, selector)
-			continue
+			return
 		}
 		seen[selector] = true
-		facts, err := parseADBDevice(fields)
+		facts, err := parseADBDevice(strings.Fields(line))
 		if err != nil {
-			continue
+			return
 		}
 		model, _ := facts["model"].(string)
 		candidates[selector] = ADBCandidate{Selector: selector, Model: model}
+	}); err != nil {
+		return nil, err
 	}
 	// Do not silently truncate or choose an arbitrary device on overflow.
 	if len(candidates) > 32 {

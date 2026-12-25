@@ -2,9 +2,11 @@ package core
 
 import (
 	"context"
+	"strings"
+	"testing"
+
 	"mcp-gateway-adapter/internal/registry"
 	"mcp-gateway-adapter/internal/remote"
-	"testing"
 )
 
 func TestAndroidStatusRequiresExactGrantAndAudit(t *testing.T) {
@@ -89,6 +91,20 @@ func TestAndroidStatusRequiresExactGrantAndAudit(t *testing.T) {
 	}
 	if err := db.QueryRow("SELECT COUNT(*) FROM activity WHERE action='ANDROID_STATUS' AND success=0 AND error_code='ADB_DEVICE_NOT_READY'").Scan(&n); err != nil || n != 1 {
 		t.Fatalf("failed probe audit=%d err=%v", n, err)
+	}
+	// A contradictory daemon inventory must produce a failed outcome, not
+	// a reachable device or a private inventory payload.
+	r = c.androidStatus(ctx, "req-ambiguous", "client", "phone", func(context.Context, string) (map[string]any, error) {
+		return map[string]any{"model": "PrivateAmbiguousFixture"}, remote.NewError("ADB_IDENTITY_AMBIGUOUS", "PrivateAmbiguousFixture", -1)
+	})
+	if r.OK || r.Result != nil || r.Error == nil || r.Error.Code != "ADB_IDENTITY_AMBIGUOUS" || strings.Contains(r.Error.Message, "PrivateAmbiguousFixture") {
+		t.Fatalf("ambiguous result=%+v", r)
+	}
+	if err := db.QueryRow("SELECT COUNT(*) FROM activity WHERE action='ANDROID_STATUS' AND success=0 AND error_code='ADB_IDENTITY_AMBIGUOUS'").Scan(&n); err != nil || n != 1 {
+		t.Fatalf("ambiguous audit=%d err=%v", n, err)
+	}
+	if err := db.QueryRow("SELECT COUNT(*) FROM activity WHERE detail LIKE '%PrivateAmbiguousFixture%'").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("inventory retained=%d err=%v", n, err)
 	}
 	if err := c.store.SetSetting(ctx, "gateway_enabled", "false"); err != nil {
 		t.Fatal(err)

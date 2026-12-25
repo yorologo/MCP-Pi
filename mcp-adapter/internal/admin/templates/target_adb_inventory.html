@@ -8,7 +8,9 @@
   </div>
   <section class="card space-y-4 p-4 sm:p-6">
     <p class="text-sm text-slate-300">{{ tr("Target:") }} {{ target.id }}{{ tr(". Confirm the intended phone using Android Wireless debugging and the trusted local ADB daemon. This list is transient and does not verify TLS or peer identity. Choosing a selector does not enable access or grant permissions.") }}</p>
-    {% if inventory_failed %}
+    {% if identity_ambiguous %}
+      <p class="text-sm text-rose-300">{{ tr("ADB inventory contains conflicting transport identities. No devices are shown; review the trusted local daemon.") }}</p>
+    {% elif inventory_failed %}
       <p class="text-sm text-rose-300">{{ tr("ADB inventory unavailable. Check the local daemon and the phone's pairing from the trusted appliance terminal.") }}</p>
     {% elif choices %}
       <form method="POST" action="{{ url_for('admin.target_adb', target.id) }}" class="space-y-3">

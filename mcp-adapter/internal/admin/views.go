@@ -1006,7 +1006,7 @@ func (s *Server) handleADBInventory(w http.ResponseWriter, r *http.Request, targ
 		return
 	}
 	if code != "" {
-		s.renderStatus(w, r, "target_adb_inventory.html", pongo2.Context{"target": target, "inventory_failed": true, "section": "targets"}, http.StatusServiceUnavailable)
+		s.renderStatus(w, r, "target_adb_inventory.html", pongo2.Context{"target": target, "inventory_failed": true, "identity_ambiguous": code == "ADB_IDENTITY_AMBIGUOUS", "section": "targets"}, http.StatusServiceUnavailable)
 		return
 	}
 	// Candidate structs are rendered through existing template conversion.

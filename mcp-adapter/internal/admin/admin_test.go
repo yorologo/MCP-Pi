@@ -1241,3 +1241,37 @@ func TestEffectiveAccessRegistryCorruptionIsUnavailable(t *testing.T) {
 		t.Fatalf("store audit %d %v", count, err)
 	}
 }
+
+func TestADBInventoryAmbiguityIsVisibleAndWithheld(t *testing.T) {
+	srv, store := setupTestAdminServer(t)
+	ctx := context.Background()
+	if err := store.AddTarget(ctx, registry.Target{ID: "phone", Platform: registry.AndroidADBPlatform, User: "shell", PrivilegePolicy: "never", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	const message = "ADB inventory contains conflicting transport identities. No devices are shown; review the trusted local daemon."
+	const private = "PrivateAmbiguousFixture"
+	for _, lang := range []string{"en", "es", "pt"} {
+		if err := store.SetSetting(ctx, "admin_language", lang); err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		req := adminPostForm("/targets/phone/adb/inventory", url.Values{})
+		srv.handleADBInventory(rec, req, "phone", func(context.Context) ([]remote.ADBCandidate, error) {
+			return []remote.ADBCandidate{{Selector: "adb-" + private + "._adb-tls-connect._tcp", Model: private}}, remote.NewError("ADB_IDENTITY_AMBIGUOUS", private, -1)
+		})
+		if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Cache-Control") != "no-store" || !strings.Contains(rec.Body.String(), translateAdmin(lang, message)) || strings.Contains(rec.Body.String(), private) || strings.Contains(rec.Body.String(), "id=\"adb-choice\"") {
+			t.Errorf("%s ambiguous inventory not explained/withheld (status=%d)", lang, rec.Code)
+		}
+		target, err := store.GetTarget(ctx, "phone", false)
+		if err != nil || target.ADBEnabled || target.ADBSerial != "" {
+			t.Fatalf("target changed: %+v %v", target, err)
+		}
+	}
+	var n int
+	if err := store.DB().QueryRow("SELECT count(*) FROM activity WHERE action='adb_inventory' AND success=0 AND error_code='ADB_IDENTITY_AMBIGUOUS'").Scan(&n); err != nil || n != 3 {
+		t.Fatalf("audit n=%d err=%v", n, err)
+	}
+	if err := store.DB().QueryRow("SELECT count(*) FROM activity WHERE detail LIKE ?", "%"+private+"%").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("inventory retained n=%d err=%v", n, err)
+	}
+}
