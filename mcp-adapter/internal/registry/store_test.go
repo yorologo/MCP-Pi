@@ -669,3 +669,30 @@ func TestGetProjectScopedLookupCodesAndTargetIdentity(t *testing.T) {
 		t.Fatalf("disabled administrative lookup: %+v %v", p, err)
 	}
 }
+
+func TestGetTargetRecordRetainsConfigurationAndLookupCodes(t *testing.T) {
+	store, ctx := seededStore(t)
+	full, err := store.GetTarget(ctx, "t", false)
+	if err != nil || len(full.Projects) != 2 {
+		t.Fatalf("inventory=%+v %v", full, err)
+	}
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO project_tasks(target_id,project_id,task_name,argv_json,timeout,enabled) VALUES ('t','z','damaged','{',30,1)`); err != nil {
+		t.Fatal(err)
+	}
+	record, err := store.GetTargetRecord(ctx, "t", false)
+	if err != nil || record.Projects != nil || record.Host != full.Host || record.Port != full.Port || record.User != full.User || record.Platform != full.Platform || record.PrivilegePolicy != full.PrivilegePolicy || !record.Enabled {
+		t.Fatalf("record=%+v err=%v", record, err)
+	}
+	if _, err := store.GetTargetRecord(ctx, "absent", false); ErrorCode(err) != "UNKNOWN_TARGET" {
+		t.Fatalf("missing record: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, "UPDATE targets SET enabled=0 WHERE id='t'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.GetTargetRecord(ctx, "t", false); ErrorCode(err) != "TARGET_DISABLED" {
+		t.Fatalf("disabled record: %v", err)
+	}
+	if record, err := store.GetTargetRecord(ctx, "t", true); err != nil || record.Enabled || record.ID != "t" {
+		t.Fatalf("admin record: %+v %v", record, err)
+	}
+}

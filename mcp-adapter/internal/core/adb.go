@@ -40,7 +40,7 @@ func (c *Core) androidStatusAuthorized(ctx context.Context, requestID, clientID,
 	if err != nil || !decision.Allowed {
 		return errorResponse(tool, "TOOL_NOT_ALLOWED", "Explicit Android status grant required", requestID, targetID, "", started)
 	}
-	target, err := c.store.GetTarget(ctx, targetID, false)
+	target, err := c.store.GetTargetRecord(ctx, targetID, false)
 	if err != nil {
 		return corePolicyError(tool, err, requestID, targetID, "", started)
 	}
@@ -58,7 +58,7 @@ func (c *Core) androidStatusAuthorized(ctx context.Context, requestID, clientID,
 	// Re-evaluate the full authorization after the observation, not just
 	// the ADB switch. An observed revocation must withhold all payloads.
 	code, message := "", ""
-	current, checkErr := c.store.GetTarget(ctx, targetID, false)
+	current, checkErr := c.store.GetTargetRecord(ctx, targetID, false)
 	switch {
 	case checkErr != nil || !current.ADBEnabled || current.ADBSerial != target.ADBSerial:
 		code, message = "ADB_DISABLED", "ADB configuration changed during diagnostic"

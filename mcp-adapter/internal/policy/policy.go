@@ -181,7 +181,7 @@ func AuthorizeClient(
 	}
 
 	if targetID != "" {
-		target, err := store.GetTarget(ctx, targetID, false)
+		target, err := store.GetTargetRecord(ctx, targetID, false)
 		if err != nil {
 			if registry.ErrorCode(err) == "TARGET_DISABLED" {
 				return deny("TARGET_DISABLED", fmt.Sprintf("Target '%s' is disabled", targetID)), nil

@@ -328,7 +328,7 @@ func (s *SSHTransport) attemptRecovery(
 		newPort,
 		activity,
 	); err != nil {
-		current, getErr := s.Store.GetTarget(ctx, target.ID, false)
+		current, getErr := s.Store.GetTargetRecord(ctx, target.ID, false)
 		if getErr != nil || current.Host != found.NewHost || current.Port != newPort {
 			return CommandResult{}, NewError(
 				"SSH_RECOVERY_FAILED",

@@ -198,3 +198,63 @@ func TestInvokeUnimplementedToolFailsClosed(t *testing.T) {
 		t.Fatalf("unported tool=%#v", response)
 	}
 }
+
+func TestInvokeIsolatesUnrelatedProjectTaskCorruption(t *testing.T) {
+	c, fake, db := seededRemoteCore(t)
+	ctx := context.Background()
+	if _, err := db.Exec(`INSERT INTO projects(id,target_id,display_name,root,read_enabled,write_enabled,enabled) VALUES ('broken','t','Broken','/srv/broken',1,0,1);
+        INSERT INTO project_tasks(target_id,project_id,task_name,argv_json,timeout,enabled) VALUES ('t','broken','damaged','{',30,1);`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"target_status", map[string]any{"target": "t"}},
+		{"read_file", map[string]any{"target": "t", "project": "p", "relative_path": "a.txt"}},
+	} {
+		for _, actor := range []string{"client", "local"} {
+			if got := c.Invoke(ctx, Invocation{ClientID: actor}, tc.tool, tc.args); got["ok"] != true {
+				t.Errorf("healthy %s (%s) failed: %#v", tc.tool, actor, got)
+			}
+		}
+	}
+	if fake.lastReadLimit == 0 {
+		t.Error("healthy project never reached transport")
+	}
+	fake.lastReadLimit = 0
+	for _, project := range []string{"broken", "missing"} {
+		got := c.Invoke(ctx, Invocation{ClientID: "client"}, "read_file", map[string]any{"target": "t", "project": project, "relative_path": "a.txt"})
+		if got["ok"] == true || fake.lastReadLimit != 0 {
+			t.Fatalf("invalid scope reached transport: %#v", got)
+		}
+	}
+	if _, err := c.store.GetTarget(ctx, "t", false); err == nil {
+		t.Fatal("full inventory concealed corrupt task")
+	}
+	if _, err := db.Exec("UPDATE projects SET enabled=0 WHERE target_id='t' AND id='p'"); err != nil {
+		t.Fatal(err)
+	}
+	denied := c.Invoke(ctx, Invocation{ClientID: "client"}, "read_file", map[string]any{"target": "t", "project": "p", "relative_path": "a.txt"})
+	if code, message := invokeError(t, denied); code != "TOOL_NOT_ALLOWED" || !strings.HasPrefix(message, "PROJECT_DISABLED:") || fake.lastReadLimit != 0 {
+		t.Fatalf("disabled project: %#v", denied)
+	}
+	if _, err := db.Exec("UPDATE projects SET enabled=1 WHERE target_id='t' AND id='p'; UPDATE grants SET enabled=0 WHERE client_id='client'"); err != nil {
+		t.Fatal(err)
+	}
+	denied = c.Invoke(ctx, Invocation{ClientID: "client"}, "read_file", map[string]any{"target": "t", "project": "p", "relative_path": "a.txt"})
+	if code, _ := invokeError(t, denied); code != "TOOL_NOT_ALLOWED" || fake.lastReadLimit != 0 {
+		t.Fatalf("missing grant: %#v", denied)
+	}
+	if _, err := db.Exec("UPDATE grants SET enabled=1 WHERE client_id='client'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE targets SET enabled=0 WHERE id='t'"); err != nil {
+		t.Fatal(err)
+	}
+	got := c.Invoke(ctx, Invocation{ClientID: "client"}, "read_file", map[string]any{"target": "t", "project": "p", "relative_path": "a.txt"})
+	code, message := invokeError(t, got)
+	if code != "TOOL_NOT_ALLOWED" || !strings.HasPrefix(message, "TARGET_DISABLED:") || fake.lastReadLimit != 0 {
+		t.Fatalf("disabled scope: %#v", got)
+	}
+}

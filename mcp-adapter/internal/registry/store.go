@@ -247,7 +247,7 @@ func isTrueSetting(value string) bool {
 }
 
 func (s *Store) GetTarget(ctx context.Context, targetID string, includeDisabled bool) (Target, error) {
-	t, err := s.getTargetRecord(ctx, targetID, includeDisabled)
+	t, err := s.GetTargetRecord(ctx, targetID, includeDisabled)
 	if err != nil {
 		return Target{}, err
 	}
@@ -259,8 +259,9 @@ func (s *Store) GetTarget(ctx context.Context, targetID string, includeDisabled 
 	return t, nil
 }
 
-// Read only the target record, without hydrating every sibling project and task.
-func (s *Store) getTargetRecord(ctx context.Context, targetID string, includeDisabled bool) (Target, error) {
+// GetTargetRecord reads target configuration without hydrating its projects or tasks.
+// Use GetTarget when the full project inventory is required.
+func (s *Store) GetTargetRecord(ctx context.Context, targetID string, includeDisabled bool) (Target, error) {
 	var t Target
 	var enabled int
 	err := s.db.QueryRowContext(ctx, `
@@ -341,7 +342,7 @@ FROM projects
 }
 
 func (s *Store) GetProject(ctx context.Context, targetID, projectID string, includeDisabled bool) (Project, error) {
-	if _, err := s.getTargetRecord(ctx, targetID, includeDisabled); err != nil {
+	if _, err := s.GetTargetRecord(ctx, targetID, includeDisabled); err != nil {
 		return Project{}, err
 	}
 	project, err := scanProject(s.db.QueryRowContext(ctx, `

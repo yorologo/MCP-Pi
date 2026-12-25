@@ -478,7 +478,7 @@ func (c *Core) GatewayDoctor(ctx context.Context, requestID string, opts DoctorO
 					continue
 				}
 				probed++
-				target, err := c.store.GetTarget(ctx, summary.ID, false)
+				target, err := c.store.GetTargetRecord(ctx, summary.ID, false)
 				if err != nil {
 					failed++
 					checks = append(checks, DoctorCheck{

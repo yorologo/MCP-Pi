@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -52,7 +53,7 @@ func loadFrozenPolicyCases(t *testing.T) frozenPolicyCases {
 	return fixture
 }
 
-func policyStore(t *testing.T) (*registry.Store, *sql.DB) {
+func policyStore(t testing.TB) (*registry.Store, *sql.DB) {
 	t.Helper()
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "policy.db")
@@ -80,7 +81,7 @@ func policyStore(t *testing.T) (*registry.Store, *sql.DB) {
 	return registry.NewStore(db), db
 }
 
-func addGrant(t *testing.T, db *sql.DB, capability, targetID, projectID string) {
+func addGrant(t testing.TB, db *sql.DB, capability, targetID, projectID string) {
 	t.Helper()
 	if _, err := db.Exec(
 		`INSERT INTO grants(client_id,target_id,project_id,capability,enabled) VALUES ('client',?,?,?,1)`,
@@ -392,5 +393,36 @@ func TestGrantCapabilityCatalogAndReservedClientIDs(t *testing.T) {
 	}
 	if IsReservedInternalClientID("chatgpt-main") {
 		t.Fatal("ordinary external client ID was treated as reserved")
+	}
+}
+
+func BenchmarkAuthorizeScopedRead(b *testing.B) {
+	store, db := policyStore(b)
+	ctx := context.Background()
+	addGrant(b, db, "read", "t", "p")
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer tx.Rollback()
+	for i := 0; i < 200; i++ {
+		id := fmt.Sprintf("fixture-%04d", i)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO projects(id,target_id,display_name,root,read_enabled,write_enabled,enabled) VALUES (?,'t',?,'/fixture',1,0,1)`, id, id); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO project_tasks(target_id,project_id,task_name,argv_json,timeout,enabled) VALUES ('t',?,'check','["git","status"]',30,1)`, id); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		b.Fatal(err)
+	}
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		d, err := AuthorizeClient(ctx, store, "client", "t", "p", "read_file", false)
+		if err != nil || !d.Allowed {
+			b.Fatalf("authorization=%+v %v", d, err)
+		}
 	}
 }

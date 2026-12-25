@@ -200,7 +200,7 @@ func (c *Core) CheckRunCommandAccess(
 		return ExecutionAccessCheck{Code: ordinary.Code, Reason: ordinary.Reason}, nil
 	}
 
-	target, err := c.store.GetTarget(ctx, targetID, false)
+	target, err := c.store.GetTargetRecord(ctx, targetID, false)
 	if err != nil {
 		return ExecutionAccessCheck{}, err
 	}
@@ -275,7 +275,7 @@ func (c *Core) RunCommand(
 		return errorResponse("run_command", "INVALID_ARGUMENTS", "Command must be a non-empty string", requestID, targetID, projectID, started)
 	}
 
-	target, err := c.store.GetTarget(ctx, targetID, false)
+	target, err := c.store.GetTargetRecord(ctx, targetID, false)
 	if err != nil {
 		if registry.ErrorCode(err) == "TARGET_DISABLED" {
 			return errorResponse("run_command", "TARGET_DISABLED", fmt.Sprintf("Target '%s' is disabled", targetID), requestID, targetID, projectID, started)
@@ -514,7 +514,7 @@ func (c *Core) RunTask(
 		return responseFromMap(blocked)
 	}
 
-	target, err := c.store.GetTarget(ctx, targetID, false)
+	target, err := c.store.GetTargetRecord(ctx, targetID, false)
 	if err != nil {
 		if registry.ErrorCode(err) == "TARGET_DISABLED" {
 			return errorResponse("run_task", "TARGET_DISABLED", fmt.Sprintf("Target '%s' is disabled", targetID), requestID, targetID, projectID, started)

@@ -19,7 +19,7 @@ const targetReachabilityTimeout = 10 * time.Second
 
 func (c *Core) TargetStatus(ctx context.Context, requestID, targetID string) Response {
 	started := time.Now()
-	target, err := c.store.GetTarget(ctx, targetID, false)
+	target, err := c.store.GetTargetRecord(ctx, targetID, false)
 	if err != nil {
 		return corePolicyError("target_status", err, requestID, targetID, "", started)
 	}
@@ -275,7 +275,7 @@ func (c *Core) readContext(ctx context.Context, targetID, projectID string) (reg
 }
 
 func (c *Core) projectContext(ctx context.Context, targetID, projectID string, requireRead bool) (registry.Target, registry.Project, error) {
-	target, err := c.store.GetTarget(ctx, targetID, false)
+	target, err := c.store.GetTargetRecord(ctx, targetID, false)
 	if err != nil {
 		return registry.Target{}, registry.Project{}, err
 	}
