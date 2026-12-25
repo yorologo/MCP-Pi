@@ -1409,6 +1409,31 @@ func (r deploymentContextReader) Read(p []byte) (int, error) {
 	return r.reader.Read(p)
 }
 
+// These are small installer-written metadata files, not runtime payloads.
+// Bound reads even if a file grows after the initial metadata check.
+func readDeploymentMetadata(path string, limit int64) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > limit {
+		return nil, errors.New("invalid deployment metadata file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, errors.New("deployment metadata exceeds size limit")
+	}
+	return data, nil
+}
+
 func loadDeploymentProvenance(ctx context.Context) map[string]any {
 	home := os.Getenv("MCP_GATEWAY_HOME")
 	if home == "" {
@@ -1421,13 +1446,16 @@ func loadDeploymentProvenance(ctx context.Context) map[string]any {
 		filepath.Join(home, ".config", "mcp-gateway", "deployment.json"),
 	}
 	for _, provPath := range paths {
-		data, err := os.ReadFile(provPath)
-		if err != nil {
+		data, err := readDeploymentMetadata(provPath, 64*1024)
+		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
+		if err != nil {
+			return map[string]any{"available": false, "verified": false, "verification_message": "deployment record is unreadable or exceeds size limit"}
+		}
 		var out map[string]any
-		if err := json.Unmarshal(data, &out); err != nil {
-			return map[string]any{"available": false, "verified": false}
+		if err := json.Unmarshal(data, &out); err != nil || out == nil {
+			return map[string]any{"available": false, "verified": false, "verification_message": "deployment record is not a JSON object"}
 		}
 		out["available"] = true
 
@@ -1443,7 +1471,7 @@ func loadDeploymentProvenance(ctx context.Context) map[string]any {
 			return out
 		}
 
-		deployedSHA, err := os.ReadFile(filepath.Join(runtimeDir, ".deployed-git-sha"))
+		deployedSHA, err := readDeploymentMetadata(filepath.Join(runtimeDir, ".deployed-git-sha"), 4096)
 		if err != nil || strings.TrimSpace(string(deployedSHA)) != expectedCommit {
 			out["verification_message"] = "live deployed commit does not match deployment record"
 			return out

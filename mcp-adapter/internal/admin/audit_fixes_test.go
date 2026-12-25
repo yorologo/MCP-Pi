@@ -512,3 +512,24 @@ func TestActivityRecoversOutOfRangeFilteredPage(t *testing.T) {
 		})
 	}
 }
+
+func TestSystemDisplaysInvalidDeploymentMetadataWithoutLosingObservations(t *testing.T) {
+	srv, _ := setupTestAdminServer(t)
+	home := t.TempDir()
+	t.Setenv("MCP_GATEWAY_HOME", home)
+	dir := filepath.Join(home, "mcp-gateway")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".deployment.json"), []byte("null"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	srv.handleSystem(rec, adminTestRequest(http.MethodGet, "/system"))
+	body := rec.Body.String()
+	for _, want := range []string{"Live appliance observations", "Service status", "Not verified", "deployment record is not a JSON object"} {
+		if rec.Code != http.StatusOK || !strings.Contains(body, want) {
+			t.Fatalf("missing %s status=%d", want, rec.Code)
+		}
+	}
+}

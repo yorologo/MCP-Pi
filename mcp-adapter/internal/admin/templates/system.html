@@ -65,6 +65,8 @@
       <p class="field-help break-all">Commit: {{ observation.deployment.commit }}</p>
       <p class="field-help break-all">{{ tr("Live adapter SHA-256:") }} {{ observation.deployment.live_adapter_sha256 }}</p>
       <p class="field-help break-all">{{ tr("Package SHA-256:") }} {{ observation.deployment.package_sha256 }}</p>
+    {% endif %}
+    {% if observation.deployment.verification_message %}
       <p class="field-help">{{ observation.deployment.verification_message }}</p>
     {% endif %}
   </section>

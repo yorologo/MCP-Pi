@@ -770,3 +770,76 @@ func BenchmarkSecurityUpdatesStatusLargeLog(b *testing.B) {
 		}
 	}
 }
+
+func TestLoadDeploymentProvenanceInvalidMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		name, record, sha                                string
+		fallback, directory, wantAvailable, wantVerified bool
+	}{
+		{name: "null", record: "null"},
+		{name: "array", record: "[]"},
+		{name: "invalid", record: "{"},
+		{name: "oversized", record: "{}" + strings.Repeat(" ", 64*1024)},
+		{name: "invalid-with-fallback", record: "null", fallback: true},
+		{name: "directory-with-fallback", directory: true, fallback: true},
+		{name: "missing-primary-fallback", fallback: true, wantAvailable: true, wantVerified: true},
+		{name: "valid-primary", record: "valid", wantAvailable: true, wantVerified: true},
+		{name: "oversized-sha", record: "valid", sha: "fixture" + strings.Repeat(" ", 4096), wantAvailable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func() {
+				if p := recover(); p != nil {
+					t.Fatalf("invalid deployment observation panicked: %v", p)
+				}
+			}()
+			home := t.TempDir()
+			t.Setenv("MCP_GATEWAY_HOME", home)
+			dir := filepath.Join(home, "mcp-gateway")
+			fallback := filepath.Join(home, ".config", "mcp-gateway")
+			if err := os.MkdirAll(filepath.Join(dir, "bin"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(fallback, 0700); err != nil {
+				t.Fatal(err)
+			}
+			payload := []byte("synthetic-runtime")
+			sum := sha256.Sum256(payload)
+			valid := fmt.Sprintf(`{"commit":"fixture","adapter_sha256":%q,"runtime":"go-only","verified":true}`, hex.EncodeToString(sum[:]))
+			sha := tc.sha
+			if sha == "" {
+				sha = "fixture\n"
+			}
+			files := map[string][]byte{
+				filepath.Join(dir, "bin", "mcp-gateway-adapter"): payload,
+				filepath.Join(dir, ".deployed-git-sha"):          []byte(sha),
+			}
+			if tc.record != "" {
+				record := tc.record
+				if record == "valid" {
+					record = valid
+				}
+				files[filepath.Join(dir, ".deployment.json")] = []byte(record)
+			}
+			if tc.directory {
+				if err := os.Mkdir(filepath.Join(dir, ".deployment.json"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.fallback {
+				files[filepath.Join(fallback, "deployment.json")] = []byte(valid)
+			}
+			for path, data := range files {
+				if err := os.WriteFile(path, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := loadDeploymentProvenance(context.Background())
+			if got["available"] != tc.wantAvailable || got["verified"] != tc.wantVerified {
+				t.Fatalf("unexpected availability or verification: %#v", got)
+			}
+			if !tc.wantVerified && got["verification_message"] == nil {
+				t.Fatalf("invalid record missing diagnostic: %#v", got)
+			}
+		})
+	}
+}
