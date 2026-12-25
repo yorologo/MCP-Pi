@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1433,24 +1432,6 @@ func failedStateMessage(service string, failed bool) string {
 		return service + " is failed"
 	}
 	return service + " is not failed"
-}
-
-func httpEndpointReady(ctx context.Context, endpoint string) (bool, string) {
-	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return false, "invalid readiness endpoint: " + err.Error()
-	}
-	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
-	if err != nil {
-		return false, endpoint + " unavailable: " + err.Error()
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Sprintf("%s returned HTTP %d", endpoint, resp.StatusCode)
-	}
-	return true, endpoint + " returned HTTP 200"
 }
 
 func getSecurityUpdatesStatus() string {

@@ -14,7 +14,7 @@ Include remote Target reachability when needed:
 
     sudo -u mcp-gateway mcp-gateway doctor --check-targets
 
-A running process is not readiness evidence. The Dashboard reports local Core availability, not an MCP network probe. Doctor is the normal appliance verdict; MCP `/ready` proves initialized Core/Registry for traffic. Doctor checks Client Registry enrollment using registered and enabled counts, not client notes or provider connectivity. An unreadable inventory or invalid enabled flag is a required diagnostic failure. The client entrypoint remains unevaluated by Doctor even when enabled clients exist; for external access, verify a live client call separately.
+A running process is not readiness evidence. The Dashboard reports local Core availability, not an MCP network probe. Doctor is the normal appliance verdict; Doctor requires a direct MCP/Gemini `/ready` response with HTTP 200, bounded JSON, status `ready` and matching gateway/API/protocol versions for the running build. Redirects and incomplete, oversized or contradictory responses do not prove readiness. Admin page availability permits only the same-origin first-run Login-to-Setup redirect. These checks do not prove an authenticated client session, exact remote deployment SHA or future availability. Doctor checks Client Registry enrollment using registered and enabled counts, not client notes or provider connectivity. An unreadable inventory or invalid enabled flag is a required diagnostic failure. The client entrypoint remains unevaluated by Doctor even when enabled clients exist; for external access, verify a live client call separately.
 
 ## Start, stop and restart
 
