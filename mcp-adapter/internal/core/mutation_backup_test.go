@@ -115,7 +115,11 @@ func TestMutationBackupRefusesUnsafeDirectoryBeforeWrite(t *testing.T) {
 						t.Fatal(err)
 					}
 				case "public leaf":
-					if err := os.Mkdir(leaf, 0755); err != nil {
+					if err := os.Mkdir(leaf, 0700); err != nil {
+						t.Fatal(err)
+					}
+					// Create the deliberately unsafe fixture regardless of the runner's umask.
+					if err := os.Chmod(leaf, 0755); err != nil {
 						t.Fatal(err)
 					}
 				case "file leaf":
