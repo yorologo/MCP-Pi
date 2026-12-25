@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -322,8 +320,6 @@ func (s *SSHTransport) GitStatus(
 	return result.Stdout, nil
 }
 
-var grepLineRE = regexp.MustCompile(`^(.*):([0-9]+):(.*)$`)
-
 // Check the directory's entire ancestry because a lexical FullName may hide
 // a junction in an earlier path component. Enumerate immediate children rather
 // than relying on PowerShell version-specific recursive reparse behavior.
@@ -367,7 +363,10 @@ func (s *SSHTransport) Search(
 			`root_now=$(realpath -e -- "$root") || exit 6; base_now=$root_now; if [ "$base" != "$root" ]; then base_now=$(realpath -e -- "$base") || exit 6; fi; ` +
 			`[ "$root_now" = "$root" ] && [ "$base_now" = "$base" ] || exit 6; ` +
 			`case "$base" in "$root"|"${root%/}"/*) ;; *) exit 6;; esac; ` +
-			`{ grep -rInI ` + mode + ` -- "$pattern" "$base" || [ "$?" -eq 1 ]; } | head -n "$limit"`
+			// grep -Z separates a filename from its line number with NUL.
+			// Only a successful/no-match producer emits the empty final field.
+			// One extra filename proves the cap without scanning the full tree.
+			`{ grep -rHnIZ ` + mode + ` -- "$pattern" "$base"; status=$?; if [ "$status" -eq 0 ] || [ "$status" -eq 1 ]; then printf '\000'; fi; } | head -z -n "$((limit + 1))"`
 	}
 	result, err := s.RunCommand(ctx, target, command, CommandOptions{Timeout: timeout})
 	if err != nil {
@@ -385,65 +384,8 @@ func (s *SSHTransport) Search(
 	if err := rejectTruncatedRead(result); err != nil {
 		return nil, err
 	}
-	var matches []SearchMatch
-	for _, line := range strings.Split(strings.TrimSpace(result.Stdout), "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		if line == "" {
-			continue
-		}
-		if isWindowsTarget(target) {
-			parts := strings.SplitN(line, "\t", 3)
-			if len(parts) != 3 {
-				return nil, NewError("SSH_FAILED", "Invalid Windows search response", 0)
-			}
-			pb, err := base64.StdEncoding.DecodeString(parts[0])
-			if err != nil {
-				return nil, NewError("SSH_FAILED", "Invalid Windows search path encoding", 0)
-			}
-			tb, err := base64.StdEncoding.DecodeString(parts[2])
-			if err != nil {
-				return nil, NewError("SSH_FAILED", "Invalid Windows search text encoding", 0)
-			}
-			lineNo, err := strconv.Atoi(parts[1])
-			if err != nil {
-				return nil, NewError("SSH_FAILED", "Invalid Windows search line number", 0)
-			}
-			matches = append(matches, SearchMatch{File: remoteRelative(projectRoot, string(pb), true), Line: lineNo, Text: string(tb)})
-			continue
-		}
-		m := grepLineRE.FindStringSubmatch(line)
-		if len(m) != 4 {
-			continue
-		}
-		lineNo, err := strconv.Atoi(m[2])
-		if err != nil {
-			continue
-		}
-		matches = append(matches, SearchMatch{File: remoteRelative(projectRoot, m[1], false), Line: lineNo, Text: m[3]})
+	if isWindowsTarget(target) {
+		return parseWindowsSearch(result.Stdout, projectRoot, searchRoot, limit)
 	}
-	if len(matches) > limit {
-		matches = matches[:limit]
-	}
-	return matches, nil
-}
-
-func remoteRelative(root, candidate string, windows bool) string {
-	if windows {
-		r := strings.ReplaceAll(strings.TrimSpace(root), "/", `\`)
-		c := strings.ReplaceAll(strings.TrimSpace(candidate), "/", `\`)
-		rl := strings.ToLower(strings.TrimRight(r, `\`))
-		cl := strings.ToLower(c)
-		if cl == rl {
-			return "."
-		}
-		prefix := rl + `\`
-		if strings.HasPrefix(cl, prefix) {
-			return strings.ReplaceAll(c[len(prefix):], `\`, "/")
-		}
-		return strings.ReplaceAll(c, `\`, "/")
-	}
-	if rel, err := filepath.Rel(root, candidate); err == nil {
-		return filepath.ToSlash(rel)
-	}
-	return candidate
+	return parsePOSIXSearch(result.Stdout, projectRoot, searchRoot, limit)
 }

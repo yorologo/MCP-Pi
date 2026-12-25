@@ -231,9 +231,7 @@ func (c *Core) Invoke(ctx context.Context, invocation Invocation, toolName strin
 			return blocked
 		}
 		response := c.Search(ctx, invocation.RequestID, target, project, patternText, relativePath, isRegex)
-		if response.OK || (response.Error != nil && response.Error.Code == "PATH_OUTSIDE_ALLOWED_ROOT") {
-			c.auditSearchBestEffort(ctx, clientID, invocation.RequestID, target, project, response)
-		}
+		c.auditSearchBestEffort(ctx, clientID, invocation.RequestID, target, project, response)
 		return responseMap(response)
 
 	case "run_command":

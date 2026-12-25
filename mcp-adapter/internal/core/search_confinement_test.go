@@ -67,9 +67,15 @@ func TestInvokeSearchConfinesActualFilesystem(t *testing.T) {
 			}
 		})
 	}
-	var good, denied, private int
-	if err := db.QueryRow("SELECT count(CASE WHEN success=1 THEN 1 END),count(CASE WHEN success=0 AND error_code='PATH_OUTSIDE_ALLOWED_ROOT' THEN 1 END), count(CASE WHEN detail LIKE '%needle%' OR detail LIKE '%secret.txt%' OR detail LIKE '%outside%' THEN 1 END) FROM activity WHERE action='SEARCH'").Scan(&good, &denied, &private); err != nil || good != 3 || denied != 2 || private != 0 {
-		t.Errorf("audit success=%d deny=%d private=%d err=%v", good, denied, private, err)
+	// A failed regex must not look like a successful empty search or a successful audit.
+	invalid := c.Invoke(context.Background(), Invocation{ClientID: "client", RequestID: "fixture-invalid-regex"}, "search", map[string]any{"target": "t", "project": "p", "pattern": "[fixture-secret", "is_regex": true})
+	if invalid["ok"] == true {
+		t.Errorf("failed search accepted: %#v", invalid)
+	} else if code, _ := invokeError(t, invalid); code != "SSH_FAILED" {
+		t.Errorf("invalid regex code=%s", code)
 	}
-
+	var good, denied, failed, private int
+	if err := db.QueryRow("SELECT count(CASE WHEN success=1 THEN 1 END),count(CASE WHEN success=0 AND error_code='PATH_OUTSIDE_ALLOWED_ROOT' THEN 1 END),count(CASE WHEN success=0 AND error_code='SSH_FAILED' AND detail LIKE '%fixture-invalid-regex%' THEN 1 END),count(CASE WHEN detail LIKE '%needle%' OR detail LIKE '%secret.txt%' OR detail LIKE '%outside%' OR detail LIKE '%fixture-secret%' THEN 1 END) FROM activity WHERE action='SEARCH'").Scan(&good, &denied, &failed, &private); err != nil || good != 3 || denied != 2 || failed != 1 || private != 0 {
+		t.Errorf("audit success=%d deny=%d failed=%d private=%d err=%v", good, denied, failed, private, err)
+	}
 }

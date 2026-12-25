@@ -75,6 +75,7 @@ run_profile(){
       (cd mcp-adapter && go test -race -count=1 ./... &&
         go test -run '^$' -fuzz '^FuzzParseServiceStates$' -fuzztime=10s -parallel=2 ./internal/core &&
         go test -run '^$' -fuzz '^FuzzSelectADBDevice$' -fuzztime=10s -parallel=2 ./internal/remote &&
+        go test -run '^$' -fuzz '^FuzzParsePOSIXSearch$' -fuzztime=10s -parallel=2 ./internal/remote &&
         go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...)
       shellcheck --severity=warning install.sh scripts/*.sh config/systemd/mcp-gateway-network-recovery
       systemd-analyze verify config/systemd/*.service config/systemd/*.timer config/systemd/*.target
@@ -83,13 +84,14 @@ run_profile(){
       go_native
       [ "$(go env GOOS)" = windows ] || fail "native Windows Go host required"
       command -v powershell.exe >/dev/null
-      (cd mcp-adapter && go test -count=1 -v ./internal/remote -run '(TestGeneratedWindowsScripts(HaveBalancedBlocks|ParseWithNativePowerShell)|TestGeneratedSSHSetupParseWithNativePowerShell|TestParseWindowsDirectoryListing|TestWindowsSearchSkipsReparsePointsWithNativePowerShell)$') >"$dir/windows-test.log" 2>&1 || { cat "$dir/windows-test.log"; fail "Windows regression failed"; }
+      (cd mcp-adapter && go test -count=1 -v ./internal/remote -run '(TestGeneratedWindowsScripts(HaveBalancedBlocks|ParseWithNativePowerShell)|TestGeneratedSSHSetupParseWithNativePowerShell|TestParseWindowsDirectoryListing|TestWindowsSearchSkipsReparsePointsWithNativePowerShell|TestWindowsSearchResultsWithNativePowerShell)$') >"$dir/windows-test.log" 2>&1 || { cat "$dir/windows-test.log"; fail "Windows regression failed"; }
       cat "$dir/windows-test.log"
       grep -Fq -- '--- PASS: TestGeneratedWindowsScriptsParseWithNativePowerShell' "$dir/windows-test.log"
       grep -Fq -- '--- PASS: TestGeneratedWindowsScriptsHaveBalancedBlocks' "$dir/windows-test.log"
       grep -Fq -- '--- PASS: TestGeneratedSSHSetupParseWithNativePowerShell' "$dir/windows-test.log"
       grep -Fq -- '--- PASS: TestParseWindowsDirectoryListing' "$dir/windows-test.log"
       grep -Fq -- '--- PASS: TestWindowsSearchSkipsReparsePointsWithNativePowerShell' "$dir/windows-test.log"
+      grep -Fq -- '--- PASS: TestWindowsSearchResultsWithNativePowerShell' "$dir/windows-test.log"
       if grep -Fq -- '--- SKIP:' "$dir/windows-test.log"; then fail "required Windows test skipped"; fi
       ;;
     web-static)
