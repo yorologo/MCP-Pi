@@ -719,3 +719,54 @@ func TestMaintenanceReservesTimeForFinalAudit(t *testing.T) {
 		t.Fatalf("seed count=%d err=%v", count, err)
 	}
 }
+
+func TestSecurityUpdatesStatusBoundedLogTail(t *testing.T) {
+	for _, tc := range []struct {
+		name, log, want   string
+		hasLog, hasConfig bool
+	}{
+		{"ordinary", "earlier\nlatest entry\n \n", "latest entry", true, false},
+		{"empty", " \n\t", "active (idle)", true, false},
+		{"no-trailing-newline", "earlier\nlatest entry", "latest entry", true, false},
+		{"large", strings.Repeat("old entry\n", 200000) + "latest entry\n", "latest entry", true, false},
+		{"boundary", "old\n" + strings.Repeat("z", 64*1024), strings.Repeat("z", 64*1024), true, false},
+		{"partial-then-complete", strings.Repeat("x", 2*1024*1024) + "\nlatest entry\n", "latest entry", true, false},
+		{"oversized-line", strings.Repeat("x", 2*1024*1024), "unavailable (no complete recent security update log entry)", true, false},
+		{"old-entry-outside-tail", "old entry\n" + strings.Repeat("\n", 2*1024*1024), "unavailable (no complete recent security update log entry)", true, false},
+		{"configured", "", "configured (security-only, no reboot)", false, true},
+		{"absent", "", "unattended-upgrades not installed", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			logPath, confPath := filepath.Join(dir, "updates.log"), filepath.Join(dir, "updates.conf")
+			if tc.hasLog {
+				if err := os.WriteFile(logPath, []byte(tc.log), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.hasConfig {
+				if err := os.WriteFile(confPath, []byte("fixture"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := securityUpdatesStatus(logPath, confPath); got != tc.want {
+				t.Errorf("unexpected status: got length %d, want length %d", len(got), len(tc.want))
+			}
+		})
+	}
+}
+
+func BenchmarkSecurityUpdatesStatusLargeLog(b *testing.B) {
+	dir := b.TempDir()
+	logPath := filepath.Join(dir, "updates.log")
+	if err := os.WriteFile(logPath, []byte(strings.Repeat("fixture update entry\n", 400000)+"latest entry\n"), 0600); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if got := securityUpdatesStatus(logPath, filepath.Join(dir, "absent")); got != "latest entry" {
+			b.Fatal("unexpected status")
+		}
+	}
+}

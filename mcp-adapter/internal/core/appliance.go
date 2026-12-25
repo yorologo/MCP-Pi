@@ -1342,22 +1342,52 @@ func httpEndpointReady(ctx context.Context, endpoint string) (bool, string) {
 }
 
 func getSecurityUpdatesStatus() string {
-	logPath := "/var/log/unattended-upgrades/unattended-upgrades.log"
-	confPath := "/etc/apt/apt.conf.d/50unattended-upgrades"
-	if fi, err := os.Stat(logPath); err == nil && !fi.IsDir() {
-		lines, err := os.ReadFile(logPath)
-		if err == nil {
-			nonEmpty := ""
-			for _, line := range strings.Split(string(lines), "\n") {
-				if strings.TrimSpace(line) != "" {
-					nonEmpty = strings.TrimSpace(line)
-				}
+	return securityUpdatesStatus("/var/log/unattended-upgrades/unattended-upgrades.log", "/etc/apt/apt.conf.d/50unattended-upgrades")
+}
+
+// Limit maintenance's optional status observation on the memory-constrained appliance.
+const securityUpdatesLogTailBytes = 64 * 1024
+
+func securityUpdatesStatus(logPath, confPath string) string {
+	if fi, err := os.Stat(logPath); err == nil && fi.Mode().IsRegular() {
+		file, err := os.Open(logPath)
+		if err != nil {
+			return "unavailable (security update log could not be read)"
+		}
+		defer file.Close()
+		fi, err = file.Stat()
+		if err != nil || !fi.Mode().IsRegular() {
+			return "unavailable (security update log could not be read)"
+		}
+		// One extra byte permits recognising a line boundary at the window edge.
+		offset := max(int64(0), fi.Size()-securityUpdatesLogTailBytes-1)
+		data := make([]byte, fi.Size()-offset)
+		if len(data) > 0 {
+			if _, err := file.ReadAt(data, offset); err != nil {
+				return "unavailable (security update log could not be read)"
 			}
-			if nonEmpty != "" {
-				return nonEmpty
+		}
+		lines := string(data)
+		if offset > 0 {
+			// The beginning may be a fragment of a much larger line. Do not
+			// present that fragment, or a stale entry outside the window, as status.
+			if i := strings.IndexByte(lines, '\n'); i >= 0 {
+				lines = lines[i+1:]
+			} else {
+				lines = ""
+			}
+		}
+		lines = strings.TrimSpace(lines)
+		if lines == "" {
+			if offset > 0 {
+				return "unavailable (no complete recent security update log entry)"
 			}
 			return "active (idle)"
 		}
+		if i := strings.LastIndexByte(lines, '\n'); i >= 0 {
+			lines = strings.TrimSpace(lines[i+1:])
+		}
+		return lines
 	}
 	if fi, err := os.Stat(confPath); err == nil && !fi.IsDir() {
 		return "configured (security-only, no reboot)"
