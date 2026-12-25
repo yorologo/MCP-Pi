@@ -2,13 +2,14 @@ package registry
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
-func seededStore(t *testing.T) (*Store, context.Context) {
+func seededStore(t testing.TB) (*Store, context.Context) {
 	t.Helper()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "registry.db")
@@ -582,5 +583,89 @@ func TestSetSettingsAtomic(t *testing.T) {
 	}
 	if got != "45" {
 		t.Fatalf("transaction was not atomic: default_timeout=%q want 45", got)
+	}
+}
+
+func TestGetProjectDoesNotLoadUnrelatedTasks(t *testing.T) {
+	store, ctx := seededStore(t)
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO project_tasks(target_id,project_id,task_name,argv_json,timeout,enabled) VALUES ('t','z','damaged','{',30,1)`); err != nil {
+		t.Fatal(err)
+	}
+	project, err := store.GetProject(ctx, "t", "p", false)
+	if err != nil || project.Root != "/srv/project" || len(project.Tasks) != 1 || len(project.Tasks["check"].Argv) != 3 {
+		t.Fatalf("valid scoped project unavailable: %+v, %v", project, err)
+	}
+	if _, err := store.GetProject(ctx, "t", "z", false); err == nil {
+		t.Fatal("damaged project task was accepted")
+	}
+	if _, err := store.GetTarget(ctx, "t", false); err == nil {
+		t.Fatal("full target inventory concealed damaged project")
+	}
+}
+
+func BenchmarkGetProjectScoped(b *testing.B) {
+	store, ctx := seededStore(b)
+	tx, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer tx.Rollback()
+	for i := 0; i < 200; i++ {
+		id := fmt.Sprintf("fixture-%04d", i)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO projects(id,target_id,display_name,root,read_enabled,write_enabled,enabled) VALUES (?,'t',?,'/srv/fixture',1,0,1)`, id, id); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO project_tasks(target_id,project_id,task_name,argv_json,timeout,enabled) VALUES ('t',?,'fixture','["git","status"]',30,1)`, id); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		b.Fatal(err)
+	}
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		project, err := store.GetProject(ctx, "t", "p", false)
+		if err != nil || project.Root != "/srv/project" || len(project.Tasks) != 1 {
+			b.Fatalf("project=%+v err=%v", project, err)
+		}
+	}
+}
+
+func TestGetProjectScopedLookupCodesAndTargetIdentity(t *testing.T) {
+	store, ctx := seededStore(t)
+	for _, tc := range []struct {
+		target, project, code string
+		includeDisabled       bool
+	}{
+		{"not-configured", "p", "UNKNOWN_TARGET", false},
+		{"t", "not-configured", "UNKNOWN_PROJECT", false},
+		{"t", "p", "", false},
+	} {
+		_, err := store.GetProject(ctx, tc.target, tc.project, tc.includeDisabled)
+		if ErrorCode(err) != tc.code || (tc.code == "" && err != nil) {
+			t.Fatalf("lookup %s/%s: %v", tc.target, tc.project, err)
+		}
+	}
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO targets(id,display_name,platform,host,port,user,privilege_policy,enabled) VALUES ('other','Other','linux','127.0.0.1',22,'user','never',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO projects(id,target_id,display_name,root,read_enabled,write_enabled,enabled) VALUES ('p','other','Other project','/other',0,1,0)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.GetProject(ctx, "other", "p", false); ErrorCode(err) != "PROJECT_DISABLED" {
+		t.Fatalf("wrong disabled project outcome: %v", err)
+	}
+	if p, err := store.GetProject(ctx, "other", "p", true); err != nil || p.Root != "/other" || p.Enabled || p.Read || !p.Write || len(p.Tasks) != 0 {
+		t.Fatalf("wrong scoped record: %+v %v", p, err)
+	}
+	if _, err := store.db.ExecContext(ctx, "UPDATE targets SET enabled=0 WHERE id='other'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.GetProject(ctx, "other", "missing", false); ErrorCode(err) != "TARGET_DISABLED" {
+		t.Fatalf("target disable precedence: %v", err)
+	}
+	if p, err := store.GetProject(ctx, "other", "p", true); err != nil || p.Root != "/other" {
+		t.Fatalf("disabled administrative lookup: %+v %v", p, err)
 	}
 }

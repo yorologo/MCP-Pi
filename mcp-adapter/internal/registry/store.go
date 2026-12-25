@@ -247,6 +247,20 @@ func isTrueSetting(value string) bool {
 }
 
 func (s *Store) GetTarget(ctx context.Context, targetID string, includeDisabled bool) (Target, error) {
+	t, err := s.getTargetRecord(ctx, targetID, includeDisabled)
+	if err != nil {
+		return Target{}, err
+	}
+	projects, err := s.projectsByTarget(ctx, targetID)
+	if err != nil {
+		return Target{}, err
+	}
+	t.Projects = projects
+	return t, nil
+}
+
+// Read only the target record, without hydrating every sibling project and task.
+func (s *Store) getTargetRecord(ctx context.Context, targetID string, includeDisabled bool) (Target, error) {
 	var t Target
 	var enabled int
 	err := s.db.QueryRowContext(ctx, `
@@ -279,11 +293,6 @@ WHERE id = ?
 		return Target{}, &LookupError{Code: "TARGET_DISABLED", Message: fmt.Sprintf("Target '%s' is disabled", targetID)}
 	}
 
-	projects, err := s.projectsByTarget(ctx, targetID)
-	if err != nil {
-		return Target{}, err
-	}
-	t.Projects = projects
 	return t, nil
 }
 
@@ -332,22 +341,31 @@ FROM projects
 }
 
 func (s *Store) GetProject(ctx context.Context, targetID, projectID string, includeDisabled bool) (Project, error) {
-	target, err := s.GetTarget(ctx, targetID, includeDisabled)
-	if err != nil {
+	if _, err := s.getTargetRecord(ctx, targetID, includeDisabled); err != nil {
 		return Project{}, err
 	}
-	project, ok := target.Projects[projectID]
-	if !ok {
+	project, err := scanProject(s.db.QueryRowContext(ctx, `
+SELECT id, target_id, display_name, root, read_enabled, write_enabled, enabled
+FROM projects WHERE target_id = ? AND id = ?
+`, targetID, projectID))
+	if errors.Is(err, sql.ErrNoRows) {
 		return Project{}, &LookupError{
 			Code:    "UNKNOWN_PROJECT",
 			Message: fmt.Sprintf("Project '%s' is not configured under target '%s'", projectID, targetID),
 		}
+	}
+	if err != nil {
+		return Project{}, fmt.Errorf("get project %q/%q: %w", targetID, projectID, err)
 	}
 	if !includeDisabled && !project.Enabled {
 		return Project{}, &LookupError{
 			Code:    "PROJECT_DISABLED",
 			Message: fmt.Sprintf("Project '%s' in target '%s' is disabled", projectID, targetID),
 		}
+	}
+	project.Tasks, err = s.tasksForProject(ctx, targetID, projectID)
+	if err != nil {
+		return Project{}, err
 	}
 	return project, nil
 }
