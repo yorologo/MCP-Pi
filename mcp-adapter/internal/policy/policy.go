@@ -128,7 +128,10 @@ func AuthorizeClient(
 
 	client, err := store.GetClient(ctx, clientID)
 	if err != nil {
-		return deny("CLIENT_NOT_FOUND", fmt.Sprintf("Client '%s' is not registered", clientID)), nil
+		if registry.ErrorCode(err) == "CLIENT_NOT_FOUND" {
+			return deny("CLIENT_NOT_FOUND", fmt.Sprintf("Client '%s' is not registered", clientID)), nil
+		}
+		return Decision{}, fmt.Errorf("load client: %w", err)
 	}
 	if !client.Enabled {
 		return deny("CLIENT_DISABLED", fmt.Sprintf("Client '%s' is disabled", clientID)), nil
@@ -183,10 +186,14 @@ func AuthorizeClient(
 	if targetID != "" {
 		target, err := store.GetTargetRecord(ctx, targetID, false)
 		if err != nil {
-			if registry.ErrorCode(err) == "TARGET_DISABLED" {
+			switch registry.ErrorCode(err) {
+			case "TARGET_DISABLED":
 				return deny("TARGET_DISABLED", fmt.Sprintf("Target '%s' is disabled", targetID)), nil
+			case "UNKNOWN_TARGET":
+				return deny("TARGET_NOT_FOUND", fmt.Sprintf("Target '%s' is not configured", targetID)), nil
+			default:
+				return Decision{}, fmt.Errorf("load target: %w", err)
 			}
-			return deny("TARGET_NOT_FOUND", fmt.Sprintf("Target '%s' is not configured", targetID)), nil
 		}
 		if target.Platform == registry.AndroidADBPlatform && toolName != "android_status" {
 			return deny("TRANSPORT_UNSUPPORTED", "ADB target permits only explicit android_status diagnostics"), nil
@@ -199,14 +206,24 @@ func AuthorizeClient(
 		}
 	}
 
+	projectWriteAllowed := false
 	if targetID != "" && projectID != "" {
-		_, err := store.GetProject(ctx, targetID, projectID, false)
+		project, err := store.GetProject(ctx, targetID, projectID, false)
 		if err != nil {
-			if registry.ErrorCode(err) == "PROJECT_DISABLED" {
+			switch registry.ErrorCode(err) {
+			case "PROJECT_DISABLED":
 				return deny("PROJECT_DISABLED", fmt.Sprintf("Project '%s' is disabled", projectID)), nil
+			case "UNKNOWN_PROJECT":
+				return deny("PROJECT_NOT_FOUND", fmt.Sprintf("Project '%s' not found in target '%s'", projectID, targetID)), nil
+			case "TARGET_DISABLED":
+				return deny("TARGET_DISABLED", fmt.Sprintf("Target '%s' is disabled", targetID)), nil
+			case "UNKNOWN_TARGET":
+				return deny("TARGET_NOT_FOUND", fmt.Sprintf("Target '%s' is not configured", targetID)), nil
+			default:
+				return Decision{}, fmt.Errorf("load project: %w", err)
 			}
-			return deny("PROJECT_NOT_FOUND", fmt.Sprintf("Project '%s' not found in target '%s'", projectID, targetID)), nil
 		}
+		projectWriteAllowed = project.Write
 	}
 
 	if mutatingTools[toolName] {
@@ -217,11 +234,8 @@ func AuthorizeClient(
 		if strings.ToLower(writesEnabled) != "true" {
 			return deny("WRITES_DISABLED", "Global writes are disabled"), nil
 		}
-		if targetID != "" && projectID != "" {
-			project, err := store.GetProject(ctx, targetID, projectID, false)
-			if err == nil && !project.Write {
-				return deny("WRITE_NOT_ALLOWED", fmt.Sprintf("Write disabled for project '%s'", projectID)), nil
-			}
+		if targetID != "" && projectID != "" && !projectWriteAllowed {
+			return deny("WRITE_NOT_ALLOWED", fmt.Sprintf("Write disabled for project '%s'", projectID)), nil
 		}
 	}
 
@@ -240,7 +254,10 @@ func AuthorizePrivilegeRequest(
 
 	client, err := store.GetClient(ctx, clientID)
 	if err != nil {
-		return deny("PRIVILEGE_GRANT_REQUIRED", fmt.Sprintf("Client '%s' is not registered", clientID)), nil
+		if registry.ErrorCode(err) == "CLIENT_NOT_FOUND" {
+			return deny("PRIVILEGE_GRANT_REQUIRED", fmt.Sprintf("Client '%s' is not registered", clientID)), nil
+		}
+		return Decision{}, fmt.Errorf("load privilege client: %w", err)
 	}
 	if !client.Enabled {
 		return deny("PRIVILEGE_GRANT_REQUIRED", fmt.Sprintf("Client '%s' is disabled", clientID)), nil
@@ -248,7 +265,7 @@ func AuthorizePrivilegeRequest(
 
 	grants, err := store.GetClientGrants(ctx, clientID)
 	if err != nil {
-		grants = nil
+		return Decision{}, fmt.Errorf("load privilege grants: %w", err)
 	}
 	for _, grant := range grants {
 		if grantCapabilityMatches(grant, []string{TargetPrivilegeCapability}, false) && grantScopeMatches(grant, targetID, projectID) {

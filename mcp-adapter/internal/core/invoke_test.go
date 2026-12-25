@@ -258,3 +258,40 @@ func TestInvokeIsolatesUnrelatedProjectTaskCorruption(t *testing.T) {
 		t.Fatalf("disabled scope: %#v", got)
 	}
 }
+
+func TestInvokeAuthorizationDistinguishesRegistryFailureAndCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name, sql    string
+		cancel       bool
+		code, action string
+	}{
+		{"client-registry-failure", "ALTER TABLE ai_clients RENAME TO unavailable_clients", false, "CORE_INIT_ERROR", "check_readiness"},
+		{"target-registry-failure", "ALTER TABLE targets RENAME TO unavailable_targets", false, "CORE_INIT_ERROR", "check_readiness"},
+		{"project-registry-failure", "ALTER TABLE projects RENAME TO unavailable_projects", false, "CORE_INIT_ERROR", "check_readiness"},
+		{"task-json-corrupt", "INSERT INTO project_tasks(target_id,project_id,task_name,argv_json,timeout,enabled) VALUES ('t','p','bad','{',30,1)", false, "CORE_INIT_ERROR", "check_readiness"},
+		{"cancelled-client", "", true, "REQUEST_CANCELLED", "review_cancellation"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, remote, db := seededRemoteCore(t)
+			if tc.sql != "" {
+				if _, err := db.Exec(tc.sql); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.cancel {
+				cancel()
+			}
+			got := c.Invoke(ctx, Invocation{ClientID: "client", RequestID: "req-fixture"}, "read_file", map[string]any{"target": "t", "project": "p", "relative_path": "a.txt"})
+			code, msg := invokeError(t, got)
+			recovery := got["error"].(map[string]any)["recovery"].(map[string]any)
+			if code != tc.code || recovery["action"] != tc.action || recovery["operation_state"] != "not_started" || got["request_id"] != "req-fixture" || remote.lastReadLimit != 0 || strings.Contains(msg, "unavailable_clients") || strings.Contains(msg, "no such table") {
+				t.Errorf("incorrect error or dispatch: %#v read=%d", got, remote.lastReadLimit)
+			}
+			if len(c.invocationSlots) != 0 {
+				t.Fatal("authorization failure leaked admission slot")
+			}
+		})
+	}
+}

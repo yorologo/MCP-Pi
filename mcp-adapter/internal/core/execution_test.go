@@ -814,3 +814,22 @@ func TestHTTPExecutionBudgetRejectsBeforeRemoteWork(t *testing.T) {
 		t.Fatalf("non HTTP limit changed: %+v", r)
 	}
 }
+
+func TestPrivilegeRegistryFailureIsUnavailableWithoutCommandDispatch(t *testing.T) {
+	for _, stmt := range []string{"ALTER TABLE grants RENAME TO unavailable_grants", "ALTER TABLE ai_clients RENAME TO unavailable_clients"} {
+		t.Run(stmt, func(t *testing.T) {
+			c, f, ctx := seededExecutionCore(t)
+			if _, err := c.store.DB().Exec(stmt); err != nil {
+				t.Fatal(err)
+			}
+			response := c.RunCommand(ctx, "req-privilege-fixture", "test-client", "target-elevated", "MCP_Local", "id", CommandRequest{Privilege: "required"})
+			if response.OK || response.Error == nil || response.Error.Code != "PRIVILEGE_STATUS_UNAVAILABLE" || f.runCalls != 0 || strings.Contains(response.Error.Message, "unavailable_grants") || strings.Contains(response.Error.Message, "unavailable_clients") {
+				t.Fatalf("unexpected result %+v runCalls=%d", response, f.runCalls)
+			}
+			var count int
+			if err := c.store.DB().QueryRow("SELECT count(*) FROM activity WHERE action='DENY' AND error_code='PRIVILEGE_STATUS_UNAVAILABLE'").Scan(&count); err != nil || count != 1 {
+				t.Fatalf("deny audit %d %v", count, err)
+			}
+		})
+	}
+}

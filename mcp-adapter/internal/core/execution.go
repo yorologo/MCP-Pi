@@ -117,7 +117,10 @@ func (c *Core) authorizeExecutionPrivilege(
 	requireBackend := privilegeRequest == "required" || state.TransportAlreadyElevated
 
 	decision, err := policy.AuthorizePrivilegeRequest(ctx, c.store, actor, targetID, projectID)
-	if err != nil || !decision.Allowed {
+	if err != nil {
+		return state, &executionPrivilegeError{Code: "PRIVILEGE_STATUS_UNAVAILABLE", Message: "Privilege authorization is unavailable. Check gateway readiness and Registry health."}
+	}
+	if !decision.Allowed {
 		reason := decision.Reason
 		if reason == "" {
 			reason = fmt.Sprintf("Client '%s' requires an explicit target_admin grant for %s/%s", actor, targetID, projectID)

@@ -1219,3 +1219,25 @@ func TestSecuritySwitchRejectsStaleAndAmbiguousRequests(t *testing.T) {
 		t.Fatal("failed audit changed state")
 	}
 }
+
+func TestEffectiveAccessRegistryCorruptionIsUnavailable(t *testing.T) {
+	srv, store := setupTestAdminServer(t)
+	f := &adminHTTPFixture{srv: srv}
+	f.login(t, "testpass")
+	rec := f.local(http.MethodGet, "/clients/test-client/grants", nil)
+	csrf := extractCSRFToken(rec.Body.String())
+	if rec.Code != http.StatusOK || csrf == "" {
+		t.Fatal("missing access fixture")
+	}
+	if _, err := store.DB().Exec("INSERT INTO project_tasks(target_id,project_id,task_name,argv_json,timeout,enabled) VALUES ('test-target','test-proj','bad','{',30,1)"); err != nil {
+		t.Fatal(err)
+	}
+	rec = f.local(http.MethodPost, "/clients/test-client/grants/check", url.Values{"target_id": {"test-target"}, "project_id": {"test-proj"}, "tool_name": {"read_file"}, "csrf_token": {csrf}})
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "Required administrative data is unavailable") || strings.Contains(rec.Body.String(), "PROJECT_NOT_FOUND") {
+		t.Fatalf("registry failure status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var count int
+	if err := store.DB().QueryRow("SELECT count(*) FROM activity WHERE action='check_effective_access' AND error_code='STORE_ERROR' AND success=0").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("store audit %d %v", count, err)
+	}
+}

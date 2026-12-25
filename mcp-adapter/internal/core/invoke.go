@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -46,6 +47,9 @@ func (c *Core) Invoke(ctx context.Context, invocation Invocation, toolName strin
 
 	decision, err := c.Authorize(ctx, clientID, targetID, projectID, toolName, false)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return directError(toolName, "REQUEST_CANCELLED", "Request cancelled before execution.")
+		}
 		return directError(toolName, "CORE_INIT_ERROR", "Gateway authorization is unavailable. Check gateway readiness and Registry health.")
 	}
 	if !decision.Allowed {
