@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestBackupAndRestoreRoundTrip(t *testing.T) {
@@ -243,5 +245,100 @@ func TestConcurrentBackupsNeverReplaceVerifiedDestination(t *testing.T) {
 	actual, err := Inspect(ctx, path)
 	if err != nil || actual != winner.info {
 		t.Fatalf("winner replaced: %+v err=%v", actual, err)
+	}
+}
+
+// No writer is attached: opening a FIFO for ordinary read blocks indefinitely.
+// Run in a goroutine so the regression fails rather than hanging the entire suite.
+func TestInspectRejectsFIFOWithoutWaitingForWriter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "backup.db")
+	if err := unix.Mkfifo(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := Inspect(ctx, path)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected immediate non-regular-file rejection, got %v", err)
+		}
+	case <-time.After(time.Second):
+		// Release a blocked legacy open before reporting the failed regression.
+		fd, err := unix.Open(path, unix.O_WRONLY|unix.O_NONBLOCK, 0)
+		if err == nil {
+			_ = unix.Close(fd)
+		}
+		t.Fatal("inspection blocked opening a FIFO past its deadline")
+	}
+}
+
+func TestInspectCanceledBeforeOpening(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := Inspect(ctx, filepath.Join(t.TempDir(), "missing.db")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation before opening path, got %v", err)
+	}
+}
+
+func TestInspectRegularFileViaSymlink(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "actual.db")
+	db, err := OpenRaw(ctx, path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "PRAGMA user_version = 6; CREATE TABLE sample(v TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	expected, err := Inspect(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.db")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	actual, err := Inspect(ctx, link)
+	if err != nil || actual != expected {
+		t.Fatalf("expected %+v, got %+v (%v)", expected, actual, err)
+	}
+}
+
+func TestRestoreRejectsNonRegularSourceBeforeMutation(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := OpenRaw(ctx, filepath.Join(dir, "live.db"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, "CREATE TABLE sample(v TEXT); INSERT INTO sample VALUES ('preserve')"); err != nil {
+		t.Fatal(err)
+	}
+	fifo := filepath.Join(dir, "fifo.db")
+	if err := unix.Mkfifo(fifo, 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.db")
+	if err := os.Symlink(fifo, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{dir, fifo, link} {
+		if err := Restore(ctx, db, path); err == nil {
+			t.Fatalf("restored non-regular source %q", path)
+		}
+		var v string
+		if err := db.QueryRowContext(ctx, "SELECT v FROM sample").Scan(&v); err != nil || v != "preserve" {
+			t.Fatalf("destination changed: %q %v", v, err)
+		}
 	}
 }

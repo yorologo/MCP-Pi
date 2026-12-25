@@ -222,9 +222,28 @@ func Inspect(ctx context.Context, path string) (FileInfo, error) {
 	if err != nil {
 		return FileInfo{}, fmt.Errorf("resolve database path: %w", err)
 	}
-	f, err := os.Open(abs)
+	if err := ctx.Err(); err != nil {
+		return FileInfo{}, err
+	}
+	before, err := os.Stat(abs)
 	if err != nil {
 		return FileInfo{}, err
+	}
+	if !before.Mode().IsRegular() {
+		return FileInfo{}, fmt.Errorf("database path is not a regular file")
+	}
+	// A FIFO substituted between stat and open must not block outside the
+	// context deadline. Check the opened descriptor before reading any bytes.
+	f, err := os.OpenFile(abs, os.O_RDONLY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return FileInfo{}, err
+	}
+	opened, err := f.Stat()
+	if err != nil {
+		return FileInfo{}, errors.Join(err, f.Close())
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(before, opened) {
+		return FileInfo{}, errors.Join(fmt.Errorf("database path changed or is not a regular file"), f.Close())
 	}
 	h := sha256.New()
 	size, err := io.Copy(h, contextReader{ctx: ctx, r: f})
