@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1409,6 +1410,20 @@ func (s *Server) handleTargetPrivilegeAlwaysAllow(w http.ResponseWriter, r *http
 // Projects Management
 // ---------------------------------------------------------------------------
 
+type projectListRow struct {
+	registry.Project
+	Revision string `json:"project_revision"`
+}
+
+func projectListRows(projects []registry.Project) []projectListRow {
+	rows := make([]projectListRow, 0, len(projects))
+	for _, project := range projects {
+		project.Tasks = nil
+		rows = append(rows, projectListRow{Project: project, Revision: project.ConfigRevision()})
+	}
+	return rows
+}
+
 func (s *Server) handleProjectsList(w http.ResponseWriter, r *http.Request) {
 	targetFilter := r.URL.Query().Get("target")
 	projects, err := s.cfg.Store.ListProjects(r.Context(), targetFilter)
@@ -1416,7 +1431,7 @@ func (s *Server) handleProjectsList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.render(w, r, "projects.html", pongo2.Context{
-		"projects":      projects,
+		"projects":      projectListRows(projects),
 		"target_filter": targetFilter,
 		"section":       "projects",
 	})
@@ -1562,21 +1577,27 @@ func (s *Server) handleProjectSubroutes(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if action == "edit" {
-		if r.Method == http.MethodGet {
-			targets, err := s.cfg.Store.ListTargets(r.Context())
-			if s.failStoreRead(w, r, "list_targets_for_project_edit", err) {
-				return
-			}
-			s.render(w, r, "project_form.html", pongo2.Context{
-				"project":   project,
-				"is_edit":   true,
-				"targets":   targets,
-				"task_rows": projectTaskRows(project),
-				"section":   "projects",
-			})
+	if action == "edit" && r.Method == http.MethodGet {
+		targets, err := s.cfg.Store.ListTargets(r.Context())
+		if s.failStoreRead(w, r, "list_targets_for_project_edit", err) {
 			return
 		}
+		s.render(w, r, "project_form.html", pongo2.Context{
+			"project":          project,
+			"project_revision": project.ConfigRevision(),
+			"is_edit":          true,
+			"targets":          targets,
+			"task_rows":        projectTaskRows(project),
+			"section":          "projects",
+		})
+		return
+	}
+
+	auditActions := map[string]string{
+		"edit": "update_project", "toggle": "toggle_project",
+		"toggle-read": "toggle_project_read", "toggle-write": "toggle_project_write",
+	}
+	if auditAction, ok := auditActions[action]; ok {
 		if r.Method != http.MethodPost {
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 			return
@@ -1585,75 +1606,88 @@ func (s *Server) handleProjectSubroutes(w http.ResponseWriter, r *http.Request) 
 			http.Error(w, "Invalid form data.", http.StatusBadRequest)
 			return
 		}
-		project.DisplayName = strings.TrimSpace(r.FormValue("display_name"))
-		project.Root = strings.TrimSpace(r.FormValue("root"))
-		project.Read = r.FormValue("read") == "on"
-		project.Write = r.FormValue("write") == "on"
-		project.Enabled = r.FormValue("enabled") == "on"
-		if project.Root == "" {
-			sess.Flash("Root Directory Path is required.", "danger")
-			targets, listErr := s.cfg.Store.ListTargets(r.Context())
-			if s.failStoreRead(w, r, "list_targets_for_project_edit_validation", listErr) {
+		revisions := r.PostForm["project_revision"]
+		expected := r.PostForm.Get("project_revision")
+		if len(revisions) != 1 || len(expected) != 64 || strings.ToLower(expected) != expected {
+			http.Error(w, "Project revision required. Refresh Projects before retrying.", http.StatusBadRequest)
+			return
+		}
+		if _, err := hex.DecodeString(expected); err != nil {
+			http.Error(w, "Project revision required. Refresh Projects before retrying.", http.StatusBadRequest)
+			return
+		}
+		reloadURL := "/projects"
+		if action == "edit" {
+			reloadURL = fmt.Sprintf("/projects/%s/%s/edit", targetID, projectID)
+		}
+		conflict := func() {
+			s.RecordAudit(r, auditAction, targetID, projectID, false, "PROJECT_CONFIG_CONFLICT", "Project configuration changed before saving", false)
+			sess.Flash("Project configuration changed in another request. Review current values before retrying.", "warning")
+			http.Redirect(w, r, reloadURL, http.StatusFound)
+		}
+		if project.ConfigRevision() != expected {
+			conflict()
+			return
+		}
+
+		var attempt, detail, success string
+		switch action {
+		case "edit":
+			project.DisplayName = strings.TrimSpace(r.FormValue("display_name"))
+			project.Root = strings.TrimSpace(r.FormValue("root"))
+			project.Read = r.FormValue("read") == "on"
+			project.Write = r.FormValue("write") == "on"
+			project.Enabled = r.FormValue("enabled") == "on"
+			if project.Root == "" {
+				sess.Flash("Root Directory Path is required.", "danger")
+				targets, listErr := s.cfg.Store.ListTargets(r.Context())
+				if s.failStoreRead(w, r, "list_targets_for_project_edit_validation", listErr) {
+					return
+				}
+				s.renderStatus(w, r, "project_form.html", pongo2.Context{
+					"project":          project,
+					"project_revision": expected,
+					"is_edit":          true,
+					"targets":          targets,
+					"task_rows":        projectTaskRows(project),
+					"section":          "projects",
+				}, http.StatusUnprocessableEntity)
 				return
 			}
-			s.renderStatus(w, r, "project_form.html", pongo2.Context{
-				"project":   project,
-				"is_edit":   true,
-				"targets":   targets,
-				"task_rows": projectTaskRows(project),
-				"section":   "projects",
-			}, http.StatusUnprocessableEntity)
+			attempt = fmt.Sprintf("Update project '%s'", projectID)
+			detail = fmt.Sprintf("Updated project '%s'", projectID)
+			success = fmt.Sprintf("Project '%s' updated.", projectID)
+		case "toggle":
+			project.Enabled = !project.Enabled
+			attempt = fmt.Sprintf("Project enabled -> %v", project.Enabled)
+			detail = fmt.Sprintf("Project enabled=%v", project.Enabled)
+			success = fmt.Sprintf("Project '%s' enabled=%v.", projectID, project.Enabled)
+		case "toggle-read", "toggle-write":
+			field := "read"
+			var value bool
+			if action == "toggle-read" {
+				project.Read = !project.Read
+				value = project.Read
+			} else {
+				field = "write"
+				project.Write = !project.Write
+				value = project.Write
+			}
+			attempt = fmt.Sprintf("Project %s -> %v", field, value)
+			detail = fmt.Sprintf("Project %s=%v", field, value)
+			success = fmt.Sprintf("Project '%s' %s capability set to %v.", projectID, field, value)
+		}
+		s.RecordAudit(r, auditAction+"_attempt", targetID, projectID, true, "", attempt, true)
+		activity := s.auditEntry(r, auditAction, targetID, projectID, true, "", detail)
+		err := s.cfg.Store.UpdateProjectAudited(r.Context(), project, expected, activity)
+		if registry.ErrorCode(err) == "PROJECT_CONFIG_CONFLICT" {
+			conflict()
 			return
 		}
-		s.RecordAudit(r, "update_project_attempt", targetID, projectID, true, "", fmt.Sprintf("Update project '%s'", projectID), true)
-		activity := s.auditEntry(r, "update_project", targetID, projectID, true, "", fmt.Sprintf("Updated project '%s'", projectID))
-		if s.failStoreMutation(w, r, "update_project", targetID, projectID, s.cfg.Store.UpdateProjectAudited(r.Context(), project, activity)) {
+		if s.failStoreMutation(w, r, auditAction, targetID, projectID, err) {
 			return
 		}
-		sess.Flash(fmt.Sprintf("Project '%s' updated.", projectID), "success")
-		http.Redirect(w, r, "/projects", http.StatusFound)
-		return
-	}
-
-	if action == "toggle" {
-		if r.Method != http.MethodPost {
-			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		project.Enabled = !project.Enabled
-		s.RecordAudit(r, "toggle_project_attempt", targetID, projectID, true, "", fmt.Sprintf("Project enabled -> %v", project.Enabled), true)
-		activity := s.auditEntry(r, "toggle_project", targetID, projectID, true, "", fmt.Sprintf("Project enabled=%v", project.Enabled))
-		if s.failStoreMutation(w, r, "toggle_project", targetID, projectID, s.cfg.Store.UpdateProjectAudited(r.Context(), project, activity)) {
-			return
-		}
-		sess.Flash(fmt.Sprintf("Project '%s' enabled=%v.", projectID, project.Enabled), "success")
-		http.Redirect(w, r, "/projects", http.StatusFound)
-		return
-	}
-
-	if action == "toggle-read" || action == "toggle-write" {
-		if r.Method != http.MethodPost {
-			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		field := "read"
-		if action == "toggle-read" {
-			project.Read = !project.Read
-		} else {
-			field = "write"
-			project.Write = !project.Write
-		}
-		value := project.Read
-		if field == "write" {
-			value = project.Write
-		}
-		auditAction := "toggle_project_" + field
-		s.RecordAudit(r, auditAction+"_attempt", targetID, projectID, true, "", fmt.Sprintf("Project %s -> %v", field, value), true)
-		activity := s.auditEntry(r, auditAction, targetID, projectID, true, "", fmt.Sprintf("Project %s=%v", field, value))
-		if s.failStoreMutation(w, r, auditAction, targetID, projectID, s.cfg.Store.UpdateProjectAudited(r.Context(), project, activity)) {
-			return
-		}
-		sess.Flash(fmt.Sprintf("Project '%s' %s capability set to %v.", projectID, field, value), "success")
+		sess.Flash(success, "success")
 		http.Redirect(w, r, "/projects", http.StatusFound)
 		return
 	}

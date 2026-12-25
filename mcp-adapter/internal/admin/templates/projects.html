@@ -42,12 +42,14 @@
             <div class="flex items-center gap-1.5">
               <form method="POST" action="{{ url_for('admin.project_toggle_read', p.target_id, p.id) }}" class="inline">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="project_revision" value="{{ p.project_revision }}">
                 <button type="submit" aria-pressed="{% if p.read_enabled %}true{% else %}false{% endif %}" class="px-2 py-0.5 rounded text-[10px] font-semibold border transition {% if p.read_enabled %}bg-emerald-950 text-emerald-300 border-emerald-800{% else %}bg-slate-900 text-slate-500 border-slate-800{% endif %}" title="{{ tr("Toggle read capability") }}">
                   READ {% if p.read_enabled %}✓{% else %}✕{% endif %}
                 </button>
               </form>
               <form method="POST" action="{{ url_for('admin.project_toggle_write', p.target_id, p.id) }}" class="inline">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="project_revision" value="{{ p.project_revision }}">
                 <button type="submit" aria-pressed="{% if p.write_enabled %}true{% else %}false{% endif %}" class="px-2 py-0.5 rounded text-[10px] font-semibold border transition {% if p.write_enabled %}bg-amber-950 text-amber-300 border-amber-800{% else %}bg-slate-900 text-slate-500 border-slate-800{% endif %}" title="{{ tr("Toggle write capability") }}">
                   WRITE {% if p.write_enabled %}✓{% else %}✕{% endif %}
                 </button>
@@ -65,6 +67,7 @@
             <!-- Toggle enabled -->
             <form method="POST" action="{{ url_for('admin.project_toggle', p.target_id, p.id) }}" class="inline">
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <input type="hidden" name="project_revision" value="{{ p.project_revision }}">
               {% if p.enabled %}
                 <button type="submit" class="px-2 py-1 bg-rose-950/60 hover:bg-rose-900 text-rose-300 rounded border border-rose-800 transition" data-confirm="{{ tr("Disable project") }} {{ p.id }}?">
                   {{ tr("Disable") }}

@@ -33,7 +33,7 @@ func TestProjectPermissionTogglePersistsAndRerenders(t *testing.T) {
 	ctx := context.Background()
 
 	rec := httptest.NewRecorder()
-	srv.handleProjectSubroutes(rec, adminFormRequest(http.MethodPost, "/projects/test-target/test-proj/toggle-write", nil))
+	srv.handleProjectSubroutes(rec, adminFormRequest(http.MethodPost, "/projects/test-target/test-proj/toggle-write", url.Values{"project_revision": {currentProjectFixture(t, store).ConfigRevision()}}))
 	if rec.Code != http.StatusFound {
 		t.Fatalf("toggle write returned %d: %s", rec.Code, rec.Body.String())
 	}
@@ -510,7 +510,7 @@ func TestSecurityMutationRollsBackWhenSuccessAuditFails(t *testing.T) {
 	}
 
 	rec := httptest.NewRecorder()
-	srv.handleProjectSubroutes(rec, adminFormRequest(http.MethodPost, "/projects/test-target/test-proj/toggle-write", nil))
+	srv.handleProjectSubroutes(rec, adminFormRequest(http.MethodPost, "/projects/test-target/test-proj/toggle-write", url.Values{"project_revision": {currentProjectFixture(t, store).ConfigRevision()}}))
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("toggle write audit failure returned %d want 500", rec.Code)
 	}

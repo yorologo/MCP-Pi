@@ -87,7 +87,7 @@ References reviewed 2026-12-17: [OpenSSH ssh-keygen](https://man.openbsd.org/ssh
 
 ### Project
 
-A Project defines the authorized root and read/write policy. `run_command` requires an explicit Project; MCP-Pi does not guess scope.
+A Project defines the authorized root and read/write policy. Project edits and read/write/enabled controls require the displayed configuration revision. A conflicting change causes the operator to reload and review current values instead of overwriting a newer root or restoring revoked access. The revision does not include independent Task definitions and is not an authorization token. `run_command` requires an explicit Project; MCP-Pi does not guess scope.
 
 Projects can also define typed, allowlisted Tasks for `run_task`. Prefer those or structured tools when they satisfy the job instead of broad trusted shell.
 

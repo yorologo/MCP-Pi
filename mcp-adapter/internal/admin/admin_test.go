@@ -449,10 +449,10 @@ func TestInvalidFormsPreserveSubmittedValues(t *testing.T) {
 	})
 
 	t.Run("project edit", func(t *testing.T) {
-		srv, _ := setupTestAdminServer(t)
+		srv, store := setupTestAdminServer(t)
 		rec := httptest.NewRecorder()
 		srv.handleProjectSubroutes(rec, adminPostForm("/projects/test-target/test-proj/edit", url.Values{
-			"display_name": {"Changed Project"}, "root": {""}, "read": {"on"}, "enabled": {"on"},
+			"display_name": {"Changed Project"}, "root": {""}, "read": {"on"}, "enabled": {"on"}, "project_revision": {currentProjectFixture(t, store).ConfigRevision()},
 		}))
 		if rec.Code != http.StatusUnprocessableEntity {
 			t.Fatalf("project invalid form status=%d body=%s", rec.Code, rec.Body.String())

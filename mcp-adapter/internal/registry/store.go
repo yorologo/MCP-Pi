@@ -2,7 +2,10 @@ package registry
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,6 +46,23 @@ type Project struct {
 	Write       bool            `json:"write_enabled"`
 	Enabled     bool            `json:"enabled"`
 	Tasks       map[string]Task `json:"tasks"`
+}
+
+// ConfigRevision fingerprints only the displayed Project configuration and
+// its stable scope, not independent Task definitions. It is a stale-form
+// precondition, not an authorization token or a monotonic generation number.
+func (p Project) ConfigRevision() string {
+	// Length-delimit the exact stored bytes; JSON can replace invalid UTF-8.
+	// Keep these fields aligned with updateProjectExec and stable scope.
+	h := sha256.New()
+	var length [8]byte
+	for _, field := range [...]string{p.TargetID, p.ID, p.DisplayName, p.Root} {
+		binary.BigEndian.PutUint64(length[:], uint64(len(field)))
+		_, _ = h.Write(length[:])
+		_, _ = h.Write([]byte(field))
+	}
+	_, _ = h.Write([]byte{byte(boolInt(p.Read)), byte(boolInt(p.Write)), byte(boolInt(p.Enabled))})
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 type Target struct {

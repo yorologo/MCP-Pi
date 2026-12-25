@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -130,10 +131,21 @@ WHERE id = ? AND host = ? AND port = ? AND platform <> 'android-adb'
 	})
 }
 
-// UpdateProjectAudited updates Project permissions/state, revokes approvals
-// scoped to that Project and records the successful mutation atomically.
-func (s *Store) UpdateProjectAudited(ctx context.Context, project Project, activity Activity) error {
+// UpdateProjectAudited updates only the Project configuration still matching
+// the displayed revision. The check, mutation, scoped approval revocation and
+// successful Activity record share the same write transaction.
+func (s *Store) UpdateProjectAudited(ctx context.Context, project Project, expectedRevision string, activity Activity) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error {
+		current, err := scanProject(tx.QueryRowContext(ctx, `
+SELECT id, target_id, display_name, root, read_enabled, write_enabled, enabled
+FROM projects WHERE target_id = ? AND id = ?
+`, project.TargetID, project.ID))
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && current.ConfigRevision() != expectedRevision) {
+			return &LookupError{Code: "PROJECT_CONFIG_CONFLICT", Message: "Project configuration changed; reload before retrying"}
+		}
+		if err != nil {
+			return fmt.Errorf("load current project configuration: %w", err)
+		}
 		if err := updateProjectExec(ctx, tx, project); err != nil {
 			return err
 		}
