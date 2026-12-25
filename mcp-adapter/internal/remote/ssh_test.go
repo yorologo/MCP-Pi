@@ -713,3 +713,54 @@ func TestProbePathRequiresSuccessfulSHA256(t *testing.T) {
 		t.Errorf("failed hash command accepted: %+v, %v", got, err)
 	}
 }
+
+func TestParseWindowsDirectoryListing(t *testing.T) {
+	for _, tc := range []struct {
+		name, payload string
+		want          int
+		lastType      string
+		wantError     bool
+	}{
+		{"empty", "", 0, "", false},
+		{"directory-only", "ZGly\tdirectory\t\r\n", 1, "directory", false},
+		{"file-then-directory", "ZmlsZQ==\tfile\t123\r\nZGly\tdirectory\t\r\n", 2, "directory", false},
+		{"symlink-directory", "bGluaw==\tsymlink\t\r\n", 1, "symlink", false},
+		{"file", "ZmlsZQ==\tfile\t0\r\n", 1, "file", false},
+		{"malformed", "ZGly\tdirectory\r\n", 0, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entries, err := parseWindowsDirectoryListing(tc.payload)
+			if tc.wantError {
+				if ErrorCode(err) != "SSH_FAILED" || entries != nil {
+					t.Fatalf("malformed response accepted: %+v %v", entries, err)
+				}
+				return
+			}
+			if err != nil || len(entries) != tc.want {
+				t.Fatalf("directory listing: %+v %v", entries, err)
+			}
+			if tc.want > 0 {
+				last := entries[len(entries)-1]
+				if last.Type != tc.lastType || (tc.lastType != "file" && last.Size != nil) || (tc.lastType == "file" && (last.Size == nil || *last.Size != 0)) {
+					t.Errorf("wrong final entry: %+v", last)
+				}
+			}
+			if tc.want == 2 && (entries[0].Name != "file" || entries[0].Size == nil || *entries[0].Size != 123 || entries[1].Name != "dir") {
+				t.Errorf("wrong mixed listing: %+v", entries)
+			}
+		})
+	}
+}
+
+func TestWindowsDirectoryListingPreservesEmptySizeField(t *testing.T) {
+	transport := localSSHShim(t)
+	target := localTarget()
+	target.Platform = "windows"
+	if err := os.WriteFile(transport.SSHBinary, []byte("#!/bin/sh\nprintf '%s' "+shellQuote("ZGly\tdirectory\t\r\n")+"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := transport.ListDirectory(context.Background(), target, `C:\fixture`, 20, time.Second)
+	if err != nil || len(entries) != 1 || entries[0].Name != "dir" || entries[0].Type != "directory" || entries[0].Size != nil {
+		t.Fatalf("directory listing: %+v %v", entries, err)
+	}
+}

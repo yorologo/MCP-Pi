@@ -70,6 +70,34 @@ func (s *SSHTransport) ResolveCanonicalPath(
 	return canonical, nil
 }
 
+// Preserve the final tab when a directory or directory symlink has no size.
+func parseWindowsDirectoryListing(stdout string) ([]DirectoryEntry, error) {
+	var entries []DirectoryEntry
+	for _, line := range strings.Split(stdout, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		parts := strings.SplitN(strings.TrimSuffix(line, "\r"), "\t", 3)
+		if len(parts) != 3 {
+			return nil, NewError("SSH_FAILED", "Invalid Windows directory listing response", 0)
+		}
+		nameBytes, err := base64.StdEncoding.DecodeString(parts[0])
+		if err != nil {
+			return nil, NewError("SSH_FAILED", "Invalid Windows directory entry encoding", 0)
+		}
+		entry := DirectoryEntry{Name: string(nameBytes), Type: parts[1]}
+		if parts[2] != "" {
+			size, err := strconv.ParseInt(strings.TrimSpace(parts[2]), 10, 64)
+			if err != nil {
+				return nil, NewError("SSH_FAILED", "Invalid Windows directory entry size", 0)
+			}
+			entry.Size = &size
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
 func (s *SSHTransport) ListDirectory(
 	ctx context.Context,
 	target registry.Target,
@@ -113,58 +141,36 @@ func (s *SSHTransport) ListDirectory(
 	if err := rejectTruncatedRead(result); err != nil {
 		return nil, err
 	}
-	var entries []DirectoryEntry
 	if isWindowsTarget(target) {
-		for _, line := range strings.Split(strings.TrimSpace(result.Stdout), "\n") {
-			if strings.TrimSpace(line) == "" {
-				continue
-			}
-			parts := strings.SplitN(strings.TrimSuffix(line, "\r"), "\t", 3)
-			if len(parts) != 3 {
-				return nil, NewError("SSH_FAILED", "Invalid Windows directory listing response", 0)
-			}
-			nameBytes, err := base64.StdEncoding.DecodeString(parts[0])
-			if err != nil {
-				return nil, NewError("SSH_FAILED", "Invalid Windows directory entry encoding", 0)
-			}
-			entry := DirectoryEntry{Name: string(nameBytes), Type: parts[1]}
-			if parts[2] != "" {
-				size, err := strconv.ParseInt(strings.TrimSpace(parts[2]), 10, 64)
-				if err != nil {
-					return nil, NewError("SSH_FAILED", "Invalid Windows directory entry size", 0)
-				}
+		return parseWindowsDirectoryListing(result.Stdout)
+	}
+	var entries []DirectoryEntry
+	parts := strings.Split(result.Stdout, "\x00")
+	for i := 0; i+2 < len(parts); i += 3 {
+		if parts[i] == "" && parts[i+1] == "" && parts[i+2] == "" {
+			continue
+		}
+		entryType := "other"
+		switch parts[i+1] {
+		case "f":
+			entryType = "file"
+		case "d":
+			entryType = "directory"
+		case "l":
+			entryType = "symlink"
+		}
+		entry := DirectoryEntry{Name: parts[i], Type: entryType}
+		if entryType == "file" {
+			size, err := strconv.ParseInt(parts[i+2], 10, 64)
+			if err == nil {
 				entry.Size = &size
 			}
-			entries = append(entries, entry)
 		}
-	} else {
-		parts := strings.Split(result.Stdout, "\x00")
-		for i := 0; i+2 < len(parts); i += 3 {
-			if parts[i] == "" && parts[i+1] == "" && parts[i+2] == "" {
-				continue
-			}
-			entryType := "other"
-			switch parts[i+1] {
-			case "f":
-				entryType = "file"
-			case "d":
-				entryType = "directory"
-			case "l":
-				entryType = "symlink"
-			}
-			entry := DirectoryEntry{Name: parts[i], Type: entryType}
-			if entryType == "file" {
-				size, err := strconv.ParseInt(parts[i+2], 10, 64)
-				if err == nil {
-					entry.Size = &size
-				}
-			}
-			entries = append(entries, entry)
-		}
-		sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
-		if len(entries) > limit {
-			entries = entries[:limit]
-		}
+		entries = append(entries, entry)
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
+	if len(entries) > limit {
+		entries = entries[:limit]
 	}
 	return entries, nil
 }
