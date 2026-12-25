@@ -116,6 +116,16 @@ func TestWindowsSearchSkipsReparsePointsWithNativePowerShell(t *testing.T) {
 			t.Errorf("remove fixture junction: %v", err)
 		}
 	})
+	// TempDir may use an 8.3 short-name spelling while PowerShell returns
+	// long paths. Compare the actual file identities, not path spelling.
+	allowed := make([]os.FileInfo, 0, 2)
+	for _, file := range []string{filepath.Join(root, "valid.txt"), filepath.Join(root, "sub", "valid.txt")} {
+		info, err := os.Stat(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		allowed = append(allowed, info)
+	}
 	for _, tc := range []struct {
 		name, base, pattern string
 		limit, code, count  int
@@ -129,6 +139,7 @@ func TestWindowsSearchSkipsReparsePointsWithNativePowerShell(t *testing.T) {
 				t.Fatalf("exit=%d want=%d: %s; stderr: %s", code, tc.code, output, diagnostics)
 			}
 			n := 0
+			seen := make(map[int]bool)
 			for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
 				line = strings.TrimSuffix(line, "\r")
 				if line == "" {
@@ -139,8 +150,27 @@ func TestWindowsSearchSkipsReparsePointsWithNativePowerShell(t *testing.T) {
 					t.Fatalf("unexpected output: %q", line)
 				}
 				pb, err := base64.StdEncoding.DecodeString(fields[0])
-				if err != nil || strings.Contains(strings.ToLower(string(pb)), "junction") || strings.Contains(strings.ToLower(string(pb)), "private.txt") || strings.Contains(strings.ToLower(string(pb)), "file-link.txt") || !strings.HasPrefix(strings.ToLower(string(pb)), strings.ToLower(root+"\\")) {
+				if err != nil || !strings.EqualFold(filepath.Base(string(pb)), "valid.txt") {
 					t.Fatalf("escaped or malformed result: %q %v", pb, err)
+				}
+				info, err := os.Stat(string(pb))
+				if err != nil {
+					t.Fatalf("result file unavailable: %q %v", pb, err)
+				}
+				index := -1
+				for i, expected := range allowed {
+					if os.SameFile(info, expected) {
+						index = i
+						break
+					}
+				}
+				if index < 0 || seen[index] || (tc.name == "sub" && index != 1) {
+					t.Fatalf("unexpected or repeated file identity: %q", pb)
+				}
+				seen[index] = true
+				matched, err := base64.StdEncoding.DecodeString(fields[2])
+				if err != nil || fields[1] != "1" || string(matched) != "fixture needle" {
+					t.Fatalf("unexpected match metadata: line=%q text=%q error=%v", fields[1], matched, err)
 				}
 				n++
 			}
