@@ -1192,8 +1192,11 @@ func (s *Server) handleTargetSSHTrust(w http.ResponseWriter, r *http.Request, ta
 		return
 	}
 
-	s.RecordAudit(r, "trust_target_ssh_identity_attempt", targetID, "", true, "", fmt.Sprintf("Pin host fingerprint %s (replace=%v)", fingerprint, replace), true)
-	_, err = s.cfg.Discovery.TrustPresentedKey(discovery.TargetConfig{
+	if !s.RecordAudit(r, "trust_target_ssh_identity_attempt", targetID, "", true, "", fmt.Sprintf("Pin host fingerprint %s (replace=%v)", fingerprint, replace), false) {
+		http.Error(w, "Required audit unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	result, err := s.cfg.Discovery.TrustPresentedKey(discovery.TargetConfig{
 		ID:       target.ID,
 		Host:     target.Host,
 		Port:     target.Port,
@@ -1201,11 +1204,21 @@ func (s *Server) handleTargetSSHTrust(w http.ResponseWriter, r *http.Request, ta
 	}, fingerprint, replace)
 
 	if err != nil {
-		s.RecordAudit(r, "trust_target_ssh_identity", targetID, "", false, "SSH_TRUST_FAILED", err.Error(), false)
-		sess.Flash(fmt.Sprintf("Failed to pin host key: %v", err), "danger")
+		if !s.RecordAudit(r, "trust_target_ssh_identity", targetID, "", false, "SSH_TRUST_FAILED", err.Error(), false) {
+			http.Error(w, "Final audit unavailable; check current SSH identity before retrying.", http.StatusServiceUnavailable)
+			return
+		}
+		if result != nil && result.Written {
+			sess.Flash("SSH pin was published, but local verification failed. Review the identity before retrying.", "danger")
+		} else {
+			sess.Flash(fmt.Sprintf("Failed to pin host key: %v", err), "danger")
+		}
 	} else {
-		s.RecordAudit(r, "trust_target_ssh_identity", targetID, "", true, "", fmt.Sprintf("Pinned host fingerprint %s", fingerprint), false)
-		sess.Flash(fmt.Sprintf("SSH host fingerprint %s successfully pinned for %s.", fingerprint, targetID), "success")
+		if !s.RecordAudit(r, "trust_target_ssh_identity", targetID, "", true, "", fmt.Sprintf("Reviewed host fingerprint %s verified locally (written=%v)", fingerprint, result.Written), false) {
+			http.Error(w, "Pinned SSH identity verified locally, but final audit is unavailable. Check current state before retrying.", http.StatusServiceUnavailable)
+			return
+		}
+		sess.Flash("SSH host identity verified locally. Check Connection to verify reachability.", "success")
 	}
 	http.Redirect(w, r, fmt.Sprintf("/targets/%s/edit", targetID), http.StatusFound)
 }

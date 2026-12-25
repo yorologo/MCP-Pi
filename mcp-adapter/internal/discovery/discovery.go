@@ -455,8 +455,15 @@ func (d *TargetDiscovery) RewriteKnownHosts(targetID, alias, newLine string) err
 	return os.Rename(tmpName, d.KnownHostsPath)
 }
 
-// TrustPresentedKey pins the reviewed host fingerprint for target.
-func (d *TargetDiscovery) TrustPresentedKey(target TargetConfig, expectedFP string, replace bool) (*TargetIdentityResult, error) {
+// TrustPinResult distinguishes a published local change from its verification.
+// Reachability after pinning is a separate connection check.
+type TrustPinResult struct {
+	Written bool
+}
+
+// TrustPresentedKey pins the reviewed fingerprint after a fresh key scan,
+// then verifies the local pin rather than repeating the network probe.
+func (d *TargetDiscovery) TrustPresentedKey(target TargetConfig, expectedFP string, replace bool) (*TrustPinResult, error) {
 	if expectedFP == "" || !strings.HasPrefix(expectedFP, "SHA256:") {
 		return nil, errors.New("a reviewed SHA256 fingerprint is required")
 	}
@@ -466,12 +473,22 @@ func (d *TargetDiscovery) TrustPresentedKey(target TargetConfig, expectedFP stri
 		return nil, err
 	}
 	alias := target.SSHAlias
+	if alias != "" {
+		alias, err = validateKnownHostsName(alias)
+		if err != nil {
+			return nil, err
+		}
+	}
+	host := strings.TrimSpace(target.Host)
 	port := target.Port
 	if port <= 0 {
 		port = 22
 	}
 
-	presentedKeys, err := d.GetRemoteHostKeys(target.Host, port, 2*time.Second)
+	if host == "" || port > 65535 {
+		return nil, errors.New("target endpoint is incomplete or invalid")
+	}
+	presentedKeys, err := d.GetRemoteHostKeys(host, port, 2*time.Second)
 	if err != nil || len(presentedKeys) == 0 {
 		return nil, errors.New("the Target is unreachable or returned no host keys")
 	}
@@ -493,7 +510,7 @@ func (d *TargetDiscovery) TrustPresentedKey(target TargetConfig, expectedFP stri
 	}
 	for _, k := range trusted {
 		if k.Fingerprint == expectedFP {
-			return d.InspectTargetIdentity(target)
+			return &TrustPinResult{}, nil
 		}
 	}
 
@@ -506,14 +523,15 @@ func (d *TargetDiscovery) TrustPresentedKey(target TargetConfig, expectedFP stri
 		return nil, err
 	}
 
-	res, err := d.InspectTargetIdentity(target)
+	result := &TrustPinResult{Written: true}
+	verified, err := d.GetCanonicalKeys(targetID, alias)
 	if err != nil {
-		return nil, err
+		return result, fmt.Errorf("pin published but local readback failed: %w", err)
 	}
-	if res.Status != "TRUSTED" {
-		return nil, errors.New("the reviewed key was pinned, but the Target no longer presents it")
+	if !hasFingerprint(verified, expectedFP) {
+		return result, errors.New("pin published but the reviewed fingerprint could not be verified locally")
 	}
-	return res, nil
+	return result, nil
 }
 
 // RemoveTrustedKey removes the local direct pin without probing the endpoint.

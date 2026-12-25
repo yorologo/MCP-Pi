@@ -441,3 +441,35 @@ func TestCachedDiscoveryCannotOverrideMarkedIdentity(t *testing.T) {
 		t.Fatalf("cached success after pin removal: %+v %v", cached, err)
 	}
 }
+
+func TestTrustPresentedKeyRejectsInvalidEndpointBeforeProbe(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "known_hosts")
+	disc := NewTargetDiscovery(path)
+	key, _, fp := generateTestHostKey(t)
+	original := "other ssh-ed25519 " + key + "\n"
+	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	probe := filepath.Join(dir, "probed")
+	shim := "#!/bin/sh\n: > '" + probe + "'\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(dir, "ssh-keyscan"), []byte(shim), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	for _, target := range []TargetConfig{
+		{ID: "target", Host: " ", Port: 22},
+		{ID: "target", Host: "fixture.test", Port: 65536},
+		{ID: "target", Host: "fixture.test", SSHAlias: "invalid alias", Port: 22},
+	} {
+		if result, err := disc.TrustPresentedKey(target, fp, true); err == nil || result != nil {
+			t.Errorf("invalid target accepted: %+v %v", result, err)
+		}
+	}
+	if _, err := os.Stat(probe); !os.IsNotExist(err) {
+		t.Fatal("invalid endpoint dispatched remote scan")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != original {
+		t.Fatal("invalid endpoint changed pins")
+	}
+}
