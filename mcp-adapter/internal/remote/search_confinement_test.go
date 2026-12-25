@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"os"
@@ -77,22 +78,27 @@ func TestWindowsSearchSkipsReparsePointsWithNativePowerShell(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	run := func(script string) (string, int) {
+	// Match SSH's separate streams: Windows PowerShell emits CLIXML progress
+	// on stderr even for successful commands. Do not parse it as match data.
+	run := func(script string) (string, string, int) {
 		args := strings.Fields(buildPowerShellCommand(script))
-		output, err := exec.Command(args[0], args[1:]...).CombinedOutput()
+		cmd := exec.Command(args[0], args[1:]...)
+		var diagnostics bytes.Buffer
+		cmd.Stderr = &diagnostics
+		output, err := cmd.Output()
 		if err == nil {
-			return string(output), 0
+			return string(output), diagnostics.String(), 0
 		}
 		if exit, ok := err.(*exec.ExitError); ok {
-			return string(output), exit.ExitCode()
+			return string(output), diagnostics.String(), exit.ExitCode()
 		}
 		t.Fatalf("PowerShell unavailable: %v", err)
-		return "", -1
+		return "", "", -1
 	}
 	link := filepath.Join(root, "junction")
-	output, exit := run("$ErrorActionPreference='Stop';New-Item -ItemType Junction -Path " + powerShellQuote(link) + " -Target " + powerShellQuote(outside) + " | Out-Null")
+	output, diagnostics, exit := run("$ErrorActionPreference='Stop';New-Item -ItemType Junction -Path " + powerShellQuote(link) + " -Target " + powerShellQuote(outside) + " | Out-Null")
 	if exit != 0 {
-		t.Fatalf("junction fixture creation failed %d: %s", exit, output)
+		t.Fatalf("junction fixture creation failed %d: %s; stderr: %s", exit, output, diagnostics)
 	}
 	fileLink := filepath.Join(root, "file-link.txt")
 	if err := os.Symlink(filepath.Join(outside, "private.txt"), fileLink); err != nil {
@@ -118,9 +124,9 @@ func TestWindowsSearchSkipsReparsePointsWithNativePowerShell(t *testing.T) {
 		{"junction", link, "needle", 100, 6, 0}, {"junction ancestor", filepath.Join(link, "nested"), "needle", 100, 6, 0}, {"outside", outside, "needle", 100, 6, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			output, code := run(windowsSearchScript(root, tc.base, tc.pattern, false, tc.limit))
+			output, diagnostics, code := run(windowsSearchScript(root, tc.base, tc.pattern, false, tc.limit))
 			if code != tc.code {
-				t.Fatalf("exit=%d want=%d: %s", code, tc.code, output)
+				t.Fatalf("exit=%d want=%d: %s; stderr: %s", code, tc.code, output, diagnostics)
 			}
 			n := 0
 			for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
@@ -139,7 +145,7 @@ func TestWindowsSearchSkipsReparsePointsWithNativePowerShell(t *testing.T) {
 				n++
 			}
 			if n != tc.count {
-				t.Errorf("count=%d want=%d", n, tc.count)
+				t.Errorf("count=%d want=%d; stderr: %s", n, tc.count, diagnostics)
 			}
 		})
 	}
