@@ -602,12 +602,25 @@ func (c *Core) RunTask(
 		if registry.ErrorCode(err) == "PROJECT_DISABLED" {
 			return errorResponse("run_task", "PROJECT_DISABLED", fmt.Sprintf("Project '%s' is disabled", projectID), requestID, targetID, projectID, started)
 		}
-		return errorResponse("run_task", "PROJECT_NOT_FOUND", fmt.Sprintf("Project '%s' not found in target '%s'", projectID, targetID), requestID, targetID, projectID, started)
+		switch registry.ErrorCode(err) {
+		case "UNKNOWN_PROJECT", "UNKNOWN_TARGET", "TARGET_DISABLED":
+			return errorResponse("run_task", "PROJECT_NOT_FOUND", fmt.Sprintf("Project '%s' not found in target '%s'", projectID, targetID), requestID, targetID, projectID, started)
+		default:
+			response := errorResponse("run_task", "CORE_INIT_ERROR", "Project configuration is unavailable. Check Registry health.", requestID, targetID, projectID, started)
+			response.Error.NotStarted = true
+			return response
+		}
 	}
 
 	taskDef, ok := project.Tasks[taskName]
-	if !ok || !taskDef.Enabled || len(taskDef.Argv) == 0 {
+	if !ok || !taskDef.Enabled {
 		return errorResponse("run_task", "TASK_NOT_FOUND", fmt.Sprintf("Task '%s' is not defined or not enabled for project '%s'", taskName, projectID), requestID, targetID, projectID, started)
+	}
+	if err := taskDef.ValidateDefinition(); err != nil {
+		c.auditExecutionDeny(ctx, actor, requestID, "run_task", targetID, projectID, "INVALID_TASK_DEFINITION", started)
+		response := errorResponse("run_task", "INVALID_TASK_DEFINITION", err.Error()+". Ask the operator to review the stored Task.", requestID, targetID, projectID, started)
+		response.Error.NotStarted = true
+		return response
 	}
 
 	transport, err := remote.Required(c.remote)
@@ -615,10 +628,7 @@ func (c *Core) RunTask(
 		return errorResponse("run_task", "INTERNAL_ERROR", err.Error(), requestID, targetID, projectID, started)
 	}
 
-	timeoutSec, err := c.executionTimeout(ctx, taskDef.Timeout, 3600)
-	if err != nil {
-		return errorResponse("run_task", "INVALID_EXECUTION_LIMIT", "Execution timeout is invalid; review Settings or the requested timeout.", requestID, targetID, projectID, started)
-	}
+	timeoutSec := taskDef.Timeout // Validated stored timeout; never fall back to the command default.
 	trace.TimeoutSeconds = timeoutSec
 	if !executionFitsHTTPBudget(ctx, timeoutSec) {
 		return executionBudgetError("run_task", requestID, targetID, projectID, started)

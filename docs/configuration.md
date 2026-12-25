@@ -89,7 +89,7 @@ References reviewed 2026-12-17: [OpenSSH ssh-keygen](https://man.openbsd.org/ssh
 
 A Project defines the authorized root and read/write policy. Project edits and read/write/enabled controls require the displayed configuration revision. A conflicting change causes the operator to reload and review current values instead of overwriting a newer root or restoring revoked access. The revision does not include independent Task definitions and is not an authorization token. `run_command` requires an explicit Project; MCP-Pi does not guess scope.
 
-Projects can also define typed, allowlisted Tasks for `run_task`. Prefer those or structured tools when they satisfy the job instead of broad trusted shell.
+Projects can also define typed, allowlisted Tasks for `run_task`. Prefer those or structured tools when they satisfy the job instead of broad trusted shell. Task arguments must be non-empty UTF-8 strings without NUL bytes, and each stored Task must have its own timeout (1–3600 seconds). Invalid decoded definitions are shown in the Project editor for correction or deletion; execution is rejected before remote work and never substitutes the command default for a damaged Task timeout. Malformed JSON or invalid Unicode encoding (including unpaired surrogate escapes) in stored data remains a Registry read failure.
 
 ### Client and Grants
 

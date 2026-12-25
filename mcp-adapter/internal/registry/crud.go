@@ -281,19 +281,11 @@ func normalizeTaskDefinition(targetID, projectID, taskName string, task Task) (s
 	if err != nil {
 		return "", "", "", Task{}, "", fmt.Errorf("invalid task name: %w", err)
 	}
-	if len(task.Argv) == 0 {
-		return "", "", "", Task{}, "", fmt.Errorf("task argv must contain at least one argument")
-	}
-	for _, arg := range task.Argv {
-		if arg == "" {
-			return "", "", "", Task{}, "", fmt.Errorf("task argv cannot contain empty arguments")
-		}
-	}
 	if task.Timeout == 0 {
 		task.Timeout = 30
 	}
-	if task.Timeout < 1 || task.Timeout > 3600 {
-		return "", "", "", Task{}, "", fmt.Errorf("task timeout must be between 1 and 3600 seconds")
+	if err := task.ValidateDefinition(); err != nil {
+		return "", "", "", Task{}, "", err
 	}
 	rawArgv, err := json.Marshal(task.Argv)
 	if err != nil {

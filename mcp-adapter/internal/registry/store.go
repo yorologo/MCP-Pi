@@ -502,7 +502,8 @@ ORDER BY task_name
 		if err := rows.Scan(&name, &rawArgv, &task.Timeout, &enabled); err != nil {
 			return nil, fmt.Errorf("scan task for %s/%s: %w", targetID, projectID, err)
 		}
-		if err := json.Unmarshal([]byte(rawArgv), &task.Argv); err != nil {
+		task.Argv, err = DecodeTaskArgv(rawArgv)
+		if err != nil {
 			return nil, fmt.Errorf("decode task argv for %s/%s/%s: %w", targetID, projectID, name, err)
 		}
 		task.Enabled = enabled != 0

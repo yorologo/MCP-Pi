@@ -34,6 +34,11 @@ func errorDetails(code, message string, notStarted bool) map[string]any {
 			action = "correct_request"
 			guidance = "Review the tool schema and supplied arguments before submitting a corrected request."
 		}
+	case "INVALID_TASK_DEFINITION":
+		if notStarted {
+			action = "check_task_configuration"
+			guidance = "Ask the operator to correct the stored Task before submitting a new request."
+		}
 	case "TOOL_NOT_ALLOWED", "ANONYMOUS_CLIENT_DENIED", "GATEWAY_DISABLED", "TOOL_NOT_IMPLEMENTED":
 		if notStarted {
 			action = "check_access"

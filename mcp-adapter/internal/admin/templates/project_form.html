@@ -82,6 +82,9 @@
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="task_name" value="{{ task.name }}">
         <div class="font-mono text-xs text-slate-200">{{ task.name }}</div>
+        {% if task.validation_error %}
+        <p class="text-xs text-amber-300" role="alert">{{ tr("Invalid task definition. Execution is blocked until corrected.") }} {{ tr(task.validation_error) }}</p>
+        {% endif %}
         <div>
           <label class="field-label">{{ tr("Arguments (JSON array)") }}</label>
           <input type="text" name="argv_json" value="{{ task.argv_json }}" required class="field font-mono">

@@ -101,6 +101,7 @@ func (f *executionFakeRemote) ProbePrivilege(_ context.Context, _ registry.Targe
 }
 
 func (f *executionFakeRemote) ResolveCanonicalPath(_ context.Context, _ registry.Target, candidatePath string, _ time.Duration) (string, error) {
+	f.lastCanonicalCandidate = candidatePath
 	return candidatePath, nil
 }
 

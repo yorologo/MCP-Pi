@@ -33,29 +33,27 @@ func parseProjectTaskForm(r *http.Request) (string, registry.Task, error) {
 	if name == "" {
 		return "", registry.Task{}, fmt.Errorf("Task name is required")
 	}
-	rawArgv := strings.TrimSpace(r.FormValue("argv_json"))
-	var argv []string
-	if rawArgv == "" || json.Unmarshal([]byte(rawArgv), &argv) != nil || len(argv) == 0 {
-		return "", registry.Task{}, fmt.Errorf("Arguments must be a non-empty JSON string array")
-	}
-	for _, arg := range argv {
-		if arg == "" {
-			return "", registry.Task{}, fmt.Errorf("Arguments cannot contain empty strings")
-		}
+	argv, err := registry.DecodeTaskArgv(r.FormValue("argv_json"))
+	if err != nil {
+		return "", registry.Task{}, err
 	}
 	timeout := 30
 	if rawTimeout := strings.TrimSpace(r.FormValue("timeout")); rawTimeout != "" {
 		parsed, err := strconv.Atoi(rawTimeout)
 		if err != nil || parsed < 1 || parsed > 3600 {
-			return "", registry.Task{}, fmt.Errorf("Timeout must be between 1 and 3600 seconds")
+			return "", registry.Task{}, fmt.Errorf("Task timeout must be between 1 and 3600 seconds")
 		}
 		timeout = parsed
 	}
-	return name, registry.Task{
+	task := registry.Task{
 		Argv:    argv,
 		Timeout: timeout,
 		Enabled: r.FormValue("task_enabled") == "on",
-	}, nil
+	}
+	if err := task.ValidateDefinition(); err != nil {
+		return "", registry.Task{}, err
+	}
+	return name, task, nil
 }
 
 func projectTaskRows(project registry.Project) []map[string]interface{} {
@@ -68,11 +66,16 @@ func projectTaskRows(project registry.Project) []map[string]interface{} {
 	for _, name := range names {
 		task := project.Tasks[name]
 		rawArgv, _ := json.Marshal(task.Argv)
+		validationError := ""
+		if err := task.ValidateDefinition(); err != nil {
+			validationError = err.Error()
+		}
 		rows = append(rows, map[string]interface{}{
-			"name":      name,
-			"argv_json": string(rawArgv),
-			"timeout":   task.Timeout,
-			"enabled":   task.Enabled,
+			"name":             name,
+			"argv_json":        string(rawArgv),
+			"timeout":          task.Timeout,
+			"enabled":          task.Enabled,
+			"validation_error": validationError,
 		})
 	}
 	return rows
@@ -1506,7 +1509,11 @@ func (s *Server) handleProjectSubroutes(w http.ResponseWriter, r *http.Request) 
 
 	project, err := s.cfg.Store.GetProject(r.Context(), targetID, projectID, true)
 	if err != nil {
-		http.NotFound(w, r)
+		if code := registry.ErrorCode(err); code == "UNKNOWN_PROJECT" || code == "UNKNOWN_TARGET" {
+			http.NotFound(w, r)
+		} else {
+			s.failStoreRead(w, r, "get_project", err)
+		}
 		return
 	}
 	sess := getSession(r)
