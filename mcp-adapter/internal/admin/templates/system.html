@@ -146,7 +146,7 @@
         </div>
         <div class="flex flex-col gap-1 py-2.5 sm:flex-row sm:justify-between">
           <span class="text-slate-400">{{ tr("Memory (RAM)") }}</span>
-          <span class="font-mono text-slate-200">{% if observation.memory.total_mb %}{{ observation.memory.available_mb }} {{ tr("MiB free /") }} {{ observation.memory.total_mb }} {{ tr("MiB total") }}{% else %}{{ tr("Unknown") }}{% endif %}</span>
+          <span class="font-mono text-slate-200">{% if observation.memory.available %}{{ observation.memory.available_mb }} {{ tr("MiB free /") }} {{ observation.memory.total_mb }} {{ tr("MiB total") }}{% else %}{{ tr("Unknown") }}{% endif %}</span>
         </div>
         <div class="flex flex-col gap-1 py-2.5 sm:flex-row sm:justify-between">
           <span class="text-slate-400">{{ tr("Root Disk Space") }}</span>

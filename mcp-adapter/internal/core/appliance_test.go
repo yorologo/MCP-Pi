@@ -843,3 +843,61 @@ func TestLoadDeploymentProvenanceInvalidMetadata(t *testing.T) {
 		})
 	}
 }
+
+func TestMemoryObservationDistinguishesMissingInvalidAndZero(t *testing.T) {
+	for _, tc := range []struct {
+		name, input            string
+		total, available, used any
+		passed                 bool
+		message                string
+	}{
+		{"normal", "MemTotal: 176128 kB\nMemFree: 100 kB\nMemAvailable: 71680 kB\n", 172, 70, 102, true, "Memory available: 70 MB"},
+		{"threshold", "MemTotal: 176128 kB\nMemAvailable: 51200 kB\n", 172, 50, 122, true, "Memory available: 50 MB"},
+		{"low", "MemTotal: 176128 kB\nMemAvailable: 50176 kB\n", 172, 49, 123, false, "Low available memory: 49 MB"},
+		{"zero", "MemTotal: 176128 kB\nMemAvailable: 0 kB\n", 172, 0, 172, false, "Low available memory: 0 MB"},
+		{"sub-mib", "MemTotal: 176128 kB\nMemAvailable: 999 kB\n", 172, 0, 171, false, "Low available memory: 0 MB"},
+		{"missing-available", "MemTotal: 176128 kB\nMemFree: 0 kB\n", nil, nil, nil, false, "Memory observation unavailable"},
+		{"missing-total", "MemAvailable: 71680 kB\n", nil, nil, nil, false, "Memory observation unavailable"},
+		{"unavailable", "", nil, nil, nil, false, "Memory observation unavailable"},
+		{"negative", "MemTotal: 176128 kB\nMemAvailable: -10 kB\n", nil, nil, nil, false, "Memory observation unavailable"},
+		{"impossible", "MemTotal: 176128 kB\nMemAvailable: 176129 kB\n", nil, nil, nil, false, "Memory observation unavailable"},
+		{"zero-total", "MemTotal: 0 kB\nMemAvailable: 0 kB\n", nil, nil, nil, false, "Memory observation unavailable"},
+		{"wrong-units", "MemTotal: 176128 MB\nMemAvailable: 71680 kB\n", nil, nil, nil, false, "Memory observation unavailable"},
+		{"malformed", "MemTotal: 176128 kB\nMemAvailable: NaN kB\n", nil, nil, nil, false, "Memory observation unavailable"},
+		{"duplicate", "MemTotal: 176128 kB\nMemAvailable: 71680 kB\nMemAvailable: 0 kB\n", nil, nil, nil, false, "Memory observation unavailable"},
+		{"overflow", "MemTotal: 18446744073709551616 kB\nMemAvailable: 71680 kB\n", nil, nil, nil, false, "Memory observation unavailable"},
+		{"incomplete-read", "MemTotal: 176128 kB\nMemAvailable: 71680 kB\n" + strings.Repeat("X", 70*1024), nil, nil, nil, false, "Memory observation unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := parseMemoryInfo(strings.NewReader(tc.input))
+			if mem["available"] != (tc.total != nil) || mem["total_mb"] != tc.total || mem["available_mb"] != tc.available || mem["used_mb"] != tc.used {
+				t.Errorf("memory = %#v, want total=%v available=%v used=%v", mem, tc.total, tc.available, tc.used)
+			}
+			serialized, err := json.Marshal(mem)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded map[string]any
+			if err := json.Unmarshal(serialized, &decoded); err != nil {
+				t.Fatal(err)
+			}
+			for key, want := range map[string]any{"total_mb": tc.total, "available_mb": tc.available, "used_mb": tc.used} {
+				v, exists := decoded[key]
+				if n, ok := want.(int); ok {
+					want = float64(n)
+				}
+				if !exists || v != want {
+					t.Errorf("incorrect JSON observation %s: %s", key, serialized)
+				}
+			}
+			check := memoryResourceCheck(mem)
+			if check.Passed != tc.passed || check.Required || check.Severity != "warning" || check.Message != tc.message {
+				t.Errorf("memory check = %+v, want passed=%t message=%q", check, tc.passed, tc.message)
+			}
+			passed, failed, warnings := summarizeDoctorChecks([]DoctorCheck{check})
+			if failed != 0 || (tc.passed && (passed != 1 || warnings != 0)) || (!tc.passed && (passed != 0 || warnings != 1)) {
+				t.Errorf("doctor counts = %d/%d/%d", passed, failed, warnings)
+			}
+		})
+	}
+}

@@ -444,16 +444,7 @@ func (c *Core) GatewayDoctor(ctx context.Context, requestID string, opts DoctorO
 		Name: "Storage Space", Passed: diskPassed, Message: diskMsg, Severity: "warning", Required: false,
 	})
 
-	mem := getMemoryInfo()
-	memPassed := true
-	memMsg := fmt.Sprintf("Memory available: %v MB", mem["available_mb"])
-	if avail, ok := mem["available_mb"].(int); ok && avail < 50 && avail > 0 {
-		memPassed = false
-		memMsg = fmt.Sprintf("Low available memory: %v MB", avail)
-	}
-	checks = append(checks, DoctorCheck{
-		Name: "Memory Resources", Passed: memPassed, Message: memMsg, Severity: "warning", Required: false,
-	})
+	checks = append(checks, memoryResourceCheck(getMemoryInfo()))
 
 	targetStatus := "SKIP"
 	targetMsg := "Target probes not requested"
@@ -1055,36 +1046,68 @@ func getCPULoad() (float64, float64, float64) {
 	return 0, 0, 0
 }
 
-func getMemoryInfo() map[string]any {
-	out := map[string]any{"total_mb": 0, "available_mb": 0, "used_mb": 0}
-	f, err := os.Open("/proc/meminfo")
-	if err != nil {
-		return out
-	}
-	defer f.Close()
-
-	var totalKB, availKB int
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		parts := strings.Split(scanner.Text(), ":")
-		if len(parts) == 2 {
-			k := strings.TrimSpace(parts[0])
-			valStr := strings.Fields(parts[1])
-			if len(valStr) > 0 {
-				if v, err := strconv.Atoi(valStr[0]); err == nil {
-					if k == "MemTotal" {
-						totalKB = v
-					} else if k == "MemAvailable" {
-						availKB = v
-					}
-				}
-			}
+func memoryResourceCheck(mem map[string]any) DoctorCheck {
+	check := DoctorCheck{Name: "Memory Resources", Severity: "warning", Message: "Memory observation unavailable"}
+	if avail, ok := mem["available_mb"].(int); ok {
+		check.Passed = avail >= 50
+		check.Message = fmt.Sprintf("Memory available: %v MB", avail)
+		if !check.Passed {
+			check.Message = fmt.Sprintf("Low available memory: %v MB", avail)
 		}
 	}
-	out["total_mb"] = totalKB / 1024
-	out["available_mb"] = availKB / 1024
-	out["used_mb"] = (totalKB - availKB) / 1024
-	return out
+	return check
+}
+
+func unknownMemoryInfo() map[string]any {
+	return map[string]any{"available": false, "total_mb": nil, "available_mb": nil, "used_mb": nil}
+}
+
+func getMemoryInfo() map[string]any {
+	f, err := os.Open("/proc/meminfo")
+	if err != nil {
+		return unknownMemoryInfo()
+	}
+	defer f.Close()
+	return parseMemoryInfo(f)
+}
+
+func parseMemoryInfo(r io.Reader) map[string]any {
+	var totalKB, availKB uint64
+	var haveTotal, haveAvailable bool
+	scanner := bufio.NewScanner(r)
+	for scanner.Scan() {
+		key, value, _ := strings.Cut(scanner.Text(), ":")
+		if key != "MemTotal" && key != "MemAvailable" {
+			continue
+		}
+		fields := strings.Fields(value)
+		if len(fields) != 2 || fields[1] != "kB" {
+			return unknownMemoryInfo()
+		}
+		n, err := strconv.ParseUint(fields[0], 10, 64)
+		if err != nil || n/1024 > uint64(math.MaxInt) {
+			return unknownMemoryInfo()
+		}
+		switch key {
+		case "MemTotal":
+			if haveTotal {
+				return unknownMemoryInfo()
+			}
+			totalKB, haveTotal = n, true
+		case "MemAvailable":
+			if haveAvailable {
+				return unknownMemoryInfo()
+			}
+			availKB, haveAvailable = n, true
+		}
+	}
+	if scanner.Err() != nil || !haveTotal || !haveAvailable || totalKB == 0 || availKB > totalKB {
+		return unknownMemoryInfo()
+	}
+	return map[string]any{
+		"available": true, "total_mb": int(totalKB / 1024),
+		"available_mb": int(availKB / 1024), "used_mb": int((totalKB - availKB) / 1024),
+	}
 }
 
 // Observe zram0, not all swap devices. Linux exports allocator-inclusive

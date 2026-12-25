@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/flosch/pongo2/v6"
+
 	"mcp-gateway-adapter/internal/core"
 	"mcp-gateway-adapter/internal/registry"
 )
@@ -530,6 +532,41 @@ func TestSystemDisplaysInvalidDeploymentMetadataWithoutLosingObservations(t *tes
 	for _, want := range []string{"Live appliance observations", "Service status", "Not verified", "deployment record is not a JSON object"} {
 		if rec.Code != http.StatusOK || !strings.Contains(body, want) {
 			t.Fatalf("missing %s status=%d", want, rec.Code)
+		}
+	}
+}
+
+func TestSystemMemoryObservationRendersUnknownSeparatelyFromZero(t *testing.T) {
+	srv, store := setupTestAdminServer(t)
+	observation, err := srv.cfg.Core.ApplianceSnapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, lang := range []string{"en", "es", "pt"} {
+		if err := store.SetSetting(context.Background(), "admin_language", lang); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name   string
+			memory map[string]any
+			want   string
+		}{
+			{"unknown", map[string]any{"available": false, "total_mb": nil, "available_mb": nil, "used_mb": nil}, translateAdmin(lang, "Unknown")},
+			{"zero", map[string]any{"available": true, "total_mb": 172, "available_mb": 0, "used_mb": 172}, "0 " + translateAdmin(lang, "MiB free /") + " 172 " + translateAdmin(lang, "MiB total")},
+			{"normal", map[string]any{"available": true, "total_mb": 172, "available_mb": 70, "used_mb": 102}, "70 " + translateAdmin(lang, "MiB free /") + " 172 " + translateAdmin(lang, "MiB total")},
+		} {
+			t.Run(lang+"/"+tc.name, func(t *testing.T) {
+				observation["memory"] = tc.memory
+				rec := httptest.NewRecorder()
+				srv.render(rec, adminTestRequest(http.MethodGet, "/system"), "system.html", pongo2.Context{"observation": observation, "bootstrap_state": "Admin configured; bootstrap token absent"})
+				body := rec.Body.String()
+				label := translateAdmin(lang, "Memory (RAM)")
+				_, row, found := strings.Cut(body, label+"</span>")
+				row, _, _ = strings.Cut(row, "</div>")
+				if rec.Code != http.StatusOK || !found || !strings.Contains(row, ">"+tc.want+"</span>") {
+					t.Fatalf("status=%d memory row=%q want=%q; error=%q", rec.Code, row, tc.want, body[:min(len(body), 200)])
+				}
+			})
 		}
 	}
 }

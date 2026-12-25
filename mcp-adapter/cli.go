@@ -358,7 +358,11 @@ func cmdMaintenance(args []string) int {
 	fmt.Printf("[INFO] Security Updates   : %v\n", r["security_updates"])
 	if resInfo, ok := r["resources"].(map[string]any); ok {
 		fmt.Printf("[OK] Rootfs Free Space    : %v GB\n", resInfo["disk_free_gb"])
-		fmt.Printf("[OK] Available Memory     : %v MB\n", resInfo["memory_available_mb"])
+		if resInfo["memory_available_mb"] == nil {
+			fmt.Println("[WARN] Available Memory   : Unknown")
+		} else {
+			fmt.Printf("[INFO] Available Memory   : %v MB\n", resInfo["memory_available_mb"])
+		}
 	}
 	fmt.Println("==================================================")
 	fmt.Println("STATUS: MAINTENANCE COMPLETED SUCCESSFULLY")
