@@ -320,6 +320,7 @@ func localTarget() registry.Target {
 func generatedWindowsScriptsForTest() map[string]string {
 	return map[string]string{
 		"path_probe":      windowsProbePathScript("C:\\Users\\Example\\project\\new.txt"),
+		"search":          windowsSearchScript(`C:\fixture`, `C:\fixture\sub`, "needle", false, 100),
 		"canonical_probe": windowsResolveCanonicalPathScript("C:\\Users\\Example\\project"),
 		"privilege_probe": windowsPrivilegeProbeScript("1"),
 		"facts_probe":     windowsFactsProbeScript("1"),

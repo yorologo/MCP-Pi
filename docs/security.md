@@ -39,6 +39,8 @@ For an existing-file `write_file`, the read bytes must match the probed size and
 
 A structured operation never silently degrades into `run_command`. Unsupported or ambiguous path state is denied.
 
+The structured `search` tool resolves the requested search directory within the canonical Project root before reading. Recursive search skips symbolic links discovered below that directory on POSIX and reparse points on Windows; linked Windows ancestors and changed/noncanonical POSIX search roots are rejected. An explicitly selected POSIX directory link is accepted only after its canonical destination has been confirmed inside the Project. These checks do not provide atomic filesystem confinement against concurrent hostile path replacement on a Target; the Target OS account and its access controls remain the final boundary. Successful searches and rejected out-of-scope searches are recorded best-effort in Activity without the search pattern or resolved paths.
+
 ## Trusted shell
 
 `run_command` requires ordinary authorization, an explicit Project and the global shell switch. Its Project supplies authorization scope/initial cwd; trusted shell is not a filesystem sandbox.

@@ -324,6 +324,23 @@ func (s *SSHTransport) GitStatus(
 
 var grepLineRE = regexp.MustCompile(`^(.*):([0-9]+):(.*)$`)
 
+// Check the directory's entire ancestry because a lexical FullName may hide
+// a junction in an earlier path component. Enumerate immediate children rather
+// than relying on PowerShell version-specific recursive reparse behavior.
+func windowsSearchScript(projectRoot, searchRoot, pattern string, isRegex bool, limit int) string {
+	simple := "$false"
+	if !isRegex {
+		simple = "$true"
+	}
+	return "$ErrorActionPreference='Stop';$root=" + powerShellQuote(projectRoot) + ";$base=" + powerShellQuote(searchRoot) + ";$pattern=" + powerShellQuote(pattern) + ";$limit=" + strconv.Itoa(limit) + ";" +
+		`$root=[IO.Path]::GetFullPath($root).TrimEnd([char]92);$base=[IO.Path]::GetFullPath($base);$cmp=[StringComparison]::OrdinalIgnoreCase;` +
+		`if(-not ($base.TrimEnd([char]92).Equals($root,$cmp) -or $base.StartsWith($root+[char]92,$cmp))){exit 6};` +
+		`if(-not (Test-Path -LiteralPath $base -PathType Container)){exit 2};` +
+		`$dir=Get-Item -LiteralPath $base -Force;while($null -ne $dir){if(($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)-ne 0){exit 6};$dir=$dir.Parent};` +
+		`function Search-Tree([string]$path){Get-ChildItem -LiteralPath $path | ForEach-Object {if(($_.Attributes -band [IO.FileAttributes]::ReparsePoint)-eq 0){if($_.PSIsContainer){Search-Tree $_.FullName}else{Select-String -LiteralPath $_.FullName -Pattern $pattern -SimpleMatch:` + simple + `}}}};` +
+		"Search-Tree $base | Select-Object -First $limit | ForEach-Object {$p=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($_.Path));$t=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($_.Line));Write-Output ($p+[char]9+$_.LineNumber+[char]9+$t)}"
+}
+
 func (s *SSHTransport) Search(
 	ctx context.Context,
 	target registry.Target,
@@ -337,23 +354,20 @@ func (s *SSHTransport) Search(
 	}
 	var command string
 	if isWindowsTarget(target) {
-		simple := "$false"
-		if !isRegex {
-			simple = "$true"
-		}
-		script := "$base=" + powerShellQuote(searchRoot) + ";$pattern=" + powerShellQuote(pattern) + ";$limit=" + strconv.Itoa(limit) + ";" +
-			"if(-not (Test-Path -LiteralPath $base)){exit 2};" +
-			"Get-ChildItem -LiteralPath $base -File -Recurse -ErrorAction SilentlyContinue | Select-String -Pattern $pattern -SimpleMatch:" + simple + " -ErrorAction SilentlyContinue | Select-Object -First $limit | ForEach-Object {" +
-			"$p=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($_.Path));$t=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($_.Line));Write-Output ($p+\"`t\"+$_.LineNumber+\"`t\"+$t)}"
-		command = buildPowerShellCommand(script)
+		command = buildPowerShellCommand(windowsSearchScript(projectRoot, searchRoot, pattern, isRegex, limit))
 	} else {
 		mode := "-E"
 		if !isRegex {
 			mode = "-F"
 		}
-		command = "base=" + shellQuote(searchRoot) + "; pattern=" + shellQuote(pattern) + "; limit=" + strconv.Itoa(limit) + `; ` +
-			`if [ ! -d "$base" ]; then exit 2; fi; ` +
-			`{ grep -RInI ` + mode + ` -- "$pattern" "$base" || [ "$?" -eq 1 ]; } | head -n "$limit"`
+		command = "root=" + shellQuote(projectRoot) + "; base=" + shellQuote(searchRoot) + "; pattern=" + shellQuote(pattern) + "; limit=" + strconv.Itoa(limit) + `; ` +
+			`if [ ! -d "$root" ] || [ ! -d "$base" ]; then exit 2; fi; ` +
+			// Recheck the canonical operands immediately before recursive search.
+			// Lowercase -r deliberately skips symbolic links discovered below base.
+			`root_now=$(realpath -e -- "$root") || exit 6; base_now=$root_now; if [ "$base" != "$root" ]; then base_now=$(realpath -e -- "$base") || exit 6; fi; ` +
+			`[ "$root_now" = "$root" ] && [ "$base_now" = "$base" ] || exit 6; ` +
+			`case "$base" in "$root"|"${root%/}"/*) ;; *) exit 6;; esac; ` +
+			`{ grep -rInI ` + mode + ` -- "$pattern" "$base" || [ "$?" -eq 1 ]; } | head -n "$limit"`
 	}
 	result, err := s.RunCommand(ctx, target, command, CommandOptions{Timeout: timeout})
 	if err != nil {
@@ -361,6 +375,9 @@ func (s *SSHTransport) Search(
 	}
 	if result.ExitCode == 2 {
 		return nil, NewError("NOT_FOUND", "Search root not found: "+searchRoot, result.ExitCode)
+	}
+	if result.ExitCode == 6 {
+		return nil, NewError("PATH_OUTSIDE_ALLOWED_ROOT", "Search requires a canonical directory inside the authorized Project without linked ancestors", result.ExitCode)
 	}
 	if !result.OK() {
 		return nil, NewError("SSH_FAILED", nonEmptyRemote(result.Stderr, "Search failed"), result.ExitCode)

@@ -231,7 +231,7 @@ func (c *Core) Invoke(ctx context.Context, invocation Invocation, toolName strin
 			return blocked
 		}
 		response := c.Search(ctx, invocation.RequestID, target, project, patternText, relativePath, isRegex)
-		if response.OK {
+		if response.OK || (response.Error != nil && response.Error.Code == "PATH_OUTSIDE_ALLOWED_ROOT") {
 			c.auditSearchBestEffort(ctx, clientID, invocation.RequestID, target, project, response)
 		}
 		return responseMap(response)
@@ -358,13 +358,18 @@ func (c *Core) auditSearchBestEffort(
 	duration := response.DurationMS
 	target := targetID
 	project := projectID
+	var errorCode *string
+	if response.Error != nil {
+		errorCode = &response.Error.Code
+	}
 	_ = c.store.RecordActivity(ctx, registry.Activity{
 		Actor:      nonEmpty(clientID, "mcp-local"),
 		Action:     "SEARCH",
 		TargetID:   &target,
 		ProjectID:  &project,
 		DurationMS: &duration,
-		Success:    true,
+		Success:    response.OK,
+		ErrorCode:  errorCode,
 		Detail:     string(rawDetail),
 	})
 }

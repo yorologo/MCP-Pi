@@ -246,9 +246,17 @@ func (c *Core) Search(ctx context.Context, requestID, targetID, projectID, patte
 		return corePolicyError("search", err, requestID, targetID, projectID, started)
 	}
 
-	searchRoot := joinRemotePath(rootCanonical, relDir, target.Platform)
+	searchRoot := rootCanonical
+	if relDir != "." {
+		searchRoot, err = transport.ResolveCanonicalPath(ctx, target, joinRemotePath(rootCanonical, relDir, target.Platform), 10*time.Second)
+		if err != nil {
+			return errorResponse("search", remoteCodeOr(err, "SSH_FAILED"), err.Error(), requestID, targetID, projectID, started)
+		}
+	}
 	if err := policy.ValidateCanonicalPath(searchRoot, rootCanonical, target.Platform); err != nil {
-		return corePolicyError("search", err, requestID, targetID, projectID, started)
+		response := errorResponse("search", policy.ValidationErrorCode(err), "Search directory resolves outside the authorized Project", requestID, targetID, projectID, started)
+		response.Error.NotStarted = true
+		return response
 	}
 	matches, err := transport.Search(ctx, target, rootCanonical, searchRoot, patternText, isRegex, 100, 20*time.Second)
 	if err != nil {
