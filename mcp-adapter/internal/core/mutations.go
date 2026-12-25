@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"mcp-gateway-adapter/internal/policy"
 	"mcp-gateway-adapter/internal/registry"
@@ -56,9 +57,9 @@ func (c *Core) WriteFile(
 	if err != nil {
 		return corePolicyError("write_file", err, requestID, targetID, projectID, started)
 	}
-	maxWriteBytes, err := c.intSetting(ctx, "max_write_bytes", 262144)
+	maxWriteBytes, err := c.fileByteLimit(ctx, "max_write_bytes", 262144)
 	if err != nil {
-		return errorResponse("write_file", "INTERNAL_ERROR", err.Error(), requestID, targetID, projectID, started)
+		return fileLimitError("write_file", err, requestID, targetID, projectID, started)
 	}
 	if err := policy.ValidateWriteSize(content, maxWriteBytes); err != nil {
 		return corePolicyError("write_file", err, requestID, targetID, projectID, started)
@@ -68,6 +69,22 @@ func (c *Core) WriteFile(
 	if err != nil {
 		return corePolicyError("write_file", err, requestID, targetID, projectID, started)
 	}
+	// Overwrite and preview have distinct read/output budgets. Check only
+	// the settings this request needs, before any path or file probe.
+	var maxReadBytes, maxDiffBytes int
+	if !req.Create {
+		maxReadBytes, err = c.fileByteLimit(ctx, "max_file_read_bytes", 1048576)
+		if err != nil {
+			return fileLimitError("write_file", err, requestID, targetID, projectID, started)
+		}
+	}
+	if req.DryRun {
+		maxDiffBytes, err = c.fileByteLimit(ctx, "max_diff_bytes", 65536)
+		if err != nil {
+			return fileLimitError("write_file", err, requestID, targetID, projectID, started)
+		}
+	}
+
 	rootCanonical, err := c.canonicalProjectRoot(ctx, transport, target, project)
 	if err != nil {
 		return corePolicyError("write_file", err, requestID, targetID, projectID, started)
@@ -157,10 +174,6 @@ func (c *Core) WriteFile(
 	var currentSHA any
 	sizeBefore := int64(0)
 	if probe.Exists {
-		maxReadBytes, err := c.intSetting(ctx, "max_file_read_bytes", 1048576)
-		if err != nil {
-			return errorResponse("write_file", "INTERNAL_ERROR", err.Error(), requestID, targetID, projectID, started)
-		}
 		current, err = transport.ReadFile(ctx, target, probe.CanonicalPath, int64(maxReadBytes), 15*time.Second)
 		if err != nil {
 			return corePolicyError("write_file", err, requestID, targetID, projectID, started)
@@ -173,12 +186,7 @@ func (c *Core) WriteFile(
 		sizeBefore = probe.Size
 	}
 	if req.DryRun {
-		diff := unifiedDiff(req.Path, current, req.Content)
-		maxDiffBytes, err := c.intSetting(ctx, "max_diff_bytes", 65536)
-		if err != nil {
-			return errorResponse("write_file", "INTERNAL_ERROR", err.Error(), requestID, targetID, projectID, started)
-		}
-		diff, truncated := truncateUTF8(diff, maxDiffBytes)
+		diff, truncated := boundedUnifiedDiff(req.Path, current, req.Content, maxDiffBytes)
 		response = successResponse("write_file", map[string]any{
 			"path":            req.Path,
 			"current_sha256":  currentSHA,
@@ -255,9 +263,9 @@ func (c *Core) AppendFile(
 	if err != nil {
 		return corePolicyError("append_file", err, requestID, targetID, projectID, started)
 	}
-	maxWriteBytes, err := c.intSetting(ctx, "max_write_bytes", 262144)
+	maxWriteBytes, err := c.fileByteLimit(ctx, "max_write_bytes", 262144)
 	if err != nil {
-		return errorResponse("append_file", "INTERNAL_ERROR", err.Error(), requestID, targetID, projectID, started)
+		return fileLimitError("append_file", err, requestID, targetID, projectID, started)
 	}
 	if err := policy.ValidateWriteSize(content, maxWriteBytes); err != nil {
 		return corePolicyError("append_file", err, requestID, targetID, projectID, started)
@@ -816,35 +824,56 @@ func pruneMutationBackups(dir *os.Root, preserve string) {
 	}
 }
 
-func unifiedDiff(name, before, after string) string {
+// boundedUnifiedDiff keeps the legacy whole-file replacement hunk format,
+// but counts lines without materializing a slice and stops emitting at the
+// exact byte budget. Inputs from the file tools are text; don't split a rune.
+func boundedUnifiedDiff(name, before, after string, maxBytes int) (string, bool) {
 	if before == after {
-		return ""
+		return "", false
 	}
-	oldLines := splitKeepEnds(before)
-	newLines := splitKeepEnds(after)
+	if maxBytes <= 0 {
+		return "", true
+	}
+	lineCount := func(text string) int {
+		n := strings.Count(text, "\n")
+		if text != "" && !strings.HasSuffix(text, "\n") {
+			n++
+		}
+		return n
+	}
 	var builder strings.Builder
-	fmt.Fprintf(&builder, "--- a/%s\n+++ b/%s\n", name, name)
-	fmt.Fprintf(
-		&builder,
-		"@@ -%s +%s @@\n",
-		unifiedRange(1, len(oldLines), len(oldLines) == 0),
-		unifiedRange(1, len(newLines), len(newLines) == 0),
-	)
-	for _, line := range oldLines {
-		builder.WriteByte('-')
-		builder.WriteString(line)
-		if !strings.HasSuffix(line, "\n") {
-			builder.WriteByte('\n')
+	builder.Grow(min(maxBytes, len(before)+len(after)+64))
+	appendPart := func(part string) bool {
+		remaining := maxBytes - builder.Len()
+		if len(part) <= remaining {
+			builder.WriteString(part)
+			return true
+		}
+		// part is valid text, so step back to the start of a cut rune.
+		end := remaining
+		for end > 0 && !utf8.RuneStart(part[end]) {
+			end--
+		}
+		builder.WriteString(part[:end])
+		return false
+	}
+	oldCount, newCount := lineCount(before), lineCount(after)
+	for _, part := range []string{"--- a/", name, "\n+++ b/", name, "\n@@ -", unifiedRange(1, oldCount, oldCount == 0), " +", unifiedRange(1, newCount, newCount == 0), " @@\n"} {
+		if !appendPart(part) {
+			return builder.String(), true
 		}
 	}
-	for _, line := range newLines {
-		builder.WriteByte('+')
-		builder.WriteString(line)
-		if !strings.HasSuffix(line, "\n") {
-			builder.WriteByte('\n')
+	for _, section := range []struct{ text, prefix string }{{before, "-"}, {after, "+"}} {
+		for line := range strings.SplitAfterSeq(section.text, "\n") {
+			if line == "" {
+				continue
+			}
+			if !appendPart(section.prefix) || !appendPart(line) || (!strings.HasSuffix(line, "\n") && !appendPart("\n")) {
+				return builder.String(), true
+			}
 		}
 	}
-	return builder.String()
+	return builder.String(), false
 }
 
 func unifiedRange(start, count int, empty bool) string {
@@ -855,25 +884,6 @@ func unifiedRange(start, count int, empty bool) string {
 		return fmt.Sprintf("%d", start)
 	}
 	return fmt.Sprintf("%d,%d", start, count)
-}
-
-func splitKeepEnds(value string) []string {
-	if value == "" {
-		return nil
-	}
-	parts := strings.SplitAfter(value, "\n")
-	if parts[len(parts)-1] == "" {
-		parts = parts[:len(parts)-1]
-	}
-	return parts
-}
-
-func truncateUTF8(value string, maxBytes int) (string, bool) {
-	raw := []byte(value)
-	if len(raw) <= maxBytes {
-		return value, false
-	}
-	return strings.ToValidUTF8(string(raw[:maxBytes]), "�"), true
 }
 
 func nullableString(value *string) any {

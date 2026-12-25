@@ -160,6 +160,9 @@
       <p class="text-[11px] text-slate-500 mt-1">{{ tr("Controls how dates and date filters appear in the Admin Console; audit timestamps remain stored in UTC. Select a suggestion or enter any valid IANA time zone. Effective:") }} <code class="text-indigo-300">{{ settings.admin_timezone }}</code>.</p>
     </div>
 
+    {% if settings.max_file_read_bytes == "" or settings.max_write_bytes == "" or settings.max_diff_bytes == "" %}
+      <p role="alert" class="text-xs text-amber-400">{{ tr("Invalid file limits must be corrected before affected file tools can run.") }}</p>
+    {% endif %}
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
       <div>
         <label for="max-output-bytes" class="field-label">{{ tr("Max Output Bytes") }}</label>

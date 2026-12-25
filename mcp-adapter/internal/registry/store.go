@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -652,6 +653,16 @@ func ScopeToDB(value string) any {
 		return nil
 	}
 	return strings.TrimSpace(value)
+}
+
+// MaxFileByteLimit is the upper bound already supported by Admin for
+// structured read, write and preview limits. Positive smaller legacy limits
+// remain valid at runtime; the Admin form requires at least 1024 bytes.
+const MaxFileByteLimit = 10 * 1024 * 1024
+
+func ParseFileByteLimit(raw string) (int, bool) {
+	value, err := strconv.Atoi(strings.TrimSpace(raw))
+	return value, err == nil && value > 0 && value <= MaxFileByteLimit
 }
 
 func (s *Store) GetSetting(ctx context.Context, key, defaultValue string) (string, error) {

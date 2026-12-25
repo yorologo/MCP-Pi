@@ -155,6 +155,11 @@ func (c *Core) ReadFile(ctx context.Context, requestID, targetID, projectID, rel
 	if err != nil {
 		return corePolicyError("read_file", err, requestID, targetID, projectID, started)
 	}
+	limit, err := c.fileByteLimit(ctx, "max_file_read_bytes", 1048576)
+	if err != nil {
+		return fileLimitError("read_file", err, requestID, targetID, projectID, started)
+	}
+
 	canonical, err := c.resolveProjectPath(ctx, target, project, relativePath)
 	if err != nil {
 		return corePolicyError("read_file", err, requestID, targetID, projectID, started)
@@ -164,10 +169,6 @@ func (c *Core) ReadFile(ctx context.Context, requestID, targetID, projectID, rel
 		return errorResponse("read_file", "INTERNAL_ERROR", err.Error(), requestID, targetID, projectID, started)
 	}
 
-	limit, err := c.intSetting(ctx, "max_file_read_bytes", 1048576)
-	if err != nil {
-		return errorResponse("read_file", "INTERNAL_ERROR", err.Error(), requestID, targetID, projectID, started)
-	}
 	content, err := transport.ReadFile(ctx, target, canonical, int64(limit), 15*time.Second)
 	if err != nil {
 		code := remote.ErrorCode(err)
@@ -369,4 +370,22 @@ func (c *Core) intSetting(ctx context.Context, key string, fallback int) (int, e
 		return 0, fmt.Errorf("invalid setting %s=%q", key, raw)
 	}
 	return value, nil
+}
+
+// Read only the limit required by the current file operation. An invalid or
+// unreadable setting is diagnosed before transport dispatch, without echoing
+// database values or silently increasing the administrator's byte budget.
+func (c *Core) fileByteLimit(ctx context.Context, key string, fallback int) (int, error) {
+	raw, err := c.store.GetSetting(ctx, key, strconv.Itoa(fallback))
+	value, valid := registry.ParseFileByteLimit(raw)
+	if err != nil || !valid {
+		return 0, fmt.Errorf("File limit %s is unavailable or invalid; review Settings.", key)
+	}
+	return value, nil
+}
+
+func fileLimitError(tool string, err error, requestID, targetID, projectID string, started time.Time) Response {
+	response := errorResponse(tool, "INTERNAL_ERROR", err.Error(), requestID, targetID, projectID, started)
+	response.Error.NotStarted = true
+	return response
 }

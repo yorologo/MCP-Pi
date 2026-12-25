@@ -128,6 +128,8 @@ Target administrative privilege is separate from ordinary shell access; see [sec
 
 Command execution uses the configured default_timeout (5–300 seconds) when run_command omits timeout or supplies 0. Explicit execution timeout must be 1–3600 seconds; allowlisted tasks retain their own timeout. The budget applies to execution, not the whole MCP exchange or earlier authorization probes. Transport deadlines may be shorter. For run_command/run_task, the max_output_bytes setting is enforced per captured stream, capped at the historical 262144-byte limit to avoid increasing appliance memory use. Settings and successful execution results expose the effective limit. Result truncation flags report discarded captured bytes; UTF-8 conversion and protocol serialization may use additional memory. These limits do not certify all other tool families or bound concurrent requests globally.
 
+Structured file read, write and dry-run preview byte limits use the existing Admin maximum of 10 MiB each (positive smaller legacy values remain accepted at runtime). Invalid stored limits reject the affected operation before remote path probes, with a Settings diagnostic rather than the raw value. Settings leaves invalid fields blank for explicit repair. Dry-run diffs retain the replacement-hunk format and are emitted only up to the configured byte limit, ending at a valid UTF-8 boundary; `diff_truncated` indicates an incomplete preview, not a different proposed file hash. The file content itself, hashing, transport and JSON encoding still require memory; this is not a total process RSS limit.
+
 ## Optional MCP ingress
 
 Private tokens/configuration live under the service config directory and never in Git or release artifacts.

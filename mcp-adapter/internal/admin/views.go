@@ -182,6 +182,20 @@ func getIntSetting(ctx context.Context, store *registry.Store, key string, defau
 	return value, nil
 }
 
+// Invalid persisted file limits must not make the settings form inaccessible.
+// Blank only the affected field, retaining all valid values and kill switches.
+func getFileLimitView(ctx context.Context, store *registry.Store, key string, fallback int) (any, error) {
+	raw, err := store.GetSetting(ctx, key, strconv.Itoa(fallback))
+	if err != nil {
+		return nil, err
+	}
+	value, valid := registry.ParseFileByteLimit(raw)
+	if !valid {
+		return "", nil
+	}
+	return value, nil
+}
+
 func getUptimeSec() int {
 	data, err := os.ReadFile("/proc/uptime")
 	if err != nil {
@@ -2699,15 +2713,15 @@ func (s *Server) loadSettingsView(ctx context.Context) (map[string]interface{}, 
 	if err != nil {
 		return nil, err
 	}
-	maxRead, err := getIntSetting(ctx, s.cfg.Store, "max_file_read_bytes", 1048576)
+	maxRead, err := getFileLimitView(ctx, s.cfg.Store, "max_file_read_bytes", 1048576)
 	if err != nil {
 		return nil, err
 	}
-	maxWrite, err := getIntSetting(ctx, s.cfg.Store, "max_write_bytes", 262144)
+	maxWrite, err := getFileLimitView(ctx, s.cfg.Store, "max_write_bytes", 262144)
 	if err != nil {
 		return nil, err
 	}
-	maxDiff, err := getIntSetting(ctx, s.cfg.Store, "max_diff_bytes", 65536)
+	maxDiff, err := getFileLimitView(ctx, s.cfg.Store, "max_diff_bytes", 65536)
 	if err != nil {
 		return nil, err
 	}
@@ -2792,17 +2806,17 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			s.renderSettingsValidationError(w, r, err.Error())
 			return
 		}
-		maxRead, err := parseBoundedFormInt(r, "max_file_read_bytes", 1024, 10485760)
+		maxRead, err := parseBoundedFormInt(r, "max_file_read_bytes", 1024, registry.MaxFileByteLimit)
 		if err != nil {
 			s.renderSettingsValidationError(w, r, err.Error())
 			return
 		}
-		maxWrite, err := parseBoundedFormInt(r, "max_write_bytes", 1024, 10485760)
+		maxWrite, err := parseBoundedFormInt(r, "max_write_bytes", 1024, registry.MaxFileByteLimit)
 		if err != nil {
 			s.renderSettingsValidationError(w, r, err.Error())
 			return
 		}
-		maxDiff, err := parseBoundedFormInt(r, "max_diff_bytes", 1024, 10485760)
+		maxDiff, err := parseBoundedFormInt(r, "max_diff_bytes", 1024, registry.MaxFileByteLimit)
 		if err != nil {
 			s.renderSettingsValidationError(w, r, err.Error())
 			return
