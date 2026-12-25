@@ -76,7 +76,7 @@ Strict host-key checking remains enabled. Endpoint rediscovery may find a new ad
 
 ## Admin and MCP HTTP
 
-Admin defaults to loopback and enforces Host validation, CSRF protection, signed HttpOnly/SameSite cookies, safe response headers and login rate limiting. Mutating Admin forms accept URL-encoded bodies up to 1 MiB; unsupported encodings and oversized forms are rejected before dispatch. Mini's fixed public SVG uses a content ETag without creating or refreshing a session; sensitive pages retain no-store.
+Admin defaults to loopback and enforces Host validation, CSRF protection, signed HttpOnly/SameSite cookies, safe response headers and login rate limiting. The in-memory login limiter stores fixed-size identity digests, prunes expired failure history on subsequent requests, and preserves active lockouts. Mutating Admin forms accept URL-encoded bodies up to 1 MiB; unsupported encodings and oversized forms are rejected before dispatch. Mini's fixed public SVG uses a content ETag without creating or refreshing a session; sensitive pages retain no-store.
 
 MCP bearer material remains outside Git. Invalid supplied credentials or an unauthenticated asserted Client ID are rejected. An anonymous/NONE principal receives no delegated authority.
 

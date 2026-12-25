@@ -121,19 +121,47 @@ type loginFailureRecord struct {
 }
 
 type LoginLimiter struct {
-	mu      sync.Mutex
-	records map[string]loginFailureRecord
+	mu sync.Mutex
+	// Fixed-size identities avoid retaining submitted username/form buffers.
+	records   map[[sha256.Size]byte]loginFailureRecord
+	nextSweep time.Time
 }
 
 func NewLoginLimiter() *LoginLimiter {
-	return &LoginLimiter{records: make(map[string]loginFailureRecord)}
+	return &LoginLimiter{records: make(map[[sha256.Size]byte]loginFailureRecord)}
+}
+
+// Called under mu. Do not evict live failures or lockouts to reclaim memory.
+// Sweep only once per failure window, not for every submitted identity.
+func (l *LoginLimiter) pruneExpired(now time.Time) {
+	if now.Before(l.nextSweep) {
+		return
+	}
+	l.nextSweep = now.Add(LoginFailureWindow)
+	before := len(l.records)
+	for key, rec := range l.records {
+		if !now.Before(rec.LockoutUntil) && now.Sub(rec.LastTime) > LoginFailureWindow {
+			delete(l.records, key)
+		}
+	}
+	// Go maps do not necessarily release storage after deleting entries.
+	// If most of a large map expired, rebuild from only the live records.
+	if removed := before - len(l.records); removed >= 64 && removed > len(l.records) {
+		remaining := make(map[[sha256.Size]byte]loginFailureRecord, len(l.records))
+		for key, rec := range l.records {
+			remaining[key] = rec
+		}
+		l.records = remaining
+	}
 }
 
 func (l *LoginLimiter) IsRateLimited(key string) bool {
+	identity := sha256.Sum256([]byte(key))
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
-	rec, exists := l.records[key]
+	l.pruneExpired(now)
+	rec, exists := l.records[identity]
 	if !exists {
 		return false
 	}
@@ -141,19 +169,21 @@ func (l *LoginLimiter) IsRateLimited(key string) bool {
 		return true
 	}
 	if now.Sub(rec.LastTime) > LoginFailureWindow {
-		delete(l.records, key)
+		delete(l.records, identity)
 		return false
 	}
 	return false
 }
 
 func (l *LoginLimiter) RecordFailure(key string) {
+	identity := sha256.Sum256([]byte(key))
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
-	rec, exists := l.records[key]
+	l.pruneExpired(now)
+	rec, exists := l.records[identity]
 	if !exists || now.Sub(rec.LastTime) > LoginFailureWindow {
-		l.records[key] = loginFailureRecord{Count: 1, LastTime: now}
+		l.records[identity] = loginFailureRecord{Count: 1, LastTime: now}
 		return
 	}
 	rec.Count++
@@ -161,13 +191,14 @@ func (l *LoginLimiter) RecordFailure(key string) {
 	if rec.Count >= MaxLoginFailedAttempts {
 		rec.LockoutUntil = now.Add(LoginLockoutDuration)
 	}
-	l.records[key] = rec
+	l.records[identity] = rec
 }
 
 func (l *LoginLimiter) ResetFailures(key string) {
+	identity := sha256.Sum256([]byte(key))
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	delete(l.records, key)
+	delete(l.records, identity)
 }
 
 // VerifyPassword is an alias for CheckPasswordHash.

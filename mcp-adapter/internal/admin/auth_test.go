@@ -2,10 +2,13 @@ package admin
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -235,5 +238,81 @@ func TestSessionSecretConcurrentCreationPreservesOneKey(t *testing.T) {
 	files, err := os.ReadDir(dir)
 	if err != nil || len(files) != 1 {
 		t.Fatalf("temporary files remain: %d, %v", len(files), err)
+	}
+}
+
+func TestLoginLimiterPrunesExpiredUnrevisitedIdentities(t *testing.T) {
+	limiter := NewLoginLimiter()
+	now := time.Now()
+	for i := 0; i < 4096; i++ {
+		limiter.records[sha256.Sum256([]byte(fmt.Sprintf("stale-%d", i)))] = loginFailureRecord{Count: 1, LastTime: now.Add(-2 * LoginFailureWindow)}
+	}
+	limiter.records[sha256.Sum256([]byte("blocked"))] = loginFailureRecord{Count: MaxLoginFailedAttempts, LastTime: now, LockoutUntil: now.Add(LoginLockoutDuration)}
+	limiter.records[sha256.Sum256([]byte("recent"))] = loginFailureRecord{Count: MaxLoginFailedAttempts - 1, LastTime: now}
+	if !limiter.IsRateLimited("blocked") {
+		t.Fatal("active lockout lost")
+	}
+	if want := 2; len(limiter.records) != want {
+		t.Errorf("expired identities retained: %d, want %d", len(limiter.records), want)
+	}
+	limiter.RecordFailure("recent")
+	if !limiter.IsRateLimited("recent") {
+		t.Fatal("recent failure history lost")
+	}
+	if limiter.IsRateLimited("new") {
+		t.Fatal("new identity unexpectedly rate limited")
+	}
+	limiter.ResetFailures("recent")
+	if limiter.IsRateLimited("recent") {
+		t.Fatal("reset failed")
+	}
+}
+
+func TestLoginLimiterSweepPreservesBoundaryAndLockout(t *testing.T) {
+	limiter := NewLoginLimiter()
+	now := time.Now()
+	boundary := sha256.Sum256([]byte("boundary"))
+	locked := sha256.Sum256([]byte("locked"))
+	stale := sha256.Sum256([]byte("stale"))
+	limiter.records[boundary] = loginFailureRecord{Count: 4, LastTime: now.Add(-LoginFailureWindow)}
+	limiter.records[locked] = loginFailureRecord{Count: 5, LastTime: now.Add(-2 * LoginFailureWindow), LockoutUntil: now.Add(time.Minute)}
+	limiter.records[stale] = loginFailureRecord{Count: 1, LastTime: now.Add(-2 * LoginFailureWindow)}
+	limiter.pruneExpired(now)
+	if len(limiter.records) != 2 || limiter.records[boundary].Count != 4 || limiter.records[locked].Count != 5 {
+		t.Fatal("sweep discarded active failure or lockout")
+	}
+	limiter.records[stale] = loginFailureRecord{Count: 1, LastTime: now.Add(-2 * LoginFailureWindow)}
+	limiter.pruneExpired(now.Add(time.Second))
+	if len(limiter.records) != 3 {
+		t.Fatal("sweep repeated before its interval")
+	}
+	limiter.pruneExpired(now.Add(LoginFailureWindow))
+	if len(limiter.records) != 0 {
+		t.Fatal("expired records not removed at next sweep")
+	}
+}
+
+func TestLoginLimiterLongIdentityAndConcurrentFailures(t *testing.T) {
+	limiter := NewLoginLimiter()
+	key := strings.Repeat("x", 1<<20)
+	hash := sha256.Sum256([]byte(key))
+	var wg sync.WaitGroup
+	for i := 0; i < MaxLoginFailedAttempts; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			limiter.RecordFailure(key)
+		}()
+	}
+	wg.Wait()
+	if !limiter.IsRateLimited(key) || len(limiter.records) != 1 || limiter.records[hash].Count != MaxLoginFailedAttempts {
+		t.Fatal("fixed-size record or concurrent rate limit incorrect")
+	}
+	if limiter.IsRateLimited(key + "different") {
+		t.Fatal("different identity shares lockout")
+	}
+	limiter.ResetFailures(key)
+	if limiter.IsRateLimited(key) || len(limiter.records) != 0 {
+		t.Fatal("reset did not remove identity")
 	}
 }
