@@ -764,3 +764,72 @@ func TestWindowsDirectoryListingPreservesEmptySizeField(t *testing.T) {
 		t.Fatalf("directory listing: %+v %v", entries, err)
 	}
 }
+
+func TestPOSIXDirectoryListingRejectsIncompleteEnumeration(t *testing.T) {
+	transport := localSSHShim(t)
+	ctx := context.Background()
+	root := t.TempDir()
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, tc := range []struct {
+		name, script string
+		limit        int
+	}{
+		{"failed-empty", "exit 1", 20},
+		{"failed-prefix", `printf 'file\000f\0002\000'; exit 1`, 20},
+		{"failed-exact-limit", `printf 'file\000f\0002\000'; exit 1`, 1},
+		{"incomplete-record", `printf 'file\000f\000'; exit 0`, 20},
+		{"invalid-size", `printf 'file\000f\000unknown\000'; exit 0`, 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(bin, "find"), []byte("#!/bin/sh\n"+tc.script+"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			entries, err := transport.ListDirectory(ctx, localTarget(), root, tc.limit, time.Second)
+			if ErrorCode(err) != "SSH_FAILED" || entries != nil {
+				t.Fatalf("incomplete enumeration accepted: %+v, %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestPOSIXDirectoryListingKeepsBoundedResults(t *testing.T) {
+	transport := localSSHShim(t)
+	ctx := context.Background()
+	root := t.TempDir()
+	list := func(limit, want int) []DirectoryEntry {
+		t.Helper()
+		entries, err := transport.ListDirectory(ctx, localTarget(), root, limit, 5*time.Second)
+		if err != nil || len(entries) != want {
+			t.Fatalf("listing limit %d returned %d entries, %v", limit, len(entries), err)
+		}
+		return entries
+	}
+	list(2, 0)
+	if err := os.WriteFile(filepath.Join(root, "z\nfile"), []byte("hi"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "dir"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	entries := list(2, 2)
+	if entries[0].Name != "dir" || entries[0].Type != "directory" || entries[1].Name != "z\nfile" || entries[1].Type != "file" || entries[1].Size == nil || *entries[1].Size != 2 {
+		t.Fatalf("wrong entries: %+v", entries)
+	}
+	if err := os.Symlink("z\nfile", filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	list(2, 2)
+	entries = list(20, 3)
+	if entries[1].Name != "link" || entries[1].Type != "symlink" {
+		t.Fatalf("wrong link: %+v", entries)
+	}
+	// A directory much larger than the limit must retain the bounded result,
+	// including when find's pipe is closed while it is still enumerating.
+	for i := 0; i < 512; i++ {
+		if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("fixture-%04d-%s", i, strings.Repeat("x", 80))), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list(3, 3)
+}

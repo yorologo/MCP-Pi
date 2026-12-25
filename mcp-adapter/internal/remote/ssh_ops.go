@@ -122,7 +122,9 @@ func (s *SSHTransport) ListDirectory(
 	} else {
 		command = "p=" + shellQuote(canonicalPath) + "; limit=" + strconv.Itoa(limit) + `; ` +
 			`if [ ! -e "$p" ]; then exit 2; fi; if [ ! -d "$p" ]; then exit 3; fi; ` +
-			`find "$p" -mindepth 1 -maxdepth 1 -printf '%f\0%y\0%s\0' | head -z -n $((limit * 3))`
+			// The empty field is a success marker, impossible as a filename.
+			// Read one extra field to prove either completion or the entry cap.
+			`(find "$p" -mindepth 1 -maxdepth 1 -printf '%f\0%y\0%s\0' && printf '\000') | head -z -n $((limit * 3 + 1))`
 	}
 	result, err := s.RunCommand(ctx, target, command, CommandOptions{Timeout: timeout})
 	if err != nil {
@@ -144,14 +146,35 @@ func (s *SSHTransport) ListDirectory(
 	if isWindowsTarget(target) {
 		return parseWindowsDirectoryListing(result.Stdout)
 	}
+	return parsePOSIXDirectoryListing(result.Stdout, limit)
+}
+
+// A complete enumeration ends with an empty field. When the requested entry
+// cap is reached, one additional nonempty name proves there are more entries;
+// the producer may then legitimately encounter a closed pipe.
+func parsePOSIXDirectoryListing(stdout string, limit int) ([]DirectoryEntry, error) {
+	invalid := func() ([]DirectoryEntry, error) {
+		return nil, NewError("SSH_FAILED", "Incomplete or invalid POSIX directory listing", 0)
+	}
+	if !strings.HasSuffix(stdout, "\x00") {
+		return invalid()
+	}
+	fields := strings.Split(strings.TrimSuffix(stdout, "\x00"), "\x00")
+	count := (len(fields) - 1) / 3
+	if (len(fields)-1)%3 != 0 || count > limit || (fields[len(fields)-1] != "" && count != limit) {
+		return invalid()
+	}
 	var entries []DirectoryEntry
-	parts := strings.Split(result.Stdout, "\x00")
-	for i := 0; i+2 < len(parts); i += 3 {
-		if parts[i] == "" && parts[i+1] == "" && parts[i+2] == "" {
-			continue
+	for i := 0; i < len(fields)-1; i += 3 {
+		if fields[i] == "" || len(fields[i+1]) != 1 {
+			return invalid()
+		}
+		size, err := strconv.ParseInt(fields[i+2], 10, 64)
+		if err != nil || size < 0 {
+			return invalid()
 		}
 		entryType := "other"
-		switch parts[i+1] {
+		switch fields[i+1] {
 		case "f":
 			entryType = "file"
 		case "d":
@@ -159,19 +182,13 @@ func (s *SSHTransport) ListDirectory(
 		case "l":
 			entryType = "symlink"
 		}
-		entry := DirectoryEntry{Name: parts[i], Type: entryType}
+		entry := DirectoryEntry{Name: fields[i], Type: entryType}
 		if entryType == "file" {
-			size, err := strconv.ParseInt(parts[i+2], 10, 64)
-			if err == nil {
-				entry.Size = &size
-			}
+			entry.Size = &size
 		}
 		entries = append(entries, entry)
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
-	if len(entries) > limit {
-		entries = entries[:limit]
-	}
 	return entries, nil
 }
 
