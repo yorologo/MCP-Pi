@@ -160,7 +160,9 @@ func validateKnownHostsName(value string) (string, error) {
 	return value, nil
 }
 
-// GetCanonicalKeys returns the pinned host keys matching targetID or alias from known_hosts.
+var errMarkedKnownHostsRule = errors.New("Target has a marked known_hosts rule; direct pin management requires operator review")
+
+// GetCanonicalKeys returns the direct pinned host keys matching targetID or alias from known_hosts.
 func (d *TargetDiscovery) GetCanonicalKeys(targetID, alias string) ([]*HostKeyEntry, error) {
 	d.khMu.Lock()
 	defer d.khMu.Unlock()
@@ -189,13 +191,19 @@ func (d *TargetDiscovery) GetCanonicalKeys(targetID, alias string) ([]*HostKeyEn
 		}
 		for _, p := range entry.Patterns {
 			if searchNames[p] {
+				if entry.Marker != "" {
+					return nil, errMarkedKnownHostsRule
+				}
 				matches = append(matches, entry)
 				break
 			}
 		}
 	}
 
-	return matches, scanner.Err()
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return matches, nil
 }
 
 func preferredKey(keys []*HostKeyEntry) *HostKeyEntry {
@@ -382,7 +390,11 @@ func (d *TargetDiscovery) RewriteKnownHosts(targetID, alias, newLine string) err
 			if parsed != nil {
 				remaining := make([]string, 0, len(parsed.Patterns))
 				for _, p := range parsed.Patterns {
-					if !names[p] {
+					if names[p] {
+						if parsed.Marker != "" {
+							return errors.Join(errMarkedKnownHostsRule, f.Close())
+						}
+					} else {
 						remaining = append(remaining, p)
 					}
 				}
@@ -391,13 +403,9 @@ func (d *TargetDiscovery) RewriteKnownHosts(targetID, alias, newLine string) err
 				}
 				if len(remaining) != len(parsed.Patterns) {
 					// Remove only the requested names, not the other pins on
-					// the same line. Leave the marker, key and comment intact.
-					start := 0
-					if parsed.Marker != "" {
-						start = strings.Index(text, parsed.Marker) + len(parsed.Marker)
-					}
+					// the same line. Marked rules are never rewritten here.
 					pattern := strings.Join(parsed.Patterns, ",")
-					text = text[:start] + strings.Replace(text[start:], pattern, strings.Join(remaining, ","), 1)
+					text = strings.Replace(text, pattern, strings.Join(remaining, ","), 1)
 				}
 			}
 			kept = append(kept, text)
@@ -530,6 +538,15 @@ func discoveryCacheKey(target TargetConfig) (string, error) {
 	return fmt.Sprintf("%s|%s:%d", targetID, strings.TrimSpace(target.Host), port), nil
 }
 
+func hasFingerprint(keys []*HostKeyEntry, fingerprint string) bool {
+	for _, key := range keys {
+		if key.Fingerprint == fingerprint {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *TargetDiscovery) FindMovedTarget(target TargetConfig) (*DiscoveryResult, error) {
 	cacheKey, err := discoveryCacheKey(target)
 	if err != nil {
@@ -546,10 +563,21 @@ func (d *TargetDiscovery) FindMovedTarget(target TargetConfig) (*DiscoveryResult
 	}
 	if previousAt, ok := d.lastAttempt[cacheKey]; ok && time.Since(previousAt) < cooldown {
 		if previous, ok := d.lastResult[cacheKey]; ok {
-			cached := previous
-			cached.Method = "cached:" + previous.Method
-			cached.DurationMs = int(time.Since(started).Milliseconds())
-			return &cached, nil
+			// A cached endpoint is not authority to ignore a changed pin or
+			// a newly installed revocation/certificate-authority rule.
+			keys, err := d.GetCanonicalKeys(strings.TrimSpace(target.ID), strings.TrimSpace(target.SSHAlias))
+			if err != nil {
+				return nil, err
+			}
+			if len(keys) == 0 {
+				return nil, errors.New("Target has no pinned SSH identity; safe rediscovery is unavailable")
+			}
+			if previous.Status != "IDENTITY_MATCH" || hasFingerprint(keys, previous.Fingerprint) {
+				cached := previous
+				cached.Method = "cached:" + previous.Method
+				cached.DurationMs = int(time.Since(started).Milliseconds())
+				return &cached, nil
+			}
 		}
 	}
 

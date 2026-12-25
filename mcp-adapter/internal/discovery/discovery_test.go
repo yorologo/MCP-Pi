@@ -346,20 +346,98 @@ func TestTrustPresentedKeyRejectsIncompleteCanonicalRead(t *testing.T) {
 	}
 }
 
-func TestRewriteKnownHostsPreservesMarkerAndUnrelatedComment(t *testing.T) {
+func TestCanonicalIdentityRefusesMarkedEntries(t *testing.T) {
+	for _, marker := range []string{"@revoked", "@cert-authority", "@unknown"} {
+		t.Run(marker, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "known_hosts")
+			disc := NewTargetDiscovery(path)
+			key, _, fp := generateTestHostKey(t)
+			// A direct pin before a conflicting marker must not hide that marker.
+			original := "target ssh-ed25519 " + key + "\n" + marker + " other,alias ssh-ed25519 " + key + "\n"
+			if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if keys, err := disc.GetCanonicalKeys("target", "alias"); err == nil || len(keys) != 0 {
+				t.Errorf("special rule treated as ordinary proof: keys=%v err=%v", keys, err)
+			}
+			shim := "#!/bin/sh\nprintf '%s\\n' 'example.test ssh-ed25519 " + key + "'\n"
+			if err := os.WriteFile(filepath.Join(dir, "ssh-keyscan"), []byte(shim), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir)
+			target := TargetConfig{ID: "target", SSHAlias: "alias", Host: "example.test", Port: 22}
+			if result, err := disc.InspectTargetIdentity(target); err == nil || result != nil {
+				t.Errorf("identity inspection accepted special rule: %+v err=%v", result, err)
+			}
+			if result, err := disc.TrustPresentedKey(target, fp, true); err == nil || result != nil {
+				t.Errorf("trust accepted special rule: %+v err=%v", result, err)
+			}
+			probed := false
+			if result, err := disc.findMovedTarget(target, []string{"192.0.2.3"}, func(string, int, time.Duration) bool { probed = true; return true }, func(string, int, time.Duration) ([]*HostKeyEntry, error) {
+				return []*HostKeyEntry{ParseKnownHostsLine("192.0.2.3 ssh-ed25519 " + key)}, nil
+			}); err == nil || result != nil || probed {
+				t.Errorf("rediscovery ignored special rule: %+v %v probed=%v", result, err, probed)
+			}
+			if err := disc.RewriteKnownHosts("target", "alias", ""); err == nil {
+				t.Error("untrust removed special rule")
+			}
+			if content, err := os.ReadFile(path); err != nil || string(content) != original {
+				t.Fatal("special rule or direct pin modified")
+			}
+		})
+	}
+}
+
+func TestRewriteKnownHostsPreservesUnrelatedMarkerAndComment(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "known_hosts")
 	disc := NewTargetDiscovery(path)
 	key, _, _ := generateTestHostKey(t)
-	before := "  @revoked\tother,target\tssh-ed25519 " + key + "  preserve  spaces\n"
-	want := "  @revoked\tother\tssh-ed25519 " + key + "  preserve  spaces\n"
+	marked := "  @revoked\tother,third\tssh-ed25519 " + key + "  preserve  spaces\n"
+	before := marked + "target ssh-ed25519 " + key + "\n"
 	if err := os.WriteFile(path, []byte(before), 0600); err != nil {
 		t.Fatal(err)
+	}
+	if keys, err := disc.GetCanonicalKeys("target", ""); err != nil || len(keys) != 1 {
+		t.Fatalf("unrelated rule prevented direct pin: %v %v", keys, err)
 	}
 	if err := disc.RewriteKnownHosts("target", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	actual, err := os.ReadFile(path)
-	if err != nil || string(actual) != want {
+	if err != nil || string(actual) != marked {
 		t.Fatalf("expected preserved marker and comment: %q (%v)", actual, err)
+	}
+}
+
+func TestCachedDiscoveryCannotOverrideMarkedIdentity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	disc := NewTargetDiscovery(path)
+	key, _, fp := generateTestHostKey(t)
+	target := TargetConfig{ID: "target", Host: "192.0.2.1", Port: 22}
+	cacheKey, err := discoveryCacheKey(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disc.lastAttempt[cacheKey] = time.Now()
+	disc.lastResult[cacheKey] = DiscoveryResult{Status: "IDENTITY_MATCH", NewHost: "192.0.2.2", NewPort: 22, Fingerprint: fp, Method: "fixture"}
+	if err := os.WriteFile(path, []byte("target ssh-ed25519 "+key+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cached, err := disc.FindMovedTarget(target)
+	if err != nil || cached.Status != "IDENTITY_MATCH" || cached.Method != "cached:fixture" {
+		t.Fatalf("valid cached result: %+v %v", cached, err)
+	}
+	if err := os.WriteFile(path, []byte("@revoked target ssh-ed25519 "+key+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if cached, err := disc.FindMovedTarget(target); err == nil || cached != nil {
+		t.Fatalf("cached success contradicted current special rule: %+v %v", cached, err)
+	}
+	if err := os.WriteFile(path, []byte("# pin removed\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if cached, err := disc.FindMovedTarget(target); err == nil || cached != nil {
+		t.Fatalf("cached success after pin removal: %+v %v", cached, err)
 	}
 }
