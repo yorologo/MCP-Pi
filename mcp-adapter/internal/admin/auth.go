@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"github.com/gorilla/securecookie"
 	"golang.org/x/crypto/pbkdf2"
 	"golang.org/x/crypto/scrypt"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -225,34 +227,82 @@ func NewSessionManager(secretFile string) (*SessionManager, error) {
 		return nil, fmt.Errorf("create secret directory: %w", err)
 	}
 
-	var hashKey, blockKey []byte
-	data, err := os.ReadFile(secretFile)
-	switch {
-	case err == nil:
-		if len(data) != 64 {
-			return nil, fmt.Errorf("session secret %s has invalid length %d; expected 64 bytes", secretFile, len(data))
+	data, err := readSessionSecret(secretFile)
+	if errors.Is(err, os.ErrNotExist) {
+		if err := createSessionSecret(secretFile); err != nil {
+			return nil, fmt.Errorf("create session secret: %w", err)
 		}
-		hashKey = append([]byte(nil), data[:32]...)
-		blockKey = append([]byte(nil), data[32:]...)
-	case errors.Is(err, os.ErrNotExist):
-		hashKey = securecookie.GenerateRandomKey(32)
-		blockKey = securecookie.GenerateRandomKey(32)
-		if hashKey == nil || blockKey == nil {
-			return nil, errors.New("failed to generate secure cookie keys")
-		}
-		combined := make([]byte, 0, 64)
-		combined = append(combined, hashKey...)
-		combined = append(combined, blockKey...)
-		if err := os.WriteFile(secretFile, combined, 0o600); err != nil {
-			return nil, fmt.Errorf("write session secret: %w", err)
-		}
-	default:
+		data, err = readSessionSecret(secretFile)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("read session secret: %w", err)
 	}
+	hashKey, blockKey := data[:32], data[32:]
 
 	sc := securecookie.New(hashKey, blockKey)
 	sc.MaxAge(int(SessionTimeout.Seconds()))
 	return &SessionManager{sc: sc, secretPath: secretFile, bindingKey: hashKey}, nil
+}
+
+// Verify the opened file, not a separate path lookup. Never follow a symlink
+// or block on a special file, and bound the read to the key size plus one byte.
+func readSessionSecret(path string) ([]byte, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() != 64 {
+		return nil, errors.New("session secret must be a private regular file containing exactly 64 bytes")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 65))
+	if err != nil || len(data) != 64 {
+		return nil, errors.New("invalid session secret content")
+	}
+	return data, nil
+}
+
+// Publish a complete private key without replacing a key created by another
+// process in the meantime. Reuse the same no-replace primitive as tunnel setup.
+func createSessionSecret(path string) error {
+	data := make([]byte, 64)
+	if _, err := rand.Read(data); err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	temp, err := os.CreateTemp(dir, ".admin-secret-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temp.Name())
+	defer temp.Close()
+	if err := temp.Chmod(0600); err != nil {
+		return err
+	}
+	if _, err := temp.Write(data); err != nil {
+		return err
+	}
+	if err := temp.Sync(); err != nil {
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	err = unix.Renameat2(unix.AT_FDCWD, temp.Name(), unix.AT_FDCWD, path, unix.RENAME_NOREPLACE)
+	if errors.Is(err, os.ErrExist) {
+		return nil // NewSessionManager validates the winning file.
+	}
+	if err != nil {
+		return err
+	}
+	parent, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	return parent.Sync()
 }
 
 // CredentialBinding is a domain-separated keyed proof of the current

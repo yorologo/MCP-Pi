@@ -1,11 +1,16 @@
 package admin
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestCheckPasswordHashWerkzeugScryptFixture(t *testing.T) {
@@ -128,5 +133,107 @@ func TestSessionManager(t *testing.T) {
 	}
 	if ValidateCSRFToken(csrf, "wrong-token") {
 		t.Fatal("invalid CSRF token accepted")
+	}
+}
+
+func TestSessionSecretRejectsUnsafeExistingFiles(t *testing.T) {
+	key := bytes.Repeat([]byte{0x42}, 64)
+	for _, tc := range []struct {
+		name    string
+		mode    os.FileMode
+		data    []byte
+		symlink bool
+	}{
+		{name: "group-readable", mode: 0640, data: key},
+		{name: "world-readable", mode: 0644, data: key},
+		{name: "symlink", mode: 0600, data: key, symlink: true},
+		{name: "dangling-symlink", symlink: true},
+		{name: "too-short", mode: 0600, data: key[:63]},
+		{name: "too-large", mode: 0600, data: bytes.Repeat([]byte{0x42}, 1024*1024)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			secret := filepath.Join(dir, "admin-secret")
+			file := secret
+			if tc.symlink {
+				file = filepath.Join(dir, "other")
+				if err := os.Symlink(file, secret); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.data != nil {
+				if err := os.WriteFile(file, tc.data, tc.mode); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(file, tc.mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sm, err := NewSessionManager(secret)
+			if err == nil || sm != nil {
+				t.Errorf("unsafe existing secret accepted: %s", tc.name)
+			}
+			if tc.data != nil {
+				data, err := os.ReadFile(file)
+				if err != nil || !bytes.Equal(data, tc.data) {
+					t.Fatal("existing fixture modified")
+				}
+			} else if _, err := os.Lstat(file); !os.IsNotExist(err) {
+				t.Fatal("dangling symlink target unexpectedly created")
+			}
+		})
+	}
+}
+
+func TestSessionSecretRejectsSpecialFile(t *testing.T) {
+	secret := filepath.Join(t.TempDir(), "admin-secret")
+	if err := unix.Mkfifo(secret, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if sm, err := NewSessionManager(secret); err == nil || sm != nil {
+		t.Fatal("special file accepted")
+	}
+}
+
+func TestSessionSecretConcurrentCreationPreservesOneKey(t *testing.T) {
+	dir := t.TempDir()
+	secret := filepath.Join(dir, "admin-secret")
+	const n = 16
+	var wg sync.WaitGroup
+	ready := make(chan struct{})
+	managers := make([]*SessionManager, n)
+	errs := make([]error, n)
+	for i := range managers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-ready
+			managers[i], errs[i] = NewSessionManager(secret)
+		}()
+	}
+	close(ready)
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil || managers[i] == nil {
+			t.Fatalf("manager %d failed: %v", i, err)
+		}
+	}
+	encoded, err := managers[0].Encode(SessionData{Username: "fixture", LastActive: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, sm := range managers {
+		decoded, err := sm.Decode(encoded)
+		if err != nil || decoded.Username != "fixture" {
+			t.Fatalf("manager %d used different key: %v", i, err)
+		}
+	}
+	info, err := os.Lstat(secret)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() != 64 {
+		t.Fatal("invalid persisted session secret metadata")
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("temporary files remain: %d, %v", len(files), err)
 	}
 }

@@ -47,7 +47,7 @@ For native HTTPS, provision a certificate trusted by the intended clients with t
 References consulted 2026-12-17: Go 1.27.5 net/http (https://pkg.go.dev/net/http), crypto/tls (https://pkg.go.dev/crypto/tls), and crypto/x509 (https://pkg.go.dev/crypto/x509). Native ServeTLS and X509KeyPair avoid a separate proxy or custom cryptographic protocol. Certificate provisioning, client trust and resource costs on ARMv6 remain physical acceptance work.
 
 
-Regenerating the signing secret invalidates existing Admin sessions.
+The Admin signing secret is a regular file with no group or other-user access (for example 0600), exactly 64 bytes; invalid permissions, symlinks or invalid content prevent startup without replacing existing data. A missing secret is generated and published without overwriting a concurrent creation. Regenerating the signing secret invalidates existing Admin sessions. If its contents may have been exposed, rotate it through the trusted appliance administrator rather than only correcting permissions.
 
 `admin_timezone` is the Admin Console display time zone and uses an IANA time zone name. Settings offers common zones as suggestions while still accepting any valid IANA name; server-side validation remains authoritative. It changes presentation and date filters only; audit timestamps remain stored in UTC.
 
