@@ -21,6 +21,7 @@ type executionFakeRemote struct {
 	lastOutputLimit        int
 	runCalls               int
 	afterRun               func()
+	afterPrivilegeProbe    func()
 	lastCWD                string
 	lastEnv                map[string]string
 	facts                  map[string]any
@@ -75,6 +76,9 @@ func (f *executionFakeRemote) ProbeFacts(_ context.Context, _ registry.Target, _
 func (f *executionFakeRemote) ProbePrivilege(_ context.Context, _ registry.Target, _ bool, verifyPrivilegeBackend bool, _ time.Duration) (map[string]any, error) {
 	f.privilegeCalls++
 	f.verifyPrivilegeBackend = verifyPrivilegeBackend
+	if f.afterPrivilegeProbe != nil {
+		f.afterPrivilegeProbe()
+	}
 	if f.factsErr != nil {
 		return nil, f.factsErr
 	}

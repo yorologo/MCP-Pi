@@ -61,7 +61,7 @@ Wildcard ordinary access does not silently grant Target administrative privilege
 
 `run_command` and allowlisted `run_task` use the same effective-privilege gate. An already-elevated transport is also treated as privileged and must satisfy that gate.
 
-Human approval is scoped to the same Client/Target/Project. One-use approval is consumed only by an authorized privileged request; boot-scoped approval fails closed when boot identity cannot be proven.
+Human approval is scoped to the same Client/Target/Project. One-use approval is consumed only after preflight and in the same Registry transaction as the required execution intent; an audit insert failure rolls back consumption. The correlated intent records the approval policy and whether it consumed a one-use approval, without logging boot identity. The HTTP admission transaction reserves the requested execution time and terminal audit budget. Boot-scoped approval fails closed when boot identity cannot be proven and is checked with the intent without consuming a valid reusable approval. A crash, cancellation or deadline after the transaction commits can still leave a consumed approval without remote execution; it is not automatically restored or replayed. A committed intent is not proof of remote execution.
 
 Native privilege mechanisms are reused after authorization (for example verified root/Administrator SSH or Shizuku/rish where supported). MCP-Pi does not weaken host sudo/UAC policy or filter arbitrary shell strings as a substitute for authorization.
 

@@ -880,10 +880,34 @@ func (s *Store) CheckPrivilegeApproval(
 	return privilegeApprovalMatches(approval, policy, clientID, projectID, bootID, maxAgeSeconds), nil
 }
 
+// ErrPrivilegeIntentAudit identifies a failed required execution intent.
+// A failed transaction must not dispatch a command.
+var ErrPrivilegeIntentAudit = errors.New("privileged execution intent audit unavailable")
+
 func (s *Store) ConsumePrivilegeApproval(
 	ctx context.Context,
 	targetID, policy, clientID, projectID, bootID string,
 	maxAgeSeconds int,
+) (bool, error) {
+	return s.consumePrivilegeApproval(ctx, targetID, policy, clientID, projectID, bootID, maxAgeSeconds, nil)
+}
+
+// ConsumePrivilegeApprovalAudited commits the required execution intent in
+// the same transaction as a one-use approval deletion (or reusable boot-scope
+// check). A failed audit insert rolls back the deletion. No compensating
+// re-approval is attempted after a commit or an uncertain outcome.
+func (s *Store) ConsumePrivilegeApprovalAudited(
+	ctx context.Context,
+	targetID, policy, clientID, projectID, bootID string,
+	maxAgeSeconds int, activity Activity,
+) (bool, error) {
+	return s.consumePrivilegeApproval(ctx, targetID, policy, clientID, projectID, bootID, maxAgeSeconds, &activity)
+}
+
+func (s *Store) consumePrivilegeApproval(
+	ctx context.Context,
+	targetID, policy, clientID, projectID, bootID string,
+	maxAgeSeconds int, activity *Activity,
 ) (bool, error) {
 	policy = strings.ToLower(strings.TrimSpace(policy))
 	clientID = strings.TrimSpace(clientID)
@@ -898,45 +922,39 @@ func (s *Store) ConsumePrivilegeApproval(
 	var approval PrivilegeApproval
 	err = tx.QueryRowContext(ctx, "SELECT policy, client_id, project_id, boot_id, approved_at FROM privilege_approvals WHERE target_id = ?", targetID).
 		Scan(&approval.Policy, &approval.ClientID, &approval.ProjectID, &approval.BootID, &approval.ApprovedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
-		}
 		return false, err
 	}
-
 	if approval.Policy != policy || approval.ClientID != clientID || approval.ProjectID != projectID {
 		return false, nil
 	}
-
-	if policy == "ask_once_per_boot" {
-		if privilegeApprovalMatches(&approval, policy, clientID, projectID, bootID, maxAgeSeconds) {
-			if err := tx.Commit(); err != nil {
-				return false, fmt.Errorf("commit privilege approval check: %w", err)
-			}
-			return true, nil
-		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM privilege_approvals WHERE target_id = ?", targetID); err != nil {
-			return false, fmt.Errorf("clear stale privilege approval: %w", err)
-		}
-		if err := tx.Commit(); err != nil {
-			return false, fmt.Errorf("commit stale privilege approval cleanup: %w", err)
-		}
+	if policy != "ask_always" && policy != "ask_once_per_boot" {
 		return false, nil
 	}
 
-	if policy == "ask_always" {
-		valid := privilegeApprovalMatches(&approval, policy, clientID, projectID, bootID, maxAgeSeconds)
+	valid := privilegeApprovalMatches(&approval, policy, clientID, projectID, bootID, maxAgeSeconds)
+	// Preserve the existing stale-approval cleanup including a mismatched
+	// boot identity. Never clear approval belonging to a different scope.
+	if policy == "ask_always" || !valid {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM privilege_approvals WHERE target_id = ?", targetID); err != nil {
-			return false, fmt.Errorf("consume privilege approval: %w", err)
+			return false, fmt.Errorf("consume or clear stale privilege approval: %w", err)
 		}
-		if err := tx.Commit(); err != nil {
-			return false, fmt.Errorf("commit privilege approval consumption: %w", err)
-		}
-		return valid, nil
 	}
-
-	return false, nil
+	if valid && activity != nil {
+		if err := recordActivityExec(ctx, tx, *activity); err != nil {
+			return false, fmt.Errorf("%w: %w", ErrPrivilegeIntentAudit, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		if valid && activity != nil {
+			return false, fmt.Errorf("%w: %w", ErrPrivilegeIntentAudit, err)
+		}
+		return false, fmt.Errorf("commit privilege approval check: %w", err)
+	}
+	return valid, nil
 }
 
 func setSettingsExec(ctx context.Context, exec sqlExecer, values map[string]string) error {

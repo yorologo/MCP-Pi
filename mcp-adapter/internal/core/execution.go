@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -23,6 +24,7 @@ type CommandRequest struct {
 
 type executionPrivilegeState struct {
 	PolicyName               string
+	BootID                   string
 	CurrentLevel             string
 	MaximumLevel             string
 	Backend                  string
@@ -44,7 +46,7 @@ func (c *Core) authorizeExecutionPrivilege(
 	actor, targetID, projectID, privilegeRequest string,
 	target registry.Target,
 	transport remote.Transport,
-	consumeApproval bool,
+	deferApproval bool,
 ) (executionPrivilegeState, *executionPrivilegeError) {
 	state := executionPrivilegeState{
 		PolicyName: strings.ToLower(strings.TrimSpace(target.PrivilegePolicy)),
@@ -150,17 +152,17 @@ func (c *Core) authorizeExecutionPrivilege(
 			}
 		}
 
-		var approved bool
-		var err error
-		if consumeApproval {
-			approved, err = c.store.ConsumePrivilegeApproval(ctx, targetID, state.PolicyName, actor, projectID, bootID, 300)
-		} else {
-			approved, err = c.store.CheckPrivilegeApproval(ctx, targetID, state.PolicyName, actor, projectID, bootID, 300)
-		}
-		if err != nil || !approved {
-			return state, &executionPrivilegeError{
-				Code:    "PRIVILEGE_APPROVAL_REQUIRED",
-				Message: "Human approval is required by the Target privilege policy",
+		state.BootID = bootID
+		// The diagnostic checks approval without consuming. Actual execution
+		// resolves all preflight conditions first and checks/consumes the
+		// approval atomically with its required intent at admission.
+		if !deferApproval {
+			approved, err := c.store.CheckPrivilegeApproval(ctx, targetID, state.PolicyName, actor, projectID, bootID, policy.PrivilegeApprovalTTLSeconds)
+			if err != nil {
+				return state, approvalUnavailableError()
+			}
+			if !approved {
+				return state, approvalRequiredError()
 			}
 		}
 	}
@@ -256,6 +258,67 @@ func (c *Core) CheckRunCommandAccess(
 		Allowed:   true,
 		Privilege: privilege,
 	}, nil
+}
+
+func approvalRequiredError() *executionPrivilegeError {
+	return &executionPrivilegeError{Code: "PRIVILEGE_APPROVAL_REQUIRED", Message: "Human approval is required by the Target privilege policy"}
+}
+
+func approvalUnavailableError() *executionPrivilegeError {
+	return &executionPrivilegeError{Code: "PRIVILEGE_STATUS_UNAVAILABLE", Message: "Human approval state is unavailable. Check gateway readiness and Registry health."}
+}
+
+// admitExecution only persists local evidence. A guarded human approval and
+// its required intent commit together; a failed intent never burns a one-use
+// approval. The HTTP admission deadline reserves the requested execution and
+// terminal audit budget even while the Registry writer is contended.
+func (c *Core) admitExecution(ctx context.Context, actor, action, targetID, projectID string, state executionPrivilegeState, detail map[string]any, timeoutSec int, started time.Time) *executionPrivilegeError {
+	admissionCtx := ctx
+	if deadline, ok := HTTPBudget(ctx); ok {
+		if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+			deadline = d
+		}
+		var cancel context.CancelFunc
+		admissionCtx, cancel = context.WithDeadline(ctx, deadline.Add(-time.Duration(timeoutSec)*time.Second-2*time.Second))
+		defer cancel()
+	}
+	if state.Guarded && state.PolicyName != "always_allow" {
+		// These facts become durable only in the same commit as the
+		// authorization check/consumption. Never log raw boot identity.
+		detail["approval_policy"] = state.PolicyName
+		detail["approval_consumed"] = state.PolicyName == "ask_always"
+		activity := requiredAuditEntry(actor, action, targetID, projectID, detail, started)
+		approved, err := c.store.ConsumePrivilegeApprovalAudited(admissionCtx, targetID, state.PolicyName, actor, projectID, state.BootID, policy.PrivilegeApprovalTTLSeconds, activity)
+		if errors.Is(err, registry.ErrPrivilegeIntentAudit) {
+			return &executionPrivilegeError{Code: "AUDIT_UNAVAILABLE", Message: "Audit sink is unavailable for a critical operation"}
+		}
+		if err != nil {
+			return approvalUnavailableError()
+		}
+		if !approved {
+			return approvalRequiredError()
+		}
+	} else if err := c.recordAuditRequired(admissionCtx, actor, action, targetID, projectID, detail, started); err != nil {
+		return &executionPrivilegeError{Code: "AUDIT_UNAVAILABLE", Message: "Audit sink is unavailable for a critical operation"}
+	}
+	return nil
+}
+
+func (c *Core) executionAdmissionFailure(ctx context.Context, failure *executionPrivilegeError, tool, requestID, actor, targetID, projectID string, timeoutSec int, started time.Time) Response {
+	if !executionFitsHTTPBudget(ctx, timeoutSec) {
+		return executionBudgetError(tool, requestID, targetID, projectID, started)
+	}
+	if ctx.Err() != nil {
+		response := errorResponse(tool, "REQUEST_CANCELLED", "Request cancelled before execution.", requestID, targetID, projectID, started)
+		response.Error.NotStarted = true
+		return response
+	}
+	if failure.Code == "PRIVILEGE_APPROVAL_REQUIRED" || failure.Code == "PRIVILEGE_STATUS_UNAVAILABLE" {
+		c.auditExecutionDeny(ctx, actor, requestID, tool, targetID, projectID, failure.Code, started)
+	}
+	response := errorResponse(tool, failure.Code, failure.Message, requestID, targetID, projectID, started)
+	response.Error.NotStarted = true
+	return response
 }
 
 func (c *Core) RunCommand(
@@ -403,14 +466,19 @@ func (c *Core) RunCommand(
 	}
 	phase = time.Now()
 	attemptDetail := map[string]any{"request_id": requestID, "privilege_request": privReq, "privilege_guarded": privilegeGuarded, "privilege_effective": privilegeEffective, "timeout_seconds": timeoutSec, "output_limit_bytes_per_stream": outputLimit}
-	if err := c.recordAuditRequired(ctx, actor, "RUN_COMMAND_ATTEMPT", targetID, projectID, attemptDetail, started); err != nil {
-		return errorResponse("run_command", "AUDIT_UNAVAILABLE", "Audit sink is unavailable for a critical operation", requestID, targetID, projectID, started)
+	if failure := c.admitExecution(ctx, actor, "RUN_COMMAND_ATTEMPT", targetID, projectID, privilegeState, attemptDetail, timeoutSec, started); failure != nil {
+		return c.executionAdmissionFailure(ctx, failure, "run_command", requestID, actor, targetID, projectID, timeoutSec, started)
 	}
 
 	attempted = true
 	trace.IntentMS = time.Since(phase).Milliseconds()
 	if !executionFitsHTTPBudget(ctx, timeoutSec) {
 		return executionBudgetError("run_command", requestID, targetID, projectID, started)
+	}
+	if ctx.Err() != nil {
+		response = errorResponse("run_command", "REQUEST_CANCELLED", "Request cancelled before execution.", requestID, targetID, projectID, started)
+		response.Error.NotStarted = true
+		return response
 	}
 	phase = time.Now()
 	timeoutDuration := time.Duration(timeoutSec) * time.Second
@@ -590,14 +658,19 @@ func (c *Core) RunTask(
 	}
 	phase = time.Now()
 	attemptDetail := map[string]any{"request_id": requestID, "privilege_guarded": trace.PrivilegeGuarded, "privilege_effective": trace.PrivilegeEffective, "timeout_seconds": timeoutSec, "output_limit_bytes_per_stream": outputLimit}
-	if err := c.recordAuditRequired(ctx, actor, "RUN_TASK_ATTEMPT", targetID, projectID, attemptDetail, started); err != nil {
-		return errorResponse("run_task", "AUDIT_UNAVAILABLE", "Audit sink is unavailable for a critical operation", requestID, targetID, projectID, started)
+	if failure := c.admitExecution(ctx, actor, "RUN_TASK_ATTEMPT", targetID, projectID, privilegeState, attemptDetail, timeoutSec, started); failure != nil {
+		return c.executionAdmissionFailure(ctx, failure, "run_task", requestID, actor, targetID, projectID, timeoutSec, started)
 	}
 
 	attempted = true
 	trace.IntentMS = time.Since(phase).Milliseconds()
 	if !executionFitsHTTPBudget(ctx, timeoutSec) {
 		return executionBudgetError("run_task", requestID, targetID, projectID, started)
+	}
+	if ctx.Err() != nil {
+		response = errorResponse("run_task", "REQUEST_CANCELLED", "Request cancelled before execution.", requestID, targetID, projectID, started)
+		response.Error.NotStarted = true
+		return response
 	}
 	phase = time.Now()
 	res, err := transport.RunCommand(ctx, target, quotedCmd, remote.CommandOptions{
@@ -764,16 +837,12 @@ func (c *Core) recordAuditRequired(
 	detail map[string]any,
 	started time.Time,
 ) error {
+	return c.store.RecordActivity(ctx, requiredAuditEntry(actor, action, targetID, projectID, detail, started))
+}
+
+func requiredAuditEntry(actor, action, targetID, projectID string, detail map[string]any, started time.Time) registry.Activity {
 	durMS := time.Since(started).Milliseconds()
-	return c.store.RecordActivity(ctx, registry.Activity{
-		Actor:      nonEmpty(actor, "mcp-local"),
-		Action:     action,
-		TargetID:   &targetID,
-		ProjectID:  &projectID,
-		DurationMS: &durMS,
-		Success:    true,
-		Detail:     mustJSON(detail),
-	})
+	return registry.Activity{Actor: nonEmpty(actor, "mcp-local"), Action: action, TargetID: &targetID, ProjectID: &projectID, DurationMS: &durMS, Success: true, Detail: mustJSON(detail)}
 }
 
 func responseFromMap(m map[string]any) Response {
