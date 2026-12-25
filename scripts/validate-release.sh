@@ -84,7 +84,7 @@ run_profile(){
       go_native
       [ "$(go env GOOS)" = windows ] || fail "native Windows Go host required"
       command -v powershell.exe >/dev/null
-      (cd mcp-adapter && go test -count=1 -v ./internal/remote -run '(TestGeneratedWindowsScripts(HaveBalancedBlocks|ParseWithNativePowerShell)|TestGeneratedSSHSetupParseWithNativePowerShell|TestParseWindowsDirectoryListing|TestWindowsSearchSkipsReparsePointsWithNativePowerShell|TestWindowsSearchResultsWithNativePowerShell)$') >"$dir/windows-test.log" 2>&1 || { cat "$dir/windows-test.log"; fail "Windows regression failed"; }
+      (cd mcp-adapter && go test -count=1 -v ./internal/remote -run '(TestGeneratedWindowsScripts(HaveBalancedBlocks|ParseWithNativePowerShell)|TestGeneratedSSHSetupParseWithNativePowerShell|TestParseWindowsDirectoryListing|TestWindowsSearchSkipsReparsePointsWithNativePowerShell|TestWindowsSearchResultsWithNativePowerShell|TestWindowsTaskArgvWithNativePowerShell)$') >"$dir/windows-test.log" 2>&1 || { cat "$dir/windows-test.log"; fail "Windows regression failed"; }
       cat "$dir/windows-test.log"
       grep -Fq -- '--- PASS: TestGeneratedWindowsScriptsParseWithNativePowerShell' "$dir/windows-test.log"
       grep -Fq -- '--- PASS: TestGeneratedWindowsScriptsHaveBalancedBlocks' "$dir/windows-test.log"
@@ -92,6 +92,7 @@ run_profile(){
       grep -Fq -- '--- PASS: TestParseWindowsDirectoryListing' "$dir/windows-test.log"
       grep -Fq -- '--- PASS: TestWindowsSearchSkipsReparsePointsWithNativePowerShell' "$dir/windows-test.log"
       grep -Fq -- '--- PASS: TestWindowsSearchResultsWithNativePowerShell' "$dir/windows-test.log"
+      grep -Fq -- '--- PASS: TestWindowsTaskArgvWithNativePowerShell' "$dir/windows-test.log"
       if grep -Fq -- '--- SKIP:' "$dir/windows-test.log"; then fail "required Windows test skipped"; fi
       ;;
     web-static)

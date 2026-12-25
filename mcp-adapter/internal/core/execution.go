@@ -646,11 +646,19 @@ func (c *Core) RunTask(
 		return errorResponse("run_task", "PATH_NOT_FOUND", fmt.Sprintf("Failed to resolve project root: %v", err), requestID, targetID, projectID, started)
 	}
 
-	quotedArgs := make([]string, len(taskDef.Argv))
-	for i, arg := range taskDef.Argv {
-		quotedArgs[i] = shellQuote(arg)
+	if err := policy.ValidateCanonicalPath(rootCanonical, project.Root, target.Platform); err != nil {
+		c.auditExecutionDeny(ctx, actor, requestID, "run_task", targetID, projectID, "PATH_OUTSIDE_ALLOWED_ROOT", started)
+		response := errorResponse("run_task", "PATH_OUTSIDE_ALLOWED_ROOT", "Task working directory resolves outside the authorized Project", requestID, targetID, projectID, started)
+		response.Error.NotStarted = true
+		return response
 	}
-	quotedCmd := strings.Join(quotedArgs, " ")
+	command, executionCWD, err := remote.PrepareTaskCommand(target, taskDef.Argv, rootCanonical)
+	if err != nil {
+		c.auditExecutionDeny(ctx, actor, requestID, "run_task", targetID, projectID, "INVALID_TASK_DEFINITION", started)
+		response := errorResponse("run_task", "INVALID_TASK_DEFINITION", err.Error()+". Ask the operator to review the stored Task.", requestID, targetID, projectID, started)
+		response.Error.NotStarted = true
+		return response
+	}
 
 	phase = time.Now()
 	privilegeState, privilegeErr := c.authorizeExecutionPrivilege(ctx, actor, targetID, projectID, "standard", target, transport, true)
@@ -683,8 +691,8 @@ func (c *Core) RunTask(
 		return response
 	}
 	phase = time.Now()
-	res, err := transport.RunCommand(ctx, target, quotedCmd, remote.CommandOptions{
-		CWD:            rootCanonical,
+	res, err := transport.RunCommand(ctx, target, command, remote.CommandOptions{
+		CWD:            executionCWD,
 		Timeout:        time.Duration(timeoutSec) * time.Second,
 		MaxOutputBytes: outputLimit,
 	})
