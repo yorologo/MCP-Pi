@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -300,6 +298,10 @@ func inspectCloudflaredDependency(ctx context.Context, binaryPath, tokenPath str
 		TokenPath:  tokenPath,
 	}
 
+	if ctx.Err() != nil {
+		evidence.Message = "cloudflared fingerprint observation cancelled or deadline exhausted"
+		return evidence
+	}
 	resolved, err := filepath.EvalSymlinks(binaryPath)
 	if err != nil {
 		evidence.Message = "cloudflared binary is unavailable: " + err.Error()
@@ -312,28 +314,11 @@ func inspectCloudflaredDependency(ctx context.Context, binaryPath, tokenPath str
 		evidence.Message = "cloudflared binary stat failed: " + err.Error()
 		return evidence
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
-		evidence.Message = "cloudflared binary is not a regular executable file"
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 || info.Size() <= 0 {
+		evidence.Message = "cloudflared binary is not a non-empty regular executable file"
 		return evidence
 	}
 	evidence.SizeBytes = info.Size()
-
-	file, err := os.Open(resolved)
-	if err != nil {
-		evidence.Message = "cloudflared binary cannot be read for fingerprinting: " + err.Error()
-		return evidence
-	}
-	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
-		_ = file.Close()
-		evidence.Message = "cloudflared binary hash failed: " + err.Error()
-		return evidence
-	}
-	if err := file.Close(); err != nil {
-		evidence.Message = "cloudflared binary close failed: " + err.Error()
-		return evidence
-	}
-	evidence.SHA256 = hex.EncodeToString(hash.Sum(nil))
 
 	tokenInfo, err := os.Lstat(tokenPath)
 	if err != nil {
@@ -360,6 +345,33 @@ func inspectCloudflaredDependency(ctx context.Context, binaryPath, tokenPath str
 		evidence.Message = "Cloudflare token permissions are too broad; group/other access must be removed"
 		return evidence
 	}
+
+	// Verify inexpensive prerequisites before hashing the external binary.
+	digest, err := fingerprintObservedFile(ctx, binaryPath, info)
+	if err != nil {
+		if ctx.Err() != nil {
+			evidence.Message = "cloudflared fingerprint observation cancelled or deadline exhausted"
+		} else {
+			evidence.Message = "cloudflared binary changed or could not be fingerprinted"
+		}
+		return evidence
+	}
+	currentResolved, resolveErr := filepath.EvalSymlinks(binaryPath)
+	currentToken, tokenErr := os.Lstat(tokenPath)
+	if resolveErr != nil || currentResolved != resolved || tokenErr != nil || !sameObservedFile(tokenInfo, currentToken) {
+		evidence.Message = "cloudflared binary path or private token metadata changed during observation"
+		return evidence
+	}
+	currentStat, ok := currentToken.Sys().(*syscall.Stat_t)
+	if !ok || currentStat.Uid != stat.Uid {
+		evidence.Message = "Cloudflare token ownership changed during observation"
+		return evidence
+	}
+	if ctx.Err() != nil {
+		evidence.Message = "cloudflared fingerprint observation cancelled or deadline exhausted"
+		return evidence
+	}
+	evidence.SHA256 = digest
 
 	evidence.Passed = true
 	evidence.Message = "cloudflared binary SHA-256 fingerprint and private token metadata verified"
@@ -1512,17 +1524,21 @@ func readDeploymentMetadata(path string, limit int64) ([]byte, error) {
 	if !info.Mode().IsRegular() || info.Size() > limit {
 		return nil, errors.New("invalid deployment metadata file")
 	}
-	f, err := os.Open(path)
+	f, err := openObservedRegularFile(path, info)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	stateErr := verifyObservedRegularFile(path, f, info)
+	closeErr := f.Close()
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(data)) > limit {
 		return nil, errors.New("deployment metadata exceeds size limit")
+	}
+	if int64(len(data)) != info.Size() || stateErr != nil || closeErr != nil {
+		return nil, errors.New("deployment metadata changed during observation")
 	}
 	return data, nil
 }
@@ -1574,23 +1590,21 @@ func loadDeploymentProvenance(ctx context.Context) map[string]any {
 			out["verification_message"] = "deployment verification budget exhausted; live adapter not verified"
 			return out
 		}
-		adapter, err := os.Open(filepath.Join(runtimeDir, "bin", "mcp-gateway-adapter"))
+		adapterPath := filepath.Join(runtimeDir, "bin", "mcp-gateway-adapter")
+		adapterInfo, err := os.Stat(adapterPath)
 		if err != nil {
 			out["verification_message"] = "live adapter is unavailable"
 			return out
 		}
-		hash := sha256.New()
-		_, copyErr := io.Copy(hash, deploymentContextReader{ctx: ctx, reader: adapter})
-		closeErr := adapter.Close()
+		liveAdapter, err := fingerprintObservedFile(ctx, adapterPath, adapterInfo)
 		if ctx.Err() != nil {
 			out["verification_message"] = "deployment verification budget exhausted; live adapter not verified"
 			return out
 		}
-		if copyErr != nil || closeErr != nil {
-			out["verification_message"] = "live adapter could not be hashed"
+		if err != nil {
+			out["verification_message"] = "live adapter is invalid, changed or could not be hashed"
 			return out
 		}
-		liveAdapter := hex.EncodeToString(hash.Sum(nil))
 		out["live_adapter_sha256"] = liveAdapter
 		if !strings.EqualFold(liveAdapter, expectedAdapter) {
 			out["verification_message"] = "live adapter SHA-256 does not match deployment record"

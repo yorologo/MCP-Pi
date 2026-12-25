@@ -695,3 +695,38 @@ func TestSystemStorageObservationRendersUnknownSeparatelyFromZero(t *testing.T) 
 		}
 	}
 }
+
+func TestSystemDisplaysUnverifiedEmptyRuntimeAcrossLocales(t *testing.T) {
+	srv, store := setupTestAdminServer(t)
+	home := t.TempDir()
+	t.Setenv("MCP_GATEWAY_HOME", home)
+	dir := filepath.Join(home, "mcp-gateway")
+	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const emptySHA = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	for name, data := range map[string]string{
+		".deployment.json":  fmt.Sprintf(`{"commit":"fixture","adapter_sha256":%q,"runtime":"go-only","verified":true}`, emptySHA),
+		".deployed-git-sha": "fixture\n", "bin/mcp-gateway-adapter": "",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := adminHTTPFixture{srv: srv}
+	f.login(t, "testpass")
+	for _, lang := range []string{"en", "es", "pt"} {
+		t.Run(lang, func(t *testing.T) {
+			if err := store.SetSetting(context.Background(), "admin_language", lang); err != nil {
+				t.Fatal(err)
+			}
+			rec := f.local(http.MethodGet, "/system", nil)
+			body := rec.Body.String()
+			if rec.Code != http.StatusOK || !strings.Contains(body, translateAdmin(lang, "Not verified")) ||
+				!strings.Contains(body, translateAdmin(lang, "Service status")) ||
+				!strings.Contains(body, "live adapter is invalid, changed or could not be hashed") || strings.Contains(body, emptySHA) {
+				t.Fatalf("incorrect system observation: status=%d lang=%s", rec.Code, lang)
+			}
+		})
+	}
+}
