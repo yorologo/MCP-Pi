@@ -2556,7 +2556,7 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
 	targetFilter := r.URL.Query().Get("target_id")
 	projectFilter := r.URL.Query().Get("project_id")
 	resultFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("result")))
-	if resultFilter != "" && resultFilter != "pass" && resultFilter != "deny" && resultFilter != "failed" && resultFilter != "attempt" {
+	if resultFilter != "" && resultFilter != "pass" && resultFilter != "deny" && resultFilter != "failed" && resultFilter != "attempt" && resultFilter != "unknown" {
 		http.Error(w, "Invalid result filter.", http.StatusBadRequest)
 		return
 	}

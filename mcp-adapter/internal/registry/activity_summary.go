@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"sort"
 )
 
@@ -74,7 +75,7 @@ func (c *ExecutionCounts) finish() {
 
 func (s *Store) RecentExecutionSummary(ctx context.Context) (ExecutionSummary, error) {
 	summary := ExecutionSummary{}
-	rows, err := s.db.QueryContext(ctx, `SELECT timestamp,actor,action,success,COALESCE(error_code,''),duration_ms
+	rows, err := s.db.QueryContext(ctx, `SELECT timestamp,actor,`+activityAction+`,`+activityResult+`,COALESCE(error_code,''),duration_ms
  FROM activity ORDER BY id DESC LIMIT ?`, RecentActivityLimit)
 	if err != nil {
 		return summary, err
@@ -82,10 +83,9 @@ func (s *Store) RecentExecutionSummary(ctx context.Context) (ExecutionSummary, e
 	defer rows.Close()
 	byActor := map[string]*ExecutionActor{}
 	for rows.Next() {
-		var timestamp, actor, action, code string
-		var success bool
+		var timestamp, actor, action, result, code string
 		var duration sql.NullInt64
-		if err := rows.Scan(&timestamp, &actor, &action, &success, &code, &duration); err != nil {
+		if err := rows.Scan(&timestamp, &actor, &action, &result, &code, &duration); err != nil {
 			return ExecutionSummary{}, err
 		}
 		summary.SampleRows++
@@ -95,10 +95,13 @@ func (s *Store) RecentExecutionSummary(ctx context.Context) (ExecutionSummary, e
 		if summary.LastUTC == "" || timestamp > summary.LastUTC {
 			summary.LastUTC = timestamp
 		}
-		attempt := action == "RUN_COMMAND_ATTEMPT" || action == "RUN_TASK_ATTEMPT"
-		if !attempt && action != "RUN_COMMAND" && action != "RUN_TASK" {
+		if action != "run_command_attempt" && action != "run_task_attempt" && action != "run_command" && action != "run_task" {
 			continue
 		}
+		if result == "UNKNOWN" {
+			return ExecutionSummary{}, fmt.Errorf("invalid recorded execution outcome flag")
+		}
+		attempt, success := result == "ATTEMPT", result == "PASS"
 		group := byActor[actor]
 		if group == nil {
 			group = &ExecutionActor{Actor: actor}

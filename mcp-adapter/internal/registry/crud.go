@@ -906,18 +906,27 @@ type ActivityEvent struct {
 	Detail           string `json:"detail"`
 }
 
-func activityResult(action string, success bool) string {
-	if strings.HasSuffix(strings.ToLower(strings.TrimSpace(action)), "_attempt") {
-		return "ATTEMPT"
-	}
-	if success {
-		return "PASS"
-	}
-	if strings.EqualFold(action, "DENY") || strings.HasSuffix(strings.ToLower(action), "_denied") {
-		return "DENY"
-	}
-	return "FAILED"
-}
+// Shared SQL predicates keep result labels and filters consistent without
+// evaluating every result class for each row of a full-history count.
+// Action tokens are ASCII; normalize legacy whitespace/case only for
+// classification. Only integer 0/1 are valid recorded outcome flags.
+const activityWhitespace = "char(9,10,11,12,13,32)"
+const activityAction = "lower(trim(action, " + activityWhitespace + "))"
+const activityAttempt = `rtrim(action, ` + activityWhitespace + `) LIKE '%\_attempt' ESCAPE '\'`
+const activityDeny = `(trim(action, ` + activityWhitespace + `) COLLATE NOCASE = 'deny' OR rtrim(action, ` + activityWhitespace + `) LIKE '%\_denied' ESCAPE '\')`
+const activityValid = "(typeof(success) = 'integer' AND success IN (0,1))"
+const activitySuccess = "(success = 1 AND typeof(success) = 'integer')"
+const activityUnknown = "NOT " + activityValid
+const activityAttemptResult = activityValid + " AND " + activityAttempt
+const activityPassResult = activitySuccess + " AND NOT (" + activityAttempt + ")"
+const activityDenyResult = "success = 0 AND " + activityValid + " AND " + activityDeny
+const activityFailedResult = "success = 0 AND " + activityValid + " AND NOT (" + activityAttempt + ") AND NOT " + activityDeny
+const activityResult = `CASE
+ WHEN ` + activityUnknown + ` THEN 'UNKNOWN'
+ WHEN ` + activityAttemptResult + ` THEN 'ATTEMPT'
+ WHEN ` + activityPassResult + ` THEN 'PASS'
+ WHEN ` + activityDenyResult + ` THEN 'DENY'
+ ELSE 'FAILED' END`
 
 type ActivityFilter struct {
 	// RecentOnly confines matching to the same bounded row window as the recent summary.
@@ -956,13 +965,19 @@ func buildActivityWhere(filter ActivityFilter) (string, []interface{}) {
 	}
 	switch filter.Result {
 	case "PASS":
-		conds = append(conds, "success = 1 AND lower(action) NOT LIKE '%\\_attempt' ESCAPE '\\'")
+		conds = append(conds, activityPassResult)
 	case "DENY":
-		conds = append(conds, "success = 0 AND (lower(action) = 'deny' OR lower(action) LIKE '%\\_denied' ESCAPE '\\')")
+		conds = append(conds, activityDenyResult)
 	case "FAILED":
-		conds = append(conds, "success = 0 AND lower(action) NOT LIKE '%\\_attempt' ESCAPE '\\' AND lower(action) <> 'deny' AND lower(action) NOT LIKE '%\\_denied' ESCAPE '\\'")
+		conds = append(conds, activityFailedResult)
 	case "ATTEMPT":
-		conds = append(conds, "lower(action) LIKE '%\\_attempt' ESCAPE '\\'")
+		conds = append(conds, activityAttemptResult)
+	case "UNKNOWN":
+		conds = append(conds, activityUnknown)
+	case "":
+	default:
+		// Unknown filter values must not broaden a query to all history.
+		conds = append(conds, "0")
 	}
 	if filter.From != "" {
 		conds = append(conds, "timestamp >= ?")
@@ -993,7 +1008,7 @@ func (s *Store) listActivity(ctx context.Context, limit, offset int, filter Acti
 	if includeDetail {
 		detail = "COALESCE(detail, '')"
 	}
-	q := "SELECT id, timestamp, actor, action, COALESCE(target_id, ''), COALESCE(project_id, ''), COALESCE(duration_ms, 0), success, COALESCE(error_code, ''), COALESCE(bytes_transferred, 0), " + detail + " FROM activity" + where + " ORDER BY id DESC LIMIT ? OFFSET ?"
+	q := "SELECT id, timestamp, actor, action, COALESCE(target_id, ''), COALESCE(project_id, ''), COALESCE(duration_ms, 0), " + activitySuccess + ", " + activityResult + ", COALESCE(error_code, ''), COALESCE(bytes_transferred, 0), " + detail + " FROM activity" + where + " ORDER BY id DESC LIMIT ? OFFSET ?"
 	args = append(args, limit, offset)
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -1005,11 +1020,10 @@ func (s *Store) listActivity(ctx context.Context, limit, offset int, filter Acti
 	for rows.Next() {
 		var e ActivityEvent
 		var succ int
-		if err := rows.Scan(&e.ID, &e.Timestamp, &e.Actor, &e.Action, &e.TargetID, &e.ProjectID, &e.DurationMS, &succ, &e.ErrorCode, &e.BytesTransferred, &e.Detail); err != nil {
+		if err := rows.Scan(&e.ID, &e.Timestamp, &e.Actor, &e.Action, &e.TargetID, &e.ProjectID, &e.DurationMS, &succ, &e.Result, &e.ErrorCode, &e.BytesTransferred, &e.Detail); err != nil {
 			return nil, fmt.Errorf("scan activity: %w", err)
 		}
-		e.Success = succ != 0
-		e.Result = activityResult(e.Action, e.Success)
+		e.Success = succ == 1
 		events = append(events, e)
 	}
 	return events, rows.Err()

@@ -43,7 +43,9 @@
         <option value="deny" {% if filters.result == 'deny' %}selected{% endif %}>DENY</option>
         <option value="failed" {% if filters.result == 'failed' %}selected{% endif %}>FAILED</option>
         <option value="attempt" {% if filters.result == 'attempt' %}selected{% endif %}>ATTEMPT</option>
+        <option value="unknown" {% if filters.result == 'unknown' %}selected{% endif %}>UNKNOWN</option>
       </select>
+      <p class="text-xs text-slate-400">{{ tr("UNKNOWN means the recorded outcome flag is invalid.") }}</p>
     </div>
     <div>
       <label class="field-label" for="activity-from">{{ tr("From (") }}{{ timezone }})</label>
@@ -119,16 +121,8 @@
           <td class="py-3 px-4">
             {% if a.result == 'ATTEMPT' %}
               <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-900 text-slate-300 border border-slate-700">ATTEMPT</span>
-            {% elif a.success %}
-              {% if 'write' in a.action or 'create' in a.action %}
-                <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-950 text-amber-300 border border-amber-800">WRITE</span>
-              {% elif 'patch' in a.action %}
-                <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-cyan-950 text-cyan-300 border border-cyan-800">PATCH</span>
-              {% elif 'read' in a.action or 'stat' in a.action or 'list' in a.action %}
-                <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-950 text-emerald-300 border border-emerald-800">READ</span>
-              {% else %}
-                <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-950 text-emerald-300 border border-emerald-800">PASS</span>
-              {% endif %}
+            {% elif a.result == 'PASS' %}
+              <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-950 text-emerald-300 border border-emerald-800">PASS</span>
             {% else %}
               <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-950 text-rose-300 border border-rose-800">{{ a.result }}</span>
               {% if a.error_code %}<span class="text-[10px] font-mono text-rose-400 ml-1">{{ a.error_code }}</span>{% endif %}

@@ -104,10 +104,10 @@
               <td class="py-2 px-3">
                 {% if act.result == 'ATTEMPT' %}
                   <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-900 text-slate-300 border border-slate-700">ATTEMPT</span>
-                {% elif act.success %}
+                {% elif act.result == 'PASS' %}
                   <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-950 text-emerald-300 border border-emerald-800">PASS</span>
                 {% else %}
-                  <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-950 text-rose-300 border border-rose-800">FAILED</span>
+                  <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-950 text-rose-300 border border-rose-800"{% if act.result == 'UNKNOWN' %} title="{{ tr("UNKNOWN means the recorded outcome flag is invalid.") }}"{% endif %}>{{ act.result }}</span>
                   {% if act.error_code %}<span class="text-[10px] font-mono text-rose-400">{{ act.error_code }}</span>{% endif %}
                 {% endif %}
               </td>
