@@ -81,6 +81,8 @@ journald is the runtime log authority:
 
 Use the corresponding Gemini/Cloudflare/tunnel unit journal when an optional ingress is enabled.
 
+The Dashboard counts registered Targets, Projects and AI Clients without loading Project Tasks or Client notes, and its recent Activity table reads metadata without detail. Inventory counts do not validate configuration contents, reachability or effective access; use the corresponding review and diagnostic pages. Full Activity remains available for audit details.
+
 Use Admin → Activity Audit → Recent execution summary for a bounded, on-demand overview. It reads metadata from the last 1,000 Activity rows in ID order, displays up to 12 actors, and counts only RUN_COMMAND/RUN_TASK attempts and outcomes. It does not inspect detail, issue a full-history count, or poll. Duration percentiles use recorded nonnegative outcome durations. Legacy ERROR events and other tools are not included; never interpret the attempt/outcome difference as a count of unfinished requests. Explicit DENY events are distinguished from other failed activity; historical failures without a code remain unclassified.
 
 ## Network recovery

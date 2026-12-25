@@ -213,6 +213,32 @@ FROM targets t ORDER BY t.id
 	return out, nil
 }
 
+// TargetCounts observes configuration inventory without reading project IDs.
+func (s *Store) TargetCounts(ctx context.Context) (registered, enabled int, err error) {
+	var invalid int
+	err = s.db.QueryRowContext(ctx, `
+SELECT COUNT(*), COUNT(CASE WHEN typeof(enabled)='integer' AND enabled<>0 THEN 1 END),
+       COUNT(CASE WHEN typeof(enabled)<>'integer' OR enabled NOT BETWEEN ? AND ? THEN 1 END)
+FROM targets
+`, math.MinInt, math.MaxInt).Scan(&registered, &enabled, &invalid)
+	if err != nil {
+		return 0, 0, fmt.Errorf("count targets: %w", err)
+	}
+	if invalid != 0 {
+		return 0, 0, fmt.Errorf("%d invalid Target enabled flag(s)", invalid)
+	}
+	return registered, enabled, nil
+}
+
+// ProjectCount reports configured rows, not validated Project or Task contents.
+func (s *Store) ProjectCount(ctx context.Context) (int, error) {
+	var count int
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM projects").Scan(&count); err != nil {
+		return 0, fmt.Errorf("count projects: %w", err)
+	}
+	return count, nil
+}
+
 // HealthSnapshot reads live diagnostic settings and the target count in one
 // SQLite statement. It never caches authorization state.
 func (s *Store) HealthSnapshot(ctx context.Context) (gateway, writes, shell bool, count int, err error) {

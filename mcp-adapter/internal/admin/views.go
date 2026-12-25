@@ -463,32 +463,13 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	targets, targetsErr := s.cfg.Store.ListTargets(ctx)
-	totalTargets := 0
-	enabledTargets := 0
-	if targetsErr == nil {
-		totalTargets = len(targets)
-		for _, target := range targets {
-			if target.Enabled {
-				enabledTargets++
-			}
-		}
-	}
-
-	projects, projectsErr := s.cfg.Store.ListProjects(ctx, "")
-	totalProjects := 0
-	if projectsErr == nil {
-		totalProjects = len(projects)
-	}
-
-	clients, clientsErr := s.cfg.Store.ListClients(ctx)
-	totalClients := 0
-	if clientsErr == nil {
-		totalClients = len(clients)
-	}
-
+	// Inventory counts are not access checks, and the dashboard does not
+	// display task definitions, client notes or audit detail payloads.
+	totalTargets, enabledTargets, targetsErr := s.cfg.Store.TargetCounts(ctx)
+	totalProjects, projectsErr := s.cfg.Store.ProjectCount(ctx)
+	totalClients, _, clientsErr := s.cfg.Store.ClientCounts(ctx)
 	totalRequests, activityCountErr := s.cfg.Store.GetActivityCount(ctx)
-	recentActivity, recentActivityErr := s.cfg.Store.ListActivity(ctx, 8, 0, registry.ActivityFilter{})
+	recentActivity, recentActivityErr := s.cfg.Store.ListActivityMetadata(ctx, 8, 0, registry.ActivityFilter{})
 
 	loc, timezoneName, err := loadAdminLocation(ctx, s.cfg.Store)
 	if err != nil {

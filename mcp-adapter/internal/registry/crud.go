@@ -979,8 +979,21 @@ func buildActivityWhere(filter ActivityFilter) (string, []interface{}) {
 }
 
 func (s *Store) ListActivity(ctx context.Context, limit, offset int, filter ActivityFilter) ([]ActivityEvent, error) {
+	return s.listActivity(ctx, limit, offset, filter, true)
+}
+
+// ListActivityMetadata omits legacy detail payloads from the SQLite projection.
+func (s *Store) ListActivityMetadata(ctx context.Context, limit, offset int, filter ActivityFilter) ([]ActivityEvent, error) {
+	return s.listActivity(ctx, limit, offset, filter, false)
+}
+
+func (s *Store) listActivity(ctx context.Context, limit, offset int, filter ActivityFilter, includeDetail bool) ([]ActivityEvent, error) {
 	where, args := buildActivityWhere(filter)
-	q := "SELECT id, timestamp, actor, action, COALESCE(target_id, ''), COALESCE(project_id, ''), COALESCE(duration_ms, 0), success, COALESCE(error_code, ''), COALESCE(bytes_transferred, 0), COALESCE(detail, '') FROM activity" + where + " ORDER BY id DESC LIMIT ? OFFSET ?"
+	detail := "''"
+	if includeDetail {
+		detail = "COALESCE(detail, '')"
+	}
+	q := "SELECT id, timestamp, actor, action, COALESCE(target_id, ''), COALESCE(project_id, ''), COALESCE(duration_ms, 0), success, COALESCE(error_code, ''), COALESCE(bytes_transferred, 0), " + detail + " FROM activity" + where + " ORDER BY id DESC LIMIT ? OFFSET ?"
 	args = append(args, limit, offset)
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
