@@ -516,14 +516,10 @@ func (d *TargetDiscovery) TrustPresentedKey(target TargetConfig, expectedFP stri
 	return res, nil
 }
 
-// RemoveTrustedKey deletes the pinned fingerprint for target from known_hosts.
-func (d *TargetDiscovery) RemoveTrustedKey(target TargetConfig) (*TargetIdentityResult, error) {
-	targetID := target.ID
-	alias := target.SSHAlias
-	if err := d.RewriteKnownHosts(targetID, alias, ""); err != nil {
-		return nil, err
-	}
-	return d.InspectTargetIdentity(target)
+// RemoveTrustedKey removes the local direct pin without probing the endpoint.
+// Reachability is independent of whether the operator removed local trust.
+func (d *TargetDiscovery) RemoveTrustedKey(targetID, alias string) error {
+	return d.RewriteKnownHosts(targetID, alias, "")
 }
 
 func discoveryCacheKey(target TargetConfig) (string, error) {

@@ -1223,16 +1223,24 @@ func (s *Server) handleTargetSSHUntrust(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	s.RecordAudit(r, "remove_trusted_key_attempt", targetID, "", true, "", "Remove pinned host identity", true)
-	_, err = s.cfg.Discovery.RemoveTrustedKey(discovery.TargetConfig{
-		ID:       target.ID,
-		SSHAlias: target.SSHAlias,
-	})
+	if !s.RecordAudit(r, "remove_trusted_key_attempt", targetID, "", true, "", "Remove pinned host identity", false) {
+		http.Error(w, "Required audit unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	err = s.cfg.Discovery.RemoveTrustedKey(target.ID, target.SSHAlias)
 	if err != nil {
-		s.RecordAudit(r, "remove_trusted_key", targetID, "", false, "SSH_UNTRUST_FAILED", err.Error(), false)
+		if !s.RecordAudit(r, "remove_trusted_key", targetID, "", false, "SSH_UNTRUST_FAILED", err.Error(), false) {
+			http.Error(w, "Final audit unavailable; check current SSH identity before retrying.", http.StatusServiceUnavailable)
+			return
+		}
 		sess.Flash(fmt.Sprintf("Failed to remove host key: %v", err), "danger")
 	} else {
-		s.RecordAudit(r, "remove_trusted_key", targetID, "", true, "", "Removed pinned host identity", false)
+		if !s.RecordAudit(r, "remove_trusted_key", targetID, "", true, "", "Removed pinned host identity", false) {
+			// Do not restore trust that the operator just revoked. Report the
+			// known local outcome separately from the incomplete audit trail.
+			http.Error(w, "Pinned SSH identity removed, but final audit is unavailable. Check current state before retrying.", http.StatusServiceUnavailable)
+			return
+		}
 		sess.Flash(fmt.Sprintf("Pinned SSH identity removed for %s.", targetID), "info")
 	}
 	http.Redirect(w, r, fmt.Sprintf("/targets/%s/edit", targetID), http.StatusFound)
