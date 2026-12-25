@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
@@ -131,7 +132,7 @@ func TestFindMovedTargetUsesPinnedIdentityAndFailsClosed(t *testing.T) {
 		return []*HostKeyEntry{ParseKnownHostsLine("192.168.1.69 ssh-ed25519 " + keyB64)}, nil
 	}
 
-	got, err := disc.findMovedTarget(target, []string{"192.168.1.10", "192.168.1.50", "192.168.1.69"}, probe, scan)
+	got, err := disc.findMovedTarget(context.Background(), target, []string{"192.168.1.10", "192.168.1.50", "192.168.1.69"}, probe, scan)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +143,7 @@ func TestFindMovedTargetUsesPinnedIdentityAndFailsClosed(t *testing.T) {
 	ambiguousScan := func(host string, port int, timeout time.Duration) ([]*HostKeyEntry, error) {
 		return []*HostKeyEntry{ParseKnownHostsLine(host + " ssh-ed25519 " + keyB64)}, nil
 	}
-	got, err = disc.findMovedTarget(target, []string{"192.168.1.68", "192.168.1.69"}, probe, ambiguousScan)
+	got, err = disc.findMovedTarget(context.Background(), target, []string{"192.168.1.68", "192.168.1.69"}, probe, ambiguousScan)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +154,7 @@ func TestFindMovedTargetUsesPinnedIdentityAndFailsClosed(t *testing.T) {
 
 func TestFindMovedTargetRequiresPinnedIdentity(t *testing.T) {
 	disc := NewTargetDiscovery(filepath.Join(t.TempDir(), "known_hosts"))
-	_, err := disc.findMovedTarget(
+	_, err := disc.findMovedTarget(context.Background(),
 		TargetConfig{ID: "phone", Host: "192.168.1.10", Port: 8022},
 		[]string{"192.168.1.69"},
 		func(string, int, time.Duration) bool { return true },
@@ -203,7 +204,7 @@ func TestFindMovedTargetSubnetFallbackUsesPinnedIdentity(t *testing.T) {
 			ParseKnownHostsLine("[192.168.68.123]:22 ssh-ed25519 " + keyB64),
 		}, nil
 	}
-	got, err := disc.findMovedTargetSubnets(target, []string{"192.168.68.0/22"}, scan)
+	got, err := disc.findMovedTargetSubnets(context.Background(), target, []string{"192.168.68.0/22"}, scan)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +229,7 @@ func TestFindMovedTargetSubnetFallbackFailsClosedOnAmbiguousIdentity(t *testing.
 			ParseKnownHostsLine("192.168.68.124 ssh-ed25519 " + keyB64),
 		}, nil
 	}
-	got, err := disc.findMovedTargetSubnets(target, []string{"192.168.68.0/22"}, scan)
+	got, err := disc.findMovedTargetSubnets(context.Background(), target, []string{"192.168.68.0/22"}, scan)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +375,7 @@ func TestCanonicalIdentityRefusesMarkedEntries(t *testing.T) {
 				t.Errorf("trust accepted special rule: %+v err=%v", result, err)
 			}
 			probed := false
-			if result, err := disc.findMovedTarget(target, []string{"192.0.2.3"}, func(string, int, time.Duration) bool { probed = true; return true }, func(string, int, time.Duration) ([]*HostKeyEntry, error) {
+			if result, err := disc.findMovedTarget(context.Background(), target, []string{"192.0.2.3"}, func(string, int, time.Duration) bool { probed = true; return true }, func(string, int, time.Duration) ([]*HostKeyEntry, error) {
 				return []*HostKeyEntry{ParseKnownHostsLine("192.0.2.3 ssh-ed25519 " + key)}, nil
 			}); err == nil || result != nil || probed {
 				t.Errorf("rediscovery ignored special rule: %+v %v probed=%v", result, err, probed)
@@ -424,20 +425,20 @@ func TestCachedDiscoveryCannotOverrideMarkedIdentity(t *testing.T) {
 	if err := os.WriteFile(path, []byte("target ssh-ed25519 "+key+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cached, err := disc.FindMovedTarget(target)
+	cached, err := disc.FindMovedTarget(context.Background(), target)
 	if err != nil || cached.Status != "IDENTITY_MATCH" || cached.Method != "cached:fixture" {
 		t.Fatalf("valid cached result: %+v %v", cached, err)
 	}
 	if err := os.WriteFile(path, []byte("@revoked target ssh-ed25519 "+key+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if cached, err := disc.FindMovedTarget(target); err == nil || cached != nil {
+	if cached, err := disc.FindMovedTarget(context.Background(), target); err == nil || cached != nil {
 		t.Fatalf("cached success contradicted current special rule: %+v %v", cached, err)
 	}
 	if err := os.WriteFile(path, []byte("# pin removed\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if cached, err := disc.FindMovedTarget(target); err == nil || cached != nil {
+	if cached, err := disc.FindMovedTarget(context.Background(), target); err == nil || cached != nil {
 		t.Fatalf("cached success after pin removal: %+v %v", cached, err)
 	}
 }

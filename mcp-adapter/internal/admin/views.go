@@ -1139,7 +1139,7 @@ func (s *Server) handleTargetRediscover(w http.ResponseWriter, r *http.Request, 
 	}
 	sess := getSession(r)
 
-	result, err := s.cfg.Discovery.FindMovedTarget(discovery.TargetConfig{
+	result, err := s.cfg.Discovery.FindMovedTarget(r.Context(), discovery.TargetConfig{
 		ID:       target.ID,
 		Host:     target.Host,
 		Port:     target.Port,

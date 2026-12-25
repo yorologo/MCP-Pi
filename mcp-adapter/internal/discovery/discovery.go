@@ -122,6 +122,7 @@ func ParseKnownHostsLine(line string) *HostKeyEntry {
 // TargetDiscovery manages host-key pinning and target discovery.
 const (
 	defaultDiscoveryCooldown = 10 * time.Second
+	defaultDiscoveryTimeout  = 15 * time.Second
 	maxDiscoveryIPv4Hosts    = 2048
 )
 
@@ -238,6 +239,10 @@ func preferredKey(keys []*HostKeyEntry) *HostKeyEntry {
 
 // GetRemoteHostKeys queries remote SSH host keys using ssh-keyscan.
 func (d *TargetDiscovery) GetRemoteHostKeys(host string, port int, timeout time.Duration) ([]*HostKeyEntry, error) {
+	return d.getRemoteHostKeys(context.Background(), host, port, timeout)
+}
+
+func (d *TargetDiscovery) getRemoteHostKeys(parent context.Context, host string, port int, timeout time.Duration) ([]*HostKeyEntry, error) {
 	if port <= 0 {
 		port = 22
 	}
@@ -245,7 +250,7 @@ func (d *TargetDiscovery) GetRemoteHostKeys(host string, port int, timeout time.
 		timeout = 2 * time.Second
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout+1*time.Second)
+	ctx, cancel := context.WithTimeout(parent, timeout+1*time.Second)
 	defer cancel()
 
 	cmd := exec.CommandContext(
@@ -589,15 +594,26 @@ func hasFingerprint(keys []*HostKeyEntry, fingerprint string) bool {
 	return false
 }
 
-func (d *TargetDiscovery) FindMovedTarget(target TargetConfig) (*DiscoveryResult, error) {
+func (d *TargetDiscovery) FindMovedTarget(ctx context.Context, target TargetConfig) (*DiscoveryResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, defaultDiscoveryTimeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	cacheKey, err := discoveryCacheKey(target)
 	if err != nil {
 		return nil, err
 	}
 
 	started := time.Now()
-	d.mu.Lock()
+	// Serialize scans without queuing work beyond another request's deadline.
+	if !d.mu.TryLock() {
+		return nil, errors.New("another Target rediscovery is in progress")
+	}
 	defer d.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	cooldown := d.Cooldown
 	if cooldown <= 0 {
@@ -614,6 +630,9 @@ func (d *TargetDiscovery) FindMovedTarget(target TargetConfig) (*DiscoveryResult
 			if len(keys) == 0 {
 				return nil, errors.New("Target has no pinned SSH identity; safe rediscovery is unavailable")
 			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			if previous.Status != "IDENTITY_MATCH" || hasFingerprint(keys, previous.Fingerprint) {
 				cached := previous
 				cached.Method = "cached:" + previous.Method
@@ -626,21 +645,29 @@ func (d *TargetDiscovery) FindMovedTarget(target TargetConfig) (*DiscoveryResult
 	// A failed fresh scan must never renew an earlier successful endpoint.
 	delete(d.lastResult, cacheKey)
 	d.lastAttempt[cacheKey] = time.Now()
-	result, err := d.findMovedTarget(target, GetKernelNeighbors(), ProbePort, d.GetRemoteHostKeys)
+	probe := func(host string, port int, timeout time.Duration) bool { return probePort(ctx, host, port, timeout) }
+	scan := func(host string, port int, timeout time.Duration) ([]*HostKeyEntry, error) {
+		return d.getRemoteHostKeys(ctx, host, port, timeout)
+	}
+	result, err := d.findMovedTarget(ctx, target, GetKernelNeighbors(), probe, scan)
 	if err != nil {
 		return nil, err
 	}
 	if result.Status == "TARGET_NOT_FOUND" {
-		result, err = d.findMovedTargetSubnets(target, GetActivePrivateIPv4Subnets(target.Host), d.GetRemoteHostKeys)
+		result, err = d.findMovedTargetSubnets(ctx, target, GetActivePrivateIPv4Subnets(target.Host), scan)
 		if err != nil {
 			return nil, err
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	d.lastResult[cacheKey] = *result
 	return result, nil
 }
 
 func (d *TargetDiscovery) findMovedTarget(
+	ctx context.Context,
 	target TargetConfig,
 	candidates []string,
 	probe func(string, int, time.Duration) bool,
@@ -686,6 +713,9 @@ func (d *TargetDiscovery) findMovedTarget(
 	var matches []match
 	seen := make(map[string]struct{}, len(candidates))
 	for _, candidate := range candidates {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		candidate = strings.TrimSpace(candidate)
 		if candidate == "" || candidate == strings.TrimSpace(target.Host) {
 			continue
@@ -695,10 +725,17 @@ func (d *TargetDiscovery) findMovedTarget(
 		}
 		seen[candidate] = struct{}{}
 
-		if !probe(candidate, port, 350*time.Millisecond) {
+		reachable := probe(candidate, port, 350*time.Millisecond)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !reachable {
 			continue
 		}
 		keys, err := scan(candidate, port, time.Second)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		if err != nil {
 			if errors.Is(err, errNoHostKeys) && len(keys) == 0 {
 				continue
@@ -713,6 +750,9 @@ func (d *TargetDiscovery) findMovedTarget(
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	result := &DiscoveryResult{
 		NewPort:    port,
 		Method:     "kernel-neighbors+ssh-host-key",
@@ -735,6 +775,7 @@ func (d *TargetDiscovery) findMovedTarget(
 }
 
 func (d *TargetDiscovery) findMovedTargetSubnets(
+	ctx context.Context,
 	target TargetConfig,
 	subnets []string,
 	scan func(string, int, time.Duration) ([]*HostKeyEntry, error),
@@ -773,7 +814,13 @@ func (d *TargetDiscovery) findMovedTargetSubnets(
 
 	matches := make(map[string]string)
 	for _, subnet := range subnets {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		keys, err := scan(subnet, port, 2*time.Second)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		if err != nil {
 			if errors.Is(err, errNoHostKeys) && len(keys) == 0 {
 				continue
@@ -795,6 +842,9 @@ func (d *TargetDiscovery) findMovedTargetSubnets(
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	result := &DiscoveryResult{
 		NewPort:    port,
 		Method:     "local-subnet+ssh-keyscan",
@@ -889,13 +939,13 @@ func GetActivePrivateIPv4Subnets(currentHost string) []string {
 	return result
 }
 
-// ProbePort checks if an IP:port is reachable via TCP with a timeout.
-func ProbePort(ip string, port int, timeout time.Duration) bool {
+// probePort checks if an IP:port is reachable via TCP with a timeout.
+func probePort(ctx context.Context, ip string, port int, timeout time.Duration) bool {
 	if timeout <= 0 {
 		timeout = 350 * time.Millisecond
 	}
 	addr := net.JoinHostPort(ip, strconv.Itoa(port))
-	conn, err := net.DialTimeout("tcp", addr, timeout)
+	conn, err := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return false
 	}

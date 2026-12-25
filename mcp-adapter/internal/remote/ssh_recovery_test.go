@@ -17,10 +17,20 @@ type fakeTargetDiscoverer struct {
 	result *discovery.DiscoveryResult
 	err    error
 	calls  int
+	delay  time.Duration
 }
 
-func (f *fakeTargetDiscoverer) FindMovedTarget(discovery.TargetConfig) (*discovery.DiscoveryResult, error) {
+func (f *fakeTargetDiscoverer) FindMovedTarget(ctx context.Context, _ discovery.TargetConfig) (*discovery.DiscoveryResult, error) {
 	f.calls++
+	if f.delay > 0 {
+		timer := time.NewTimer(f.delay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
 	return f.result, f.err
 }
 
@@ -100,7 +110,7 @@ func TestClassifySSHFailureIsFailClosed(t *testing.T) {
 func TestRunCommandRecoversVerifiedMovedTargetAndAudits(t *testing.T) {
 	target := registry.Target{ID: "pc", Host: "old-host", Port: 22, User: "user", Platform: "linux", Enabled: true}
 	store := newSSHRecoveryStore(t, target)
-	disc := &fakeTargetDiscoverer{result: &discovery.DiscoveryResult{
+	disc := &fakeTargetDiscoverer{delay: 75 * time.Millisecond, result: &discovery.DiscoveryResult{
 		Status: "IDENTITY_MATCH", NewHost: "new-host", NewPort: 22,
 		Method: "local-subnet+ssh-keyscan", Fingerprint: "SHA256:test", DurationMs: 12,
 	}}
@@ -115,7 +125,7 @@ func TestRunCommandRecoversVerifiedMovedTargetAndAudits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.OK() || strings.TrimSpace(result.Stdout) != "recovered" {
+	if !result.OK() || strings.TrimSpace(result.Stdout) != "recovered" || result.DurationMS < 75 {
 		t.Fatalf("unexpected result: %+v", result)
 	}
 	if disc.calls != 1 {
@@ -242,5 +252,107 @@ func TestRemoteStderrCannotTriggerCommandReplay(t *testing.T) {
 	result, err := transport.RunCommand(context.Background(), target, "hostname", CommandOptions{Timeout: 5 * time.Second})
 	if err != nil || result.ExitCode != 255 || disc.calls != 0 || !strings.Contains(result.Stderr, "Connection refused") {
 		t.Fatalf("result=%+v err=%v discovery=%d", result, err, disc.calls)
+	}
+}
+
+func TestRecoverySharesCommandDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		duration     time.Duration
+		callerCancel bool
+		code         string
+	}{
+		{"command deadline", 150 * time.Millisecond, false, "SSH_TIMEOUT"},
+		{"caller cancel", 5 * time.Second, true, "SSH_CANCELLED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := registry.Target{ID: "pc", Host: "old-host", Port: 22, User: "user", Platform: "linux", Enabled: true}
+			store := newSSHRecoveryStore(t, target)
+			disc := &fakeTargetDiscoverer{delay: time.Second, result: &discovery.DiscoveryResult{Status: "IDENTITY_MATCH", NewHost: "new-host", NewPort: 22}}
+			shim, counter := recoverySSHShim(t, true, "ssh: connect to host old-host port 22: Connection refused")
+			transport := NewSSHTransport()
+			transport.SSHBinary, transport.Store, transport.Discovery = shim, store, disc
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.callerCancel {
+				timer := time.AfterFunc(150*time.Millisecond, cancel)
+				defer timer.Stop()
+			}
+			start := time.Now()
+			result, err := transport.RunCommand(ctx, target, "hostname", CommandOptions{Timeout: tc.duration})
+			elapsed := time.Since(start)
+			if ErrorCode(err) != tc.code || result != (CommandResult{}) || elapsed > 750*time.Millisecond {
+				t.Errorf("result=%+v err=%v elapsed=%s; wanted %s inside 750ms", result, err, elapsed, tc.code)
+			}
+			if disc.calls != 1 {
+				t.Errorf("fixture did not enter recovery: calls=%d", disc.calls)
+			}
+			data, err := os.ReadFile(counter)
+			if err != nil || strings.TrimSpace(string(data)) != "1" {
+				t.Errorf("attempts=%s err=%v", data, err)
+			}
+			stored, err := store.GetTargetRecord(context.Background(), target.ID, false)
+			if err != nil || stored.Host != target.Host || stored.Port != target.Port {
+				t.Errorf("endpoint=%+v err=%v", stored, err)
+			}
+			var count int
+			if err := store.DB().QueryRow("SELECT COUNT(*) FROM activity WHERE action='target_endpoint_recovered'").Scan(&count); err != nil || count != 0 {
+				t.Errorf("recovery audit count=%d err=%v", count, err)
+			}
+		})
+	}
+}
+
+func TestRecoveryRetryUsesRemainingDeadline(t *testing.T) {
+	target := registry.Target{ID: "pc", Host: "old-host", Port: 22, User: "user", Platform: "linux", Enabled: true}
+	store := newSSHRecoveryStore(t, target)
+	disc := &fakeTargetDiscoverer{delay: 100 * time.Millisecond, result: &discovery.DiscoveryResult{Status: "IDENTITY_MATCH", NewHost: "new-host", NewPort: 22}}
+	shim, counter := recoverySSHShim(t, true, "ssh: connect to host old-host port 22: Connection refused")
+	script, err := os.ReadFile(shim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modified := strings.Replace(string(script), "printf 'recovered\\n'; exit 0", "exec /bin/sleep 2", 1)
+	if modified == string(script) {
+		t.Fatal("retry fixture not replaced")
+	}
+	if err := os.WriteFile(shim, []byte(modified), 0700); err != nil {
+		t.Fatal(err)
+	}
+	transport := NewSSHTransport()
+	transport.SSHBinary, transport.Store, transport.Discovery = shim, store, disc
+	start := time.Now()
+	result, err := transport.RunCommand(context.Background(), target, "hostname", CommandOptions{Timeout: 400 * time.Millisecond})
+	if ErrorCode(err) != "SSH_TIMEOUT" || result != (CommandResult{}) || time.Since(start) > time.Second {
+		t.Fatalf("result=%+v err=%v elapsed=%s", result, err, time.Since(start))
+	}
+	data, err := os.ReadFile(counter)
+	if err != nil || strings.TrimSpace(string(data)) != "2" {
+		t.Fatalf("attempts=%s err=%v", data, err)
+	}
+	stored, err := store.GetTargetRecord(context.Background(), target.ID, false)
+	if err != nil || stored.Host != "new-host" {
+		t.Fatalf("verified audited repair lost: %+v %v", stored, err)
+	}
+	var count int
+	if err := store.DB().QueryRow("SELECT COUNT(*) FROM activity WHERE action='target_endpoint_recovered'").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("repair audit count=%d err=%v", count, err)
+	}
+}
+
+func TestRecoveryFailureCountsElapsedTime(t *testing.T) {
+	target := registry.Target{ID: "pc", Host: "old-host", Port: 22, User: "user", Platform: "linux", Enabled: true}
+	store := newSSHRecoveryStore(t, target)
+	disc := &fakeTargetDiscoverer{delay: 75 * time.Millisecond, err: fmt.Errorf("fixture scan failed")}
+	shim, counter := recoverySSHShim(t, true, "ssh: connect to host old-host port 22: Connection refused")
+	transport := NewSSHTransport()
+	transport.SSHBinary, transport.Store, transport.Discovery = shim, store, disc
+	result, err := transport.RunCommand(context.Background(), target, "hostname", CommandOptions{Timeout: 2 * time.Second})
+	if err != nil || result.ExitCode != 255 || result.DurationMS < 75 {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	data, err := os.ReadFile(counter)
+	if err != nil || strings.TrimSpace(string(data)) != "1" {
+		t.Fatalf("attempts=%s err=%v", data, err)
 	}
 }

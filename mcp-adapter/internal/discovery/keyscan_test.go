@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -78,10 +79,10 @@ func TestRediscoveryRejectsPartialCandidateCoverage(t *testing.T) {
 			return nil, errors.New("scan incomplete")
 		}
 		probe := func(string, int, time.Duration) bool { return true }
-		if got, err := d.findMovedTarget(target, []string{"192.0.2.2", "192.0.2.3"}, probe, scan); err == nil || got != nil {
+		if got, err := d.findMovedTarget(context.Background(), target, []string{"192.0.2.2", "192.0.2.3"}, probe, scan); err == nil || got != nil {
 			t.Errorf("neighbor with incomplete coverage: %+v %v", got, err)
 		}
-		if got, err := d.findMovedTargetSubnets(target, []string{"192.0.2.2", "192.0.2.3"}, scan); err == nil || got != nil {
+		if got, err := d.findMovedTargetSubnets(context.Background(), target, []string{"192.0.2.2", "192.0.2.3"}, scan); err == nil || got != nil {
 			t.Errorf("subnet with incomplete coverage: %+v %v", got, err)
 		}
 	}
@@ -100,7 +101,7 @@ func TestFailedRediscoveryDoesNotRefreshOldCache(t *testing.T) {
 	if err := os.WriteFile(d.KnownHostsPath, []byte("@revoked target ssh-ed25519 "+key+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := d.FindMovedTarget(target); err == nil || got != nil {
+	if got, err := d.FindMovedTarget(context.Background(), target); err == nil || got != nil {
 		t.Fatalf("marked rule: %+v %v", got, err)
 	}
 	if _, ok := d.lastResult[cacheKey]; ok {
@@ -169,12 +170,119 @@ func TestRediscoverySkipsOnlyNoKeyResults(t *testing.T) {
 		var got *DiscoveryResult
 		var err error
 		if subnet {
-			got, err = d.findMovedTargetSubnets(target, []string{"192.0.2.2", "192.0.2.3"}, scan)
+			got, err = d.findMovedTargetSubnets(context.Background(), target, []string{"192.0.2.2", "192.0.2.3"}, scan)
 		} else {
-			got, err = d.findMovedTarget(target, []string{"192.0.2.2", "192.0.2.3"}, probe, scan)
+			got, err = d.findMovedTarget(context.Background(), target, []string{"192.0.2.2", "192.0.2.3"}, probe, scan)
 		}
 		if err != nil || got == nil || got.Status != "IDENTITY_MATCH" || got.Fingerprint != fp {
 			t.Fatalf("no keys must not prevent completed match: %+v %v", got, err)
 		}
+	}
+}
+
+func TestRediscoveryContextRejectsPartialCoverage(t *testing.T) {
+	d := NewTargetDiscovery(filepath.Join(t.TempDir(), "known_hosts"))
+	key, _, _ := generateTestHostKey(t)
+	if err := d.RewriteKnownHosts("target", "", "target ssh-ed25519 "+key); err != nil {
+		t.Fatal(err)
+	}
+	target := TargetConfig{ID: "target", Host: "192.0.2.1", Port: 22}
+	for _, subnet := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(context.Background())
+		calls := 0
+		scan := func(host string, _ int, _ time.Duration) ([]*HostKeyEntry, error) {
+			calls++
+			if calls == 2 {
+				cancel()
+				return nil, errNoHostKeys
+			}
+			return []*HostKeyEntry{ParseKnownHostsLine(host + " ssh-ed25519 " + key)}, nil
+		}
+		var result *DiscoveryResult
+		var err error
+		candidates := []string{"192.0.2.2", "192.0.2.3", "192.0.2.4"}
+		if subnet {
+			result, err = d.findMovedTargetSubnets(ctx, target, candidates, scan)
+		} else {
+			result, err = d.findMovedTarget(ctx, target, candidates, func(string, int, time.Duration) bool { return true }, scan)
+		}
+		cancel()
+		if !errors.Is(err, context.Canceled) || result != nil || calls != 2 {
+			t.Fatalf("subnet=%v result=%+v err=%v calls=%d", subnet, result, err, calls)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result, err := d.findMovedTarget(ctx, target, []string{"192.0.2.2"}, func(string, int, time.Duration) bool { cancel(); return false }, func(string, int, time.Duration) ([]*HostKeyEntry, error) {
+		t.Fatal("cancelled probe triggered scan")
+		return nil, nil
+	})
+	if !errors.Is(err, context.Canceled) || result != nil {
+		t.Fatalf("cancelled probe result=%+v err=%v", result, err)
+	}
+}
+
+func TestRediscoveryContextBlocksCacheAndBusyScan(t *testing.T) {
+	d := NewTargetDiscovery(filepath.Join(t.TempDir(), "known_hosts"))
+	key, _, fp := generateTestHostKey(t)
+	if err := d.RewriteKnownHosts("target", "", "target ssh-ed25519 "+key); err != nil {
+		t.Fatal(err)
+	}
+	target := TargetConfig{ID: "target", Host: "192.0.2.1", Port: 22}
+	cacheKey, err := discoveryCacheKey(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := time.Now()
+	d.lastAttempt[cacheKey] = ts
+	d.lastResult[cacheKey] = DiscoveryResult{Status: "IDENTITY_MATCH", NewHost: "192.0.2.2", Fingerprint: fp, Method: "fixture"}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got, err := d.FindMovedTarget(ctx, target); got != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled cache returned %+v %v", got, err)
+	}
+	d.mu.Lock()
+	done := make(chan error, 1)
+	go func() {
+		got, err := d.FindMovedTarget(context.Background(), target)
+		if got != nil || err == nil || !strings.Contains(err.Error(), "in progress") {
+			done <- errors.New("busy scan returned result or wrong error")
+			return
+		}
+		done <- nil
+	}()
+	select {
+	case err := <-done:
+		d.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(750 * time.Millisecond):
+		d.mu.Unlock()
+		<-done
+		t.Fatal("busy scan queued")
+	}
+	if !d.lastAttempt[cacheKey].Equal(ts) || d.lastResult[cacheKey].Fingerprint != fp {
+		t.Fatal("rejected requests changed cache")
+	}
+	if got, err := d.FindMovedTarget(context.Background(), target); err != nil || got == nil || got.Method != "cached:fixture" {
+		t.Fatalf("valid cache after rejection: %+v %v", got, err)
+	}
+}
+
+func TestKeyscanInheritsRediscoveryDeadline(t *testing.T) {
+	dir := t.TempDir()
+	key, _, _ := generateTestHostKey(t)
+	if err := os.WriteFile(filepath.Join(dir, "ssh-keyscan"), []byte("#!/bin/sh\nprintf '%s\\n' 'fixture.test ssh-ed25519 "+key+"'\nexec /bin/sleep 2\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	d := NewTargetDiscovery(filepath.Join(dir, "known_hosts"))
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	keys, err := d.getRemoteHostKeys(ctx, "fixture.test", 22, 5*time.Second)
+	if len(keys) != 0 || !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 750*time.Millisecond {
+		t.Fatalf("result=%v err=%v elapsed=%s", keys, err, time.Since(start))
 	}
 }

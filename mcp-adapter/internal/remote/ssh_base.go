@@ -28,7 +28,7 @@ const (
 )
 
 type targetDiscoverer interface {
-	FindMovedTarget(target discovery.TargetConfig) (*discovery.DiscoveryResult, error)
+	FindMovedTarget(ctx context.Context, target discovery.TargetConfig) (*discovery.DiscoveryResult, error)
 }
 
 type SSHTransport struct {
@@ -201,15 +201,8 @@ func (s *SSHTransport) runCommand(
 	err = runSSHProcess(runCtx, cmd, options.Stdin, &stdout, &stderr)
 	duration := time.Since(started).Milliseconds()
 
-	if runCtx.Err() == context.Canceled {
-		return CommandResult{}, NewError("SSH_CANCELLED", "SSH execution cancelled; remote completion is not verified", -1)
-	}
-	if runCtx.Err() == context.DeadlineExceeded {
-		return CommandResult{}, NewError(
-			"SSH_TIMEOUT",
-			fmt.Sprintf("SSH command timed out after %s", timeout),
-			-1,
-		)
+	if ctxErr := sshContextError(runCtx, timeout); ctxErr != nil {
+		return CommandResult{}, ctxErr
 	}
 
 	remoteOutput := len(stdout.Bytes()) != 0 || len(stderr.Bytes()) != 0
@@ -248,9 +241,15 @@ func (s *SSHTransport) runCommand(
 		result.ExitCode = exitErr.ExitCode()
 		if allowRecovery && result.ExitCode == 255 && !remoteOutput && runCtx.Err() == nil {
 			if shouldRecover, reason := classifySSHFailure(clientDiagnostic); shouldRecover {
-				if recovered, recoveryErr, handled := s.attemptRecovery(
-					ctx, target, command, options, reason,
-				); handled {
+				recovered, recoveryErr, handled := s.attemptRecovery(runCtx, target, command, options, reason)
+				if ctxErr := sshContextError(runCtx, timeout); ctxErr != nil {
+					return CommandResult{}, ctxErr
+				}
+				result.DurationMS = time.Since(started).Milliseconds()
+				if handled {
+					if recoveryErr == nil {
+						recovered.DurationMS = result.DurationMS
+					}
 					return recovered, recoveryErr
 				}
 			}
@@ -264,6 +263,17 @@ func (s *SSHTransport) runCommand(
 	)
 }
 
+func sshContextError(ctx context.Context, timeout time.Duration) error {
+	switch ctx.Err() {
+	case context.Canceled:
+		return NewError("SSH_CANCELLED", "SSH execution cancelled; remote completion is not verified", -1)
+	case context.DeadlineExceeded:
+		return NewError("SSH_TIMEOUT", fmt.Sprintf("SSH command timed out after %s", timeout), -1)
+	default:
+		return nil
+	}
+}
+
 func (s *SSHTransport) attemptRecovery(
 	ctx context.Context,
 	target registry.Target,
@@ -275,7 +285,7 @@ func (s *SSHTransport) attemptRecovery(
 		return CommandResult{}, nil, false
 	}
 
-	found, err := s.Discovery.FindMovedTarget(discovery.TargetConfig{
+	found, err := s.Discovery.FindMovedTarget(ctx, discovery.TargetConfig{
 		ID:       target.ID,
 		Host:     target.Host,
 		Port:     target.Port,
@@ -284,7 +294,7 @@ func (s *SSHTransport) attemptRecovery(
 		Platform: target.Platform,
 		Enabled:  target.Enabled,
 	})
-	if err != nil || found == nil || found.Status != "IDENTITY_MATCH" || strings.TrimSpace(found.NewHost) == "" {
+	if ctx.Err() != nil || err != nil || found == nil || found.Status != "IDENTITY_MATCH" || strings.TrimSpace(found.NewHost) == "" {
 		return CommandResult{}, nil, false
 	}
 	newPort := found.NewPort
@@ -332,6 +342,9 @@ func (s *SSHTransport) attemptRecovery(
 		}
 	}
 
+	if ctx.Err() != nil {
+		return CommandResult{}, nil, false
+	}
 	target.Host = found.NewHost
 	target.Port = newPort
 	result, retryErr := s.runCommand(ctx, target, command, options, false)
