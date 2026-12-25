@@ -643,3 +643,38 @@ func TestMaintenanceShowsClientRegistryWithoutClaimingExternalAccess(t *testing.
 		t.Fatalf("required inventory failure was not rendered: status=%d", rec.Code)
 	}
 }
+
+func TestSystemStorageObservationRendersUnknownSeparatelyFromZero(t *testing.T) {
+	srv, store := setupTestAdminServer(t)
+	observation, err := srv.cfg.Core.ApplianceSnapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, lang := range []string{"en", "es", "pt"} {
+		if err := store.SetSetting(context.Background(), "admin_language", lang); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name    string
+			storage map[string]any
+			want    string
+		}{
+			{"unknown", map[string]any{"available": false, "root_total_gb": nil, "root_free_gb": nil}, translateAdmin(lang, "Unknown")},
+			{"full", map[string]any{"available": true, "root_total_gb": 2.0, "root_free_gb": 0.0, "root_free_bytes": uint64(0)}, "0 " + translateAdmin(lang, "GiB free /") + " 2 " + translateAdmin(lang, "GiB total")},
+			{"normal", map[string]any{"available": true, "root_total_gb": 2.0, "root_free_gb": 1.0}, "1 " + translateAdmin(lang, "GiB free /") + " 2 " + translateAdmin(lang, "GiB total")},
+			{"small-rounded", map[string]any{"available": true, "root_total_gb": 0.0, "root_free_gb": 0.0, "root_free_bytes": uint64(204800)}, "&lt;0.01 " + translateAdmin(lang, "GiB free /") + " &lt;0.01 " + translateAdmin(lang, "GiB total")},
+			{"small-full", map[string]any{"available": true, "root_total_gb": 0.0, "root_free_gb": 0.0, "root_free_bytes": uint64(0)}, "0 " + translateAdmin(lang, "GiB free /") + " &lt;0.01 " + translateAdmin(lang, "GiB total")},
+		} {
+			t.Run(lang+"/"+tc.name, func(t *testing.T) {
+				observation["storage"] = tc.storage
+				rec := httptest.NewRecorder()
+				srv.render(rec, adminTestRequest(http.MethodGet, "/system"), "system.html", pongo2.Context{"observation": observation, "bootstrap_state": "Admin configured; bootstrap token absent"})
+				_, row, found := strings.Cut(rec.Body.String(), translateAdmin(lang, "Root Disk Space")+"</span>")
+				row, _, _ = strings.Cut(row, "</div>")
+				if rec.Code != http.StatusOK || !found || !strings.Contains(row, ">"+tc.want+"</span>") {
+					t.Fatalf("status=%d row=%q want=%q", rec.Code, row, tc.want)
+				}
+			})
+		}
+	}
+}

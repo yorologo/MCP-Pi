@@ -429,16 +429,7 @@ func (c *Core) GatewayDoctor(ctx context.Context, requestID string, opts DoctorO
 		Message: integMsg, Severity: "error", Required: true,
 	})
 
-	disk := getDiskInfo("/")
-	diskPassed := true
-	diskMsg := fmt.Sprintf("Root storage available: %v GB free (%.1f%% used)", disk["root_free_gb"], disk["root_used_pct"])
-	if free, ok := disk["root_free_gb"].(float64); ok && free < 0.5 {
-		diskPassed = false
-		diskMsg = fmt.Sprintf("Low root disk space: %v GB free", free)
-	}
-	checks = append(checks, DoctorCheck{
-		Name: "Storage Space", Passed: diskPassed, Message: diskMsg, Severity: "warning", Required: false,
-	})
+	checks = append(checks, diskResourceCheck(getDiskInfo("/")))
 
 	checks = append(checks, memoryResourceCheck(getMemoryInfo()))
 
@@ -1175,12 +1166,19 @@ func readZRAMStats(dir string) zramStats {
 
 func getDiskInfo(path string) map[string]any {
 	var stat syscall.Statfs_t
-	if err := syscall.Statfs(path, &stat); err != nil {
+	err := syscall.Statfs(path, &stat)
+	return diskInfoFromStat(stat, err)
+}
+
+func diskInfoFromStat(stat syscall.Statfs_t, err error) map[string]any {
+	if err != nil || stat.Bsize <= 0 || stat.Blocks == 0 || stat.Bavail > stat.Blocks || stat.Blocks > math.MaxUint64/uint64(stat.Bsize) {
 		return map[string]any{
-			"root_total_gb": 0.0,
-			"root_used_gb":  0.0,
-			"root_free_gb":  0.0,
-			"root_used_pct": 0.0,
+			"available":       false,
+			"root_total_gb":   nil,
+			"root_used_gb":    nil,
+			"root_free_gb":    nil,
+			"root_used_pct":   nil,
+			"root_free_bytes": nil,
 		}
 	}
 	bsize := uint64(stat.Bsize)
@@ -1192,17 +1190,30 @@ func getDiskInfo(path string) map[string]any {
 	totalGB := round2(float64(totalBytes) / gb)
 	freeGB := round2(float64(freeBytes) / gb)
 	usedGB := round2(float64(usedBytes) / gb)
-	pct := 0.0
-	if totalBytes > 0 {
-		pct = round1((float64(usedBytes) / float64(totalBytes)) * 100.0)
-	}
+	pct := round1((float64(usedBytes) / float64(totalBytes)) * 100.0)
 
 	return map[string]any{
-		"root_total_gb": totalGB,
-		"root_used_gb":  usedGB,
-		"root_free_gb":  freeGB,
-		"root_used_pct": pct,
+		"available":       true,
+		"root_free_bytes": freeBytes,
+		"root_total_gb":   totalGB,
+		"root_used_gb":    usedGB,
+		"root_free_gb":    freeGB,
+		"root_used_pct":   pct,
 	}
+}
+
+func diskResourceCheck(disk map[string]any) DoctorCheck {
+	check := DoctorCheck{Name: "Storage Space", Severity: "warning", Required: false}
+	free, ok := disk["root_free_bytes"].(uint64)
+	if disk["available"] != true || !ok {
+		check.Message = "Root storage observation unavailable"
+	} else if free < 512*1024*1024 {
+		check.Message = fmt.Sprintf("Low root disk space: %d MiB available (minimum 512 MiB)", free/(1024*1024))
+	} else {
+		check.Passed = true
+		check.Message = fmt.Sprintf("Root storage available: %v GiB free (%.1f%% unavailable to unprivileged users)", disk["root_free_gb"], disk["root_used_pct"])
+	}
+	return check
 }
 
 func getTemperature(path string) any {

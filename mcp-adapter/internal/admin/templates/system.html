@@ -150,7 +150,7 @@
         </div>
         <div class="flex flex-col gap-1 py-2.5 sm:flex-row sm:justify-between">
           <span class="text-slate-400">{{ tr("Root Disk Space") }}</span>
-          <span class="font-mono text-slate-200">{% if observation.storage.root_total_gb %}{{ observation.storage.root_free_gb }} {{ tr("GiB free /") }} {{ observation.storage.root_total_gb }} {{ tr("GiB total") }}{% else %}{{ tr("Unknown") }}{% endif %}</span>
+          <span class="font-mono text-slate-200">{% if observation.storage.available %}{% if observation.storage.root_free_gb == 0 and observation.storage.root_free_bytes > 0 %}&lt;0.01{% else %}{{ observation.storage.root_free_gb }}{% endif %} {{ tr("GiB free /") }} {% if observation.storage.root_total_gb == 0 %}&lt;0.01{% else %}{{ observation.storage.root_total_gb }}{% endif %} {{ tr("GiB total") }}{% else %}{{ tr("Unknown") }}{% endif %}</span>
         </div>
       </div>
     </div>

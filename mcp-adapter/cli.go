@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -357,17 +358,25 @@ func cmdMaintenance(args []string) int {
 	fmt.Printf("[INFO] Phase timings (ms) : %v\n", r["phase_timings_ms"])
 	fmt.Printf("[INFO] Security Updates   : %v\n", r["security_updates"])
 	if resInfo, ok := r["resources"].(map[string]any); ok {
-		fmt.Printf("[OK] Rootfs Free Space    : %v GB\n", resInfo["disk_free_gb"])
-		if resInfo["memory_available_mb"] == nil {
-			fmt.Println("[WARN] Available Memory   : Unknown")
-		} else {
-			fmt.Printf("[INFO] Available Memory   : %v MB\n", resInfo["memory_available_mb"])
-		}
+		printMaintenanceResources(os.Stdout, resInfo)
 	}
 	fmt.Println("==================================================")
 	fmt.Println("STATUS: MAINTENANCE COMPLETED SUCCESSFULLY")
 	fmt.Println("==================================================")
 	return 0
+}
+
+func printMaintenanceResources(w io.Writer, resInfo map[string]any) {
+	if resInfo["disk_free_gb"] == nil {
+		fmt.Fprintln(w, "[WARN] Rootfs Free Space  : Unknown")
+	} else {
+		fmt.Fprintf(w, "[INFO] Rootfs Free Space  : %v GiB\n", resInfo["disk_free_gb"])
+	}
+	if resInfo["memory_available_mb"] == nil {
+		fmt.Fprintln(w, "[WARN] Available Memory   : Unknown")
+	} else {
+		fmt.Fprintf(w, "[INFO] Available Memory   : %v MB\n", resInfo["memory_available_mb"])
+	}
 }
 
 func cmdBackup(args []string) int {

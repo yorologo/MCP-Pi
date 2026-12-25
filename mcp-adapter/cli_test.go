@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"mcp-gateway-adapter/internal/admin"
@@ -406,5 +408,25 @@ func TestCLISetupCheckReportsActualEnabledAdminWithoutMutation(t *testing.T) {
 	}
 	if _, err := os.Stat(missing); !os.IsNotExist(err) {
 		t.Fatalf("unexpected registry creation: %v", err)
+	}
+}
+
+func TestMaintenanceResourceReport(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		free any
+		want string
+	}{
+		{"unknown", nil, "[WARN] Rootfs Free Space  : Unknown"},
+		{"zero", 0.0, "[INFO] Rootfs Free Space  : 0 GiB"},
+		{"normal", 1.25, "[INFO] Rootfs Free Space  : 1.25 GiB"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			printMaintenanceResources(&out, map[string]any{"disk_free_gb": tc.free, "memory_available_mb": nil})
+			if !strings.Contains(out.String(), tc.want+"\n") || !strings.Contains(out.String(), "[WARN] Available Memory   : Unknown") {
+				t.Fatalf("output=%q", out.String())
+			}
+		})
 	}
 }
