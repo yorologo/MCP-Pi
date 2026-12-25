@@ -480,3 +480,35 @@ func TestWebBootstrapAuditFailureAndResidualTokenStatus(t *testing.T) {
 		t.Fatal("residual token reopened bootstrap")
 	}
 }
+
+func TestActivityRecoversOutOfRangeFilteredPage(t *testing.T) {
+	srv, store := setupTestAdminServer(t)
+	ctx := context.Background()
+	for i := 1; i <= 26; i++ {
+		if _, err := store.DB().ExecContext(ctx, `INSERT INTO activity(timestamp,actor,action,success,detail) VALUES (?,?,?,?,?)`, fmt.Sprintf("2026-09-27 04:%02d:00", i), "fixture-pagination", fmt.Sprintf("PAGINATION_ROW_%02d", i), 1, "fixture"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, url, page, mustContain, mustNotContain string
+		status                                       int
+	}{
+		{"stale-filtered", "/activity?actor=fixture-pagination&page=999999", "Page 2 of 2", "PAGINATION_ROW_01", "No activity matches the current filters.", http.StatusOK},
+		{"valid-last", "/activity?actor=fixture-pagination&page=2", "Page 2 of 2", "PAGINATION_ROW_01", "PAGINATION_ROW_26", http.StatusOK},
+		{"valid-first", "/activity?actor=fixture-pagination&page=1", "Page 1 of 2", "PAGINATION_ROW_26", "PAGINATION_ROW_01", http.StatusOK},
+		{"empty-filter", "/activity?actor=fixture-absent&page=50", "Page 1 of 1", "No activity matches the current filters.", "PAGINATION_ROW_01", http.StatusOK},
+		{"hard-cap", "/activity?page=1000001", "", "Page number out of range.", "", http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			srv.handleActivity(rec, adminTestRequest(http.MethodGet, tc.url))
+			body := rec.Body.String()
+			if rec.Code != tc.status || !strings.Contains(body, tc.page) || !strings.Contains(body, tc.mustContain) || (tc.mustNotContain != "" && strings.Contains(body, tc.mustNotContain)) {
+				t.Fatalf("unexpected activity response: status=%d page=%q required=%q forbidden=%q", rec.Code, tc.page, tc.mustContain, tc.mustNotContain)
+			}
+			if tc.name == "stale-filtered" && (!strings.Contains(body, `/activity?actor=fixture-pagination&amp;page=1`) || strings.Contains(body, `/activity?actor=fixture-pagination&amp;page=999998`)) {
+				t.Fatal("previous link did not recover to correct filtered page")
+			}
+		})
+	}
+}

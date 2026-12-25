@@ -116,6 +116,12 @@ try {
   await waitFor("/maintenance/verify-backup","h2.text-emerald-300","en");
   assert.match(await evaluate("document.body.innerText"),/SQLite integrity verified/);
   console.log("ADMIN_OPERATOR_JOURNEY_PASS");
+  // A stale filtered bookmark must show a real page, not "page 50 of 1".
+  await call("Page.navigate",{url:origin+"/activity?actor=fixture-no-matching-actor&page=50"});
+  await waitFor("/activity","#activity-results","en");
+  assert.match(await evaluate('document.querySelector("#activity-results > p").innerText'),/Page 1 of 1.*0 matching entries/);
+  assert.equal(await evaluate('document.querySelector("#activity-actor").value'),"fixture-no-matching-actor");
+  console.log("ADMIN_ACTIVITY_PAGINATION_PASS");
   let layouts=0;
   for(const lang of ["en","es","pt"]){
     await navigate("/settings","#admin-language");

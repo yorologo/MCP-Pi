@@ -10,6 +10,7 @@ All notable user-visible changes are documented here. Immutable Git tags/GitHub 
 - Keep structured mutation path probes metadata-only to avoid transferring unused file contents and rejecting large or binary files during path verification.
 - Fail closed on invalid or contradictory mutation path metadata and propagate file hashing failures.
 - Preserve empty size fields in Windows directory listings, including a final directory or directory symlink.
+- Recover stale Activity pagination after filters or retention reduce the number of available pages.
 - Require Go 1.27.5 or newer for builds to incorporate the December 2026 standard-library security fixes.
 
 ## 1.7.0

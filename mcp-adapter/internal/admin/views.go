@@ -2542,7 +2542,6 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
 		page = 1
 	}
 	limit := 25
-	offset := (page - 1) * limit
 
 	loc, timezoneName, err := loadAdminLocation(ctx, s.cfg.Store)
 	if err != nil {
@@ -2604,8 +2603,11 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		totalPages = max(1, int(math.Ceil(float64(total)/float64(limit))))
+		// A bookmarked page may no longer exist after filters or retention change.
+		page = min(page, totalPages)
 	}
 
+	offset := (page - 1) * limit
 	items, err := s.cfg.Store.ListActivity(ctx, limit, offset, filter)
 	if err != nil {
 		http.Error(w, "Failed to load activity.", http.StatusInternalServerError)
