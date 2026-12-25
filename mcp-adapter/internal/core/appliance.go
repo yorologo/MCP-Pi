@@ -3,6 +3,7 @@ package core
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -188,16 +189,68 @@ func (c *Core) ApplianceSnapshot(ctx context.Context) (map[string]any, error) {
 	return res, nil
 }
 
-func (c *Core) GatewayBackup(ctx context.Context, requestID, actor, destPath string) Response {
+func lifecycleRequestID(requestID string) string {
+	if requestID == "" {
+		return "req-" + rand.Text()
+	}
+	return requestID
+}
+
+// Lifecycle operations must retain a terminal record even if the request is
+// cancelled after its durable intent. The detached budget is local audit only.
+func (c *Core) finishLifecycleAudit(ctx context.Context, actor, action string, detail map[string]any, bytes *int64, response Response, started time.Time) error {
+	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	durMS := durationMS(started)
+	var code *string
+	if !response.OK {
+		value := "INTERNAL_ERROR"
+		if response.Error != nil {
+			value = nonEmpty(response.Error.Code, value)
+		}
+		code = &value
+	}
+	return c.store.RecordActivity(auditCtx, registry.Activity{
+		Actor: nonEmpty(actor, "mcp-local"), Action: action, DurationMS: &durMS,
+		Success: response.OK, ErrorCode: code, BytesTransferred: bytes, Detail: mustJSON(detail),
+	})
+}
+
+func lifecycleAuditFailure(response Response, message string, started time.Time) Response {
+	result, ok := response.Result.(map[string]any)
+	if !ok {
+		result = map[string]any{}
+	}
+	if response.Error != nil {
+		result["operation_error_code"] = response.Error.Code
+	}
+	return errorResponseWithResult(response.Tool, "AUDIT_UNAVAILABLE", message, result, response.RequestID, "", "", started)
+}
+
+func (c *Core) GatewayBackup(ctx context.Context, requestID, actor, destPath string) (response Response) {
 	started := time.Now()
+	requestID = lifecycleRequestID(requestID)
 	if blocked := c.operationalGate(ctx, "gateway_backup", requestID, "", ""); blocked != nil {
 		return responseFromMap(blocked)
 	}
 
-	if err := c.recordAuditRequired(ctx, actor, "REGISTRY_BACKUP_ATTEMPT", "", "", map[string]any{}, started); err != nil {
+	detail := map[string]any{"request_id": requestID}
+	if err := c.recordAuditRequired(ctx, actor, "REGISTRY_BACKUP_ATTEMPT", "", "", detail, started); err != nil {
 		return errorResponse("gateway_backup", "AUDIT_UNAVAILABLE", "Audit sink is unavailable for a critical operation", requestID, "", "", started)
 	}
 
+	var size *int64
+	defer func() {
+		if err := c.finishLifecycleAudit(ctx, actor, "REGISTRY_BACKUP", detail, size, response, started); err != nil {
+			message := "Backup outcome audit could not be persisted. Verify the destination before retrying."
+			if response.OK {
+				response.Result.(map[string]any)["backup_created"] = true
+				message = "Backup was created and verified, but final audit evidence could not be persisted"
+			}
+			response = lifecycleAuditFailure(response, message, started)
+		}
+		response.DurationMS = durationMS(started)
+	}()
 	if strings.TrimSpace(destPath) == "" {
 		backupDir := c.backupDir()
 		destPath = filepath.Join(backupDir, fmt.Sprintf("gateway_backup_%s.db", time.Now().UTC().Format("20060102_150405.000000000")))
@@ -221,24 +274,11 @@ func (c *Core) GatewayBackup(ctx context.Context, requestID, actor, destPath str
 		"integrity":      info.Integrity,
 		"created_at":     time.Now().UTC().Format(time.RFC3339),
 	}
-	size := info.SizeBytes
-	durMS := time.Since(started).Milliseconds()
-	if err := c.store.RecordActivity(ctx, registry.Activity{
-		Actor:            nonEmpty(actor, "mcp-local"),
-		Action:           "REGISTRY_BACKUP",
-		DurationMS:       &durMS,
-		Success:          true,
-		BytesTransferred: &size,
-		Detail:           mustJSON(map[string]any{"backup_path": destPath, "sha256": info.SHA256, "schema_version": info.SchemaVersion}),
-	}); err != nil {
-		res["backup_created"] = true
-		return errorResponseWithResult(
-			"gateway_backup",
-			"AUDIT_UNAVAILABLE",
-			"Backup was created and verified, but final audit evidence could not be persisted",
-			res, requestID, "", "", started,
-		)
-	}
+	size = &info.SizeBytes
+	detail["backup_path"] = destPath
+	detail["sha256"] = info.SHA256
+	detail["schema_version"] = info.SchemaVersion
+
 	return successResponse("gateway_backup", res, requestID, "", "", started)
 }
 
@@ -724,8 +764,9 @@ func summarizeDoctorChecks(checks []DoctorCheck) (passed, failed, warnings int) 
 	return passed, failed, warnings
 }
 
-func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) Response {
+func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) (response Response) {
 	started := time.Now()
+	requestID = lifecycleRequestID(requestID)
 	phases := map[string]int64{}
 	if blocked := c.operationalGate(ctx, "gateway_maintenance", requestID, "", ""); blocked != nil {
 		return responseFromMap(blocked)
@@ -735,9 +776,24 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 		return errorResponse("gateway_maintenance", "MAINTENANCE_LOCK_FAILED", err.Error(), requestID, "", "", started)
 	}
 	defer unlock()
-	if err := c.recordAuditRequired(ctx, actor, "MAINTENANCE_ATTEMPT", "", "", map[string]any{}, started); err != nil {
+	if err := c.recordAuditRequired(ctx, actor, "MAINTENANCE_ATTEMPT", "", "", map[string]any{"request_id": requestID}, started); err != nil {
 		return errorResponse("gateway_maintenance", "AUDIT_UNAVAILABLE", "Audit sink is unavailable for a critical operation", requestID, "", "", started)
 	}
+
+	detail := map[string]any{"request_id": requestID, "phase_timings_ms": phases}
+	defer func() {
+		if err := c.finishLifecycleAudit(ctx, actor, "MAINTENANCE_RUN", detail, nil, response, started); err != nil {
+			message := "Maintenance outcome audit could not be persisted. Verify current state before retrying."
+			if response.OK {
+				res := response.Result.(map[string]any)
+				res["maintenance_complete"] = false
+				res["message"] = "Maintenance operations executed but final audit evidence is missing"
+				message = "Maintenance operations executed but final audit evidence could not be persisted"
+			}
+			response = lifecycleAuditFailure(response, message, started)
+		}
+		response.DurationMS = durationMS(started)
+	}()
 
 	cutoff, err := c.store.ActivityHighWatermark(ctx)
 	if err != nil {
@@ -747,12 +803,24 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 	bakResp := c.GatewayBackup(ctx, requestID, actor, "")
 	phases["backup"] = durationMS(phaseStarted)
 	if !bakResp.OK {
-		return errorResponse("gateway_maintenance", "BACKUP_FAILED", "Maintenance backup failed: "+bakResp.Error.Message, requestID, "", "", started)
+		detail["backup_error_code"] = bakResp.Error.Code
+		message := "Maintenance backup failed: " + bakResp.Error.Message
+		// A verified backup may exist even though its final audit failed.
+		// Preserve the evidence, but never proceed to rotation or retention.
+		if result, ok := bakResp.Result.(map[string]any); ok && result["backup_created"] == true {
+			detail["backup_sha256"] = result["sha256"]
+			return errorResponseWithResult("gateway_maintenance", "BACKUP_FAILED", message, map[string]any{
+				"backup_created": result["backup_path"], "backup_sha256": result["sha256"],
+				"backup_size_bytes": result["size_bytes"], "maintenance_complete": false, "phase_timings_ms": phases,
+			}, requestID, "", "", started)
+		}
+		return errorResponse("gateway_maintenance", "BACKUP_FAILED", message, requestID, "", "", started)
 	}
 	bakResult, _ := bakResp.Result.(map[string]any)
 	bakPath, _ := bakResult["backup_path"].(string)
 	bakSize, _ := bakResult["size_bytes"].(int64)
 	bakHash, _ := bakResult["sha256"].(string)
+	detail["backup_sha256"] = bakHash
 	phaseStarted = time.Now()
 	snapshot, err := registry.OpenReadOnlyStore(ctx, bakPath)
 	if err != nil {
@@ -795,11 +863,13 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 			keep = 5
 		}
 		pruned, err := pruneManagedBackups(files, keep, protectedRollbackBackup, bakPath)
+		prunedCount += pruned
+		detail["pruned"] = prunedCount
 		if err != nil {
 			return errorResponse("gateway_maintenance", "BACKUP_PRUNE_FAILED", "Failed to prune old backup: "+err.Error(), requestID, "", "", started)
 		}
-		prunedCount += pruned
 	}
+	detail["pruned"] = prunedCount
 
 	// Doctor already performs the required live Registry integrity check.
 	// Reuse its explicit evidence instead of scanning the same database twice.
@@ -819,6 +889,7 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 		return errorResponse("gateway_maintenance", "DOCTOR_FAILED", "Doctor execution failed", requestID, "", "", started)
 	}
 	docStatus, _ := docResult["status"].(string)
+	detail["doctor_status"] = docStatus
 	if docStatus == "" || docStatus == "ERROR" {
 		return errorResponse("gateway_maintenance", "DOCTOR_FAILED", "Doctor reported "+nonEmpty(docStatus, "UNKNOWN"), requestID, "", "", started)
 	}
@@ -834,6 +905,7 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 	phaseStarted = time.Now()
 	activityPruned, err := c.store.PruneBackedUpActivity(pruneCtx, cutoff, nonEmpty(actor, "mcp-local"), bakHash)
 	phases["retention"] = durationMS(phaseStarted)
+	detail["pruned_activity_count"] = activityPruned
 	if err != nil {
 		// Each committed batch already contains its required audit event.
 		// Preserve its progress and backup identity without claiming completion.
@@ -864,16 +936,6 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 		"completed_at": time.Now().UTC().Format(time.RFC3339),
 	}
 
-	if err := c.recordAuditRequired(ctx, actor, "MAINTENANCE_RUN", "", "", map[string]any{
-		"doctor_status":         docStatus,
-		"pruned":                prunedCount,
-		"pruned_activity_count": activityPruned,
-		"phase_timings_ms":      phases,
-	}, started); err != nil {
-		res["maintenance_complete"] = false
-		res["message"] = "Maintenance operations executed but final audit evidence is missing"
-		return errorResponseWithResult("gateway_maintenance", "AUDIT_UNAVAILABLE", "Maintenance operations executed but final audit evidence could not be persisted", res, requestID, "", "", started)
-	}
 	return successResponse("gateway_maintenance", res, requestID, "", "", started)
 }
 

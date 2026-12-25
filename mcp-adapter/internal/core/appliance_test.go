@@ -688,8 +688,16 @@ func TestMaintenanceReturnsAuditedPartialProgress(t *testing.T) {
 	if err := c.store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM activity WHERE action='seed'").Scan(&count); err != nil || count != 1500 {
 		t.Fatalf("remaining=%d err=%v", count, err)
 	}
-	if err := c.store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM activity WHERE action='MAINTENANCE_RUN'").Scan(&count); err != nil || count != 0 {
+	if err := c.store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM activity WHERE action='MAINTENANCE_RUN' AND success=1").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("unexpected final success=%d err=%v", count, err)
+	}
+	var raw string
+	if err := c.store.DB().QueryRowContext(ctx, "SELECT detail FROM activity WHERE action='MAINTENANCE_RUN' AND success=0 AND error_code='ACTIVITY_RETENTION_FAILED'").Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var detail map[string]any
+	if err := json.Unmarshal([]byte(raw), &detail); err != nil || detail["request_id"] != "partial-test" || detail["pruned_activity_count"] != float64(1000) || detail["backup_sha256"] != info.SHA256 {
+		t.Fatalf("missing failed terminal progress: %s %v", raw, err)
 	}
 }
 

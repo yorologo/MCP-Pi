@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -240,6 +241,22 @@ func TestMaintenanceBackupUsesAuthenticatedAdminActor(t *testing.T) {
 	}
 	if len(items) == 0 || !items[0].Success {
 		t.Fatalf("expected successful backup audited as authenticated admin actor, got %+v", items)
+	}
+	var outcome struct {
+		RequestID string `json:"request_id"`
+	}
+	if err := json.Unmarshal([]byte(items[0].Detail), &outcome); err != nil || outcome.RequestID == "" {
+		t.Fatalf("missing generated request ID: %+v %v", outcome, err)
+	}
+	attempts, err := store.ListActivity(context.Background(), 20, 0, registry.ActivityFilter{Actor: "operator", Action: "REGISTRY_BACKUP_ATTEMPT"})
+	if err != nil || len(attempts) != 1 || !attempts[0].Success {
+		t.Fatalf("missing attempt: %+v %v", attempts, err)
+	}
+	var attempt struct {
+		RequestID string `json:"request_id"`
+	}
+	if err := json.Unmarshal([]byte(attempts[0].Detail), &attempt); err != nil || attempt.RequestID != outcome.RequestID {
+		t.Fatalf("wrong correlation: %+v %v", attempt, err)
 	}
 }
 
