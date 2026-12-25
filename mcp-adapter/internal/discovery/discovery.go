@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -160,6 +161,8 @@ func validateKnownHostsName(value string) (string, error) {
 	return value, nil
 }
 
+var errNoHostKeys = errors.New("the Target returned no host keys")
+
 var errMarkedKnownHostsRule = errors.New("Target has a marked known_hosts rule; direct pin management requires operator review")
 
 // GetCanonicalKeys returns the direct pinned host keys matching targetID or alias from known_hosts.
@@ -255,17 +258,36 @@ func (d *TargetDiscovery) GetRemoteHostKeys(host string, port int, timeout time.
 	)
 
 	out, err := cmd.Output()
-	if err != nil && len(out) == 0 {
-		return nil, err
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("SSH host-key scan did not complete: %w", ctx.Err())
 	}
-
-	var keys []*HostKeyEntry
-	scanner := bufio.NewScanner(strings.NewReader(string(out)))
-	for scanner.Scan() {
-		entry := ParseKnownHostsLine(scanner.Text())
-		if entry != nil {
-			keys = append(keys, entry)
+	if err != nil {
+		// ssh-keyscan exits 1 when no keys were obtained. Only a no-output
+		// no-result exit is treated as absence; any partial output is unusable.
+		var exit *exec.ExitError
+		if len(out) == 0 && errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return nil, errNoHostKeys
 		}
+		return nil, fmt.Errorf("SSH host-key scan failed: %w", err)
+	}
+	var keys []*HostKeyEntry
+	scanner := bufio.NewScanner(bytes.NewReader(out))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		entry := ParseKnownHostsLine(line)
+		if entry == nil || entry.Marker != "" {
+			return nil, errors.New("SSH host-key scan returned an invalid record")
+		}
+		keys = append(keys, entry)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("SSH host-key scan output incomplete: %w", err)
+	}
+	if len(keys) == 0 {
+		return nil, errNoHostKeys
 	}
 	return keys, nil
 }
@@ -298,7 +320,10 @@ func (d *TargetDiscovery) InspectTargetIdentity(target TargetConfig) (*TargetIde
 		return nil, err
 	}
 
-	presentedKeys, _ := d.GetRemoteHostKeys(host, port, 2*time.Second)
+	presentedKeys, err := d.GetRemoteHostKeys(host, port, 2*time.Second)
+	if err != nil && !errors.Is(err, errNoHostKeys) {
+		return nil, err
+	}
 
 	trustedFPMap := make(map[string]bool)
 	for _, k := range trusted {
@@ -489,7 +514,10 @@ func (d *TargetDiscovery) TrustPresentedKey(target TargetConfig, expectedFP stri
 		return nil, errors.New("target endpoint is incomplete or invalid")
 	}
 	presentedKeys, err := d.GetRemoteHostKeys(host, port, 2*time.Second)
-	if err != nil || len(presentedKeys) == 0 {
+	if err != nil && !errors.Is(err, errNoHostKeys) {
+		return nil, err
+	}
+	if len(presentedKeys) == 0 {
 		return nil, errors.New("the Target is unreachable or returned no host keys")
 	}
 
@@ -595,6 +623,8 @@ func (d *TargetDiscovery) FindMovedTarget(target TargetConfig) (*DiscoveryResult
 		}
 	}
 
+	// A failed fresh scan must never renew an earlier successful endpoint.
+	delete(d.lastResult, cacheKey)
 	d.lastAttempt[cacheKey] = time.Now()
 	result, err := d.findMovedTarget(target, GetKernelNeighbors(), ProbePort, d.GetRemoteHostKeys)
 	if err != nil {
@@ -670,7 +700,10 @@ func (d *TargetDiscovery) findMovedTarget(
 		}
 		keys, err := scan(candidate, port, time.Second)
 		if err != nil {
-			continue
+			if errors.Is(err, errNoHostKeys) && len(keys) == 0 {
+				continue
+			}
+			return nil, fmt.Errorf("neighbor SSH identity scan incomplete: %w", err)
 		}
 		for _, key := range keys {
 			if _, ok := trustedFP[key.Fingerprint]; ok {
@@ -741,8 +774,11 @@ func (d *TargetDiscovery) findMovedTargetSubnets(
 	matches := make(map[string]string)
 	for _, subnet := range subnets {
 		keys, err := scan(subnet, port, 2*time.Second)
-		if err != nil && len(keys) == 0 {
-			continue
+		if err != nil {
+			if errors.Is(err, errNoHostKeys) && len(keys) == 0 {
+				continue
+			}
+			return nil, fmt.Errorf("subnet SSH identity scan incomplete: %w", err)
 		}
 		for _, key := range keys {
 			if _, ok := trustedFP[key.Fingerprint]; !ok {

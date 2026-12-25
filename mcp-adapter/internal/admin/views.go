@@ -808,7 +808,7 @@ func (s *Server) renderTargetEdit(w http.ResponseWriter, r *http.Request, formTa
 		s.renderStatus(w, r, "target_form.html", pongo2.Context{"target": formTarget, "is_edit": true, "section": "targets", "adb_prerequisites": adbPrerequisites(r.Context())}, status)
 		return true
 	}
-	sshIdent, _ := s.cfg.Discovery.InspectTargetIdentity(discovery.TargetConfig{
+	sshIdent, identErr := s.cfg.Discovery.InspectTargetIdentity(discovery.TargetConfig{
 		ID:       persistedTarget.ID,
 		Host:     persistedTarget.Host,
 		Port:     persistedTarget.Port,
@@ -817,6 +817,10 @@ func (s *Server) renderTargetEdit(w http.ResponseWriter, r *http.Request, formTa
 		Platform: persistedTarget.Platform,
 		Enabled:  persistedTarget.Enabled,
 	})
+	identityView := map[string]interface{}{"ok": sshIdent != nil, "result": sshIdent}
+	if identErr != nil {
+		identityView["error"] = map[string]string{"message": identErr.Error()}
+	}
 	approval, err := s.cfg.Store.GetPrivilegeApproval(r.Context(), persistedTarget.ID)
 	if s.failStoreRead(w, r, "load_target_privilege_approval", err) {
 		return false
@@ -836,13 +840,10 @@ func (s *Server) renderTargetEdit(w http.ResponseWriter, r *http.Request, formTa
 		adbStates = adbPrerequisites(r.Context())
 	}
 	s.renderStatus(w, r, "target_form.html", pongo2.Context{
-		"adb_prerequisites": adbStates,
-		"target":            formTarget,
-		"is_edit":           true,
-		"ssh_identity": map[string]interface{}{
-			"ok":     sshIdent != nil,
-			"result": sshIdent,
-		},
+		"adb_prerequisites":  adbStates,
+		"target":             formTarget,
+		"is_edit":            true,
+		"ssh_identity":       identityView,
 		"gateway_public_key": remote.NewSSHTransport().PublicKeySetup(persistedTarget.Platform),
 		"privilege_status":   privilegeStatus,
 		"privilege_scopes":   privScopes,

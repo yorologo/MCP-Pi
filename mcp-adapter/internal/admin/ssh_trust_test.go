@@ -35,6 +35,7 @@ func TestSSHTrustSeparatesLocalPinAndAuditFromReachability(t *testing.T) {
 		{"replacement-not-authorized", oldPin + other, fp, "", "", oldPin + other, 302, 1, 1, 1, false},
 		{"fingerprint-mismatch", other, oldFP, "", "", other, 302, 1, 1, 1, false},
 		{"unreachable-before-confirmation", other, fp, "", "", other, 302, 1, 1, 1, false},
+		{"partial-scan-rejected", other, fp, "", "", other, 302, 1, 1, 1, false},
 		{"intent-unavailable", other, fp, "", "trust_target_ssh_identity_attempt", other, 503, 0, 0, 0, false},
 		{"outcome-unavailable-after-pin", other, fp, "", "trust_target_ssh_identity", other + pin, 503, 1, 1, 0, false},
 		{"outcome-unavailable-after-rejection", other, oldFP, "", "trust_target_ssh_identity", other, 503, 1, 1, 0, false},
@@ -53,6 +54,9 @@ func TestSSHTrustSeparatesLocalPinAndAuditFromReachability(t *testing.T) {
 			shim := "#!/bin/sh\nif [ -e '" + probe + "' ]; then printf x >> '" + probe + "'; exit 1; fi\nprintf x >> '" + probe + "'\nprintf '%s\\n' 'fixture.test ssh-ed25519 " + key + "'\n"
 			if tc.name == "unreachable-before-confirmation" {
 				shim = "#!/bin/sh\nprintf x >> '" + probe + "'\nexit 1\n"
+			}
+			if tc.name == "partial-scan-rejected" {
+				shim += "exit 2\n"
 			}
 			if err := os.WriteFile(filepath.Join(dir, "ssh-keyscan"), []byte(shim), 0700); err != nil {
 				t.Fatal(err)
@@ -138,6 +142,24 @@ func TestSSHTrustSeparatesLocalPinAndAuditFromReachability(t *testing.T) {
 				}
 			} else if session.Flashes[0].Category != "danger" {
 				t.Errorf("incorrect failure: %+v", session.Flashes)
+			}
+			if tc.name == "partial-scan-rejected" {
+				if !strings.Contains(session.Flashes[0].Message, "SSH host-key scan failed") {
+					t.Errorf("partial scan reason absent: %+v", session.Flashes)
+				}
+				// A fresh edit page must show the scan failure, not an untrusted
+				// fingerprint that could be confirmed from partial output.
+				if err := os.Remove(probe); err != nil {
+					t.Fatal(err)
+				}
+				req := httptest.NewRequest(http.MethodGet, "/targets/test-target/edit", nil)
+				req.Host = "127.0.0.1:8080"
+				req.AddCookie(&http.Cookie{Name: DefaultSessionCookie, Value: cookie.Value})
+				page := httptest.NewRecorder()
+				srv.Handler().ServeHTTP(page, req)
+				if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "SSH identity inspection is unavailable") || !strings.Contains(page.Body.String(), "SSH host-key scan failed") || strings.Contains(page.Body.String(), fp) {
+					t.Errorf("edit page did not expose incomplete identity scan correctly: status=%d", page.Code)
+				}
 			}
 		})
 	}
