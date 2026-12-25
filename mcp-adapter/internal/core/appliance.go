@@ -142,8 +142,8 @@ func (c *Core) ApplianceSnapshot(ctx context.Context) (map[string]any, error) {
 	// accumulating latency. Unknown observations must remain unknown.
 	probeCtx, cancelProbes := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelProbes()
-	uptimeSec := getUptimeSeconds()
-	load1, load5, load15 := getCPULoad()
+	uptimeSec := getUptimeSeconds("/proc/uptime")
+	cpuLoad := getCPULoad("/proc/loadavg")
 	mem := getMemoryInfo()
 	zram := readZRAMStats("/sys/block/zram0")
 	zramUsedMB := 0
@@ -151,7 +151,7 @@ func (c *Core) ApplianceSnapshot(ctx context.Context) (map[string]any, error) {
 		zramUsedMB = int(min(zram.AllocatedBytes/(1024*1024), uint64(2147483647)))
 	}
 	storage := getDiskInfo("/")
-	tempC := getTemperature()
+	tempC := getTemperature("/sys/class/thermal/thermal_zone0/temp")
 	throttled := getThrottled(probeCtx)
 	services := getServiceStates(probeCtx, ApplianceObservedServiceUnits())
 	deployment := loadDeploymentProvenance(probeCtx)
@@ -163,15 +163,11 @@ func (c *Core) ApplianceSnapshot(ctx context.Context) (map[string]any, error) {
 	}
 
 	res := map[string]any{
-		"gateway_status":  "ok",
-		"gateway_version": c.config.GatewayVersion,
-		"architecture":    runtime.GOARCH,
-		"uptime_seconds":  uptimeSec,
-		"cpu_load": map[string]any{
-			"1m":  round2(load1),
-			"5m":  round2(load5),
-			"15m": round2(load15),
-		},
+		"gateway_status":               "ok",
+		"gateway_version":              c.config.GatewayVersion,
+		"architecture":                 runtime.GOARCH,
+		"uptime_seconds":               uptimeSec,
+		"cpu_load":                     cpuLoad,
 		"memory":                       mem,
 		"zram_used_mb":                 zramUsedMB,
 		"zram":                         zram,
@@ -1017,33 +1013,51 @@ func (c *Core) GatewayReboot(ctx context.Context, requestID, actor string, confi
 	}, requestID, "", "", started)
 }
 
-func getUptimeSeconds() int {
-	data, err := os.ReadFile("/proc/uptime")
+func getUptimeSeconds(path string) any {
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return 0
+		return nil
 	}
 	fields := strings.Fields(string(data))
-	if len(fields) > 0 {
-		if val, err := strconv.ParseFloat(fields[0], 64); err == nil {
-			return int(val)
-		}
+	if len(fields) == 0 {
+		return nil
 	}
-	return 0
+	val, err := strconv.ParseFloat(fields[0], 64)
+	if err != nil || !finiteObservation(val) || val < 0 || val >= float64(math.MaxInt64) {
+		return nil
+	}
+	// Keep whole seconds without native-int overflow on ARMv6.
+	return int64(val)
 }
 
-func getCPULoad() (float64, float64, float64) {
-	data, err := os.ReadFile("/proc/loadavg")
+func finiteObservation(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+func getCPULoad(path string) map[string]any {
+	out := map[string]any{"1m": nil, "5m": nil, "15m": nil}
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return 0, 0, 0
+		return out
 	}
 	fields := strings.Fields(string(data))
-	if len(fields) >= 3 {
-		l1, _ := strconv.ParseFloat(fields[0], 64)
-		l5, _ := strconv.ParseFloat(fields[1], 64)
-		l15, _ := strconv.ParseFloat(fields[2], 64)
-		return l1, l5, l15
+	if len(fields) < 3 {
+		return out
 	}
-	return 0, 0, 0
+	var values [3]float64
+	for i := range values {
+		v, err := strconv.ParseFloat(fields[i], 64)
+		if err != nil || !finiteObservation(v) || v < 0 {
+			return out
+		}
+		rounded := round2(v)
+		if !finiteObservation(rounded) {
+			return out
+		}
+		values[i] = rounded
+	}
+	out["1m"], out["5m"], out["15m"] = values[0], values[1], values[2]
+	return out
 }
 
 func memoryResourceCheck(mem map[string]any) DoctorCheck {
@@ -1189,13 +1203,13 @@ func getDiskInfo(path string) map[string]any {
 	}
 }
 
-func getTemperature() any {
-	data, err := os.ReadFile("/sys/class/thermal/thermal_zone0/temp")
+func getTemperature(path string) any {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil
 	}
 	val, err := strconv.ParseFloat(strings.TrimSpace(string(data)), 64)
-	if err != nil {
+	if err != nil || !finiteObservation(val) {
 		return nil
 	}
 	return round1(val / 1000.0)

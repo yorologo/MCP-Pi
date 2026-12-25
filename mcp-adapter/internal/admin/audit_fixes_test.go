@@ -570,3 +570,43 @@ func TestSystemMemoryObservationRendersUnknownSeparatelyFromZero(t *testing.T) {
 		}
 	}
 }
+
+func TestSystemScalarObservationsRenderUnknownSeparatelyFromZero(t *testing.T) {
+	srv, store := setupTestAdminServer(t)
+	observation, err := srv.cfg.Core.ApplianceSnapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, lang := range []string{"en", "es", "pt"} {
+		if err := store.SetSetting(context.Background(), "admin_language", lang); err != nil {
+			t.Fatal(err)
+		}
+		unknown := translateAdmin(lang, "Unknown")
+		for _, tc := range []struct {
+			name                           string
+			uptime, temp                   any
+			load                           map[string]any
+			wantUptime, wantLoad, wantTemp string
+		}{
+			{"unknown", nil, nil, map[string]any{"1m": nil, "5m": nil, "15m": nil}, unknown, unknown, unknown},
+			{"zero", 0, 0, map[string]any{"1m": 0, "5m": 0, "15m": 0}, "0", "0.00 / 0.00 / 0.00", "0.0"},
+			{"normal", 123, -2.5, map[string]any{"1m": 0.12, "5m": 1, "15m": 2}, "123", "0.12 / 1.00 / 2.00", "-2.5"},
+		} {
+			t.Run(lang+"/"+tc.name, func(t *testing.T) {
+				observation["uptime_seconds"] = tc.uptime
+				observation["cpu_load"] = tc.load
+				observation["temperature_c"] = tc.temp
+				rec := httptest.NewRecorder()
+				srv.render(rec, adminTestRequest(http.MethodGet, "/system"), "system.html", pongo2.Context{"observation": observation, "bootstrap_state": "Admin configured; bootstrap token absent"})
+				body := rec.Body.String()
+				for label, want := range map[string]string{"Uptime (seconds)": tc.wantUptime, "CPU load (1 / 5 / 15 min)": tc.wantLoad, "Temperature (°C)": tc.wantTemp} {
+					_, row, found := strings.Cut(body, translateAdmin(lang, label)+"</dt>")
+					row, _, _ = strings.Cut(row, "</div>")
+					if rec.Code != http.StatusOK || !found || row != "<dd>"+want+"</dd>" {
+						t.Errorf("status=%d label=%q row=%q want=%q; response=%q", rec.Code, label, row, want, body[:min(len(body), 200)])
+					}
+				}
+			})
+		}
+	}
+}

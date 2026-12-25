@@ -901,3 +901,72 @@ func TestMemoryObservationDistinguishesMissingInvalidAndZero(t *testing.T) {
 		})
 	}
 }
+
+func TestScalarObservationsPreserveStatusJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name, uptime, load, temperature                        string
+		wantUptime, wantLoad1, wantLoad5, wantLoad15, wantTemp any
+	}{
+		{"normal", "123.45 2.00", "0.12 1.34 2.56 1/20 1", "32123\n", 123.0, 0.12, 1.34, 2.56, 32.1},
+		{"measured-zero", "0.00 0.00", "0.00 0.00 0.00", "0\n", 0.0, 0.0, 0.0, 0.0, 0.0},
+		{"negative-temperature", "1.00 0.00", "0 1 2", "-2500", 1.0, 0.0, 1.0, 2.0, -2.5},
+		{"missing", "", "", "", nil, nil, nil, nil, nil},
+		{"malformed", "invalid", "0.12 broken 2.56", "invalid", nil, nil, nil, nil, nil},
+		{"nan", "NaN 0", "0.12 NaN 2.56", "NaN", nil, nil, nil, nil, nil},
+		{"infinity", "+Inf 0", "+Inf 1 2", "-Inf", nil, nil, nil, nil, nil},
+		{"overflow", "1e99 0", "1e308 1 2", "1e999", nil, nil, nil, nil, nil},
+		{"range", "-1 0", "-0.5 1 2", "2000", nil, nil, nil, nil, 2.0},
+		{"truncated-load", "2.99 0", "1 2", "1500", 2.0, nil, nil, nil, 1.5},
+		{"long-uptime", "2147483648.00 0", "1 2 3", "3000", 2147483648.0, 1.0, 2.0, 3.0, 3.0},
+		{"uptime-int64-overflow", "9223372036854775808 0", "1 2 3", "3000", nil, 1.0, 2.0, 3.0, 3.0},
+		{"temperature-nan", "1 0", "1 2 3", "NaN", 1.0, 1.0, 2.0, 3.0, nil},
+		{"temperature-infinite", "1 0", "1 2 3", "+Inf", 1.0, 1.0, 2.0, 3.0, nil},
+		{"uptime-nan", "NaN 0", "1 2 3", "1000", nil, 1.0, 2.0, 3.0, 1.0},
+		{"load-overflow-rounding", "2 0", "1e308 2 3", "1000", 2.0, nil, nil, nil, 1.0},
+		{"empty", " ", " ", " ", nil, nil, nil, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			observationPath := func(name, value string) string {
+				p := filepath.Join(dir, name)
+				if value != "" {
+					if err := os.WriteFile(p, []byte(value), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return p
+			}
+			// Use the same observation functions and response envelope as GatewayStatus.
+			result := map[string]any{
+				"gateway_status": "ok", "database": map[string]any{"targets_count": 2},
+				"uptime_seconds": getUptimeSeconds(observationPath("uptime", tc.uptime)),
+				"cpu_load":       getCPULoad(observationPath("loadavg", tc.load)),
+				"temperature_c":  getTemperature(observationPath("temp", tc.temperature)),
+			}
+			response := successResponse("gateway_status", result, "fixture-status", "", "", time.Now())
+			raw, err := json.Marshal(responseMap(response))
+			if err != nil {
+				t.Fatalf("optional metric prevented status JSON: %v", err)
+			}
+			var decoded map[string]any
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				t.Fatal(err)
+			}
+			values := decoded["result"].(map[string]any)
+			if decoded["ok"] != true || values["gateway_status"] != "ok" || values["database"].(map[string]any)["targets_count"] != 2.0 {
+				t.Fatalf("required status observations lost: %s", raw)
+			}
+			for key, want := range map[string]any{"uptime_seconds": tc.wantUptime, "temperature_c": tc.wantTemp} {
+				if got, exists := values[key]; !exists || got != want {
+					t.Errorf("%s = %v, want %v", key, got, want)
+				}
+			}
+			load := values["cpu_load"].(map[string]any)
+			for key, want := range map[string]any{"1m": tc.wantLoad1, "5m": tc.wantLoad5, "15m": tc.wantLoad15} {
+				if got, exists := load[key]; !exists || got != want {
+					t.Errorf("CPU %s = %v, want %v", key, got, want)
+				}
+			}
+		})
+	}
+}

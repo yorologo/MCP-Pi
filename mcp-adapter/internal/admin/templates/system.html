@@ -49,9 +49,9 @@
     <p role="status" class="text-sm text-amber-300">{{ tr("Observation time budget exhausted. Some live checks are incomplete; unknown does not mean healthy.") }}</p>
     {% endif %}
     <dl class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
-      <div><dt class="text-slate-400">{{ tr("Uptime (seconds)") }}</dt><dd>{{ observation.uptime_seconds }}</dd></div>
-      <div><dt class="text-slate-400">{{ tr("CPU load (1 / 5 / 15 min)") }}</dt><dd>{{ observation.cpu_load.get('1m') }} / {{ observation.cpu_load.get('5m') }} / {{ observation.cpu_load.get('15m') }}</dd></div>
-      <div><dt class="text-slate-400">{{ tr("Temperature (°C)") }}</dt><dd>{% if observation.temperature_c %}{{ observation.temperature_c }}{% else %}{{ tr("Unknown") }}{% endif %}</dd></div>
+      <div><dt class="text-slate-400">{{ tr("Uptime (seconds)") }}</dt><dd>{% if observation.uptime_seconds != nil %}{{ observation.uptime_seconds }}{% else %}{{ tr("Unknown") }}{% endif %}</dd></div>
+      <div><dt class="text-slate-400">{{ tr("CPU load (1 / 5 / 15 min)") }}</dt><dd>{% if observation.cpu_load["1m"] != nil %}{{ observation.cpu_load["1m"]|floatformat:2 }} / {{ observation.cpu_load["5m"]|floatformat:2 }} / {{ observation.cpu_load["15m"]|floatformat:2 }}{% else %}{{ tr("Unknown") }}{% endif %}</dd></div>
+      <div><dt class="text-slate-400">{{ tr("Temperature (°C)") }}</dt><dd>{% if observation.temperature_c != nil %}{{ observation.temperature_c|floatformat:1 }}{% else %}{{ tr("Unknown") }}{% endif %}</dd></div>
       <div><dt class="text-slate-400">{{ tr("Throttling") }}</dt><dd>{{ observation.throttled }}</dd></div>
       <div><dt class="text-slate-400">{{ tr("zram0 allocated memory (MiB)") }}</dt><dd>{% if observation.zram.available %}{{ observation.zram.allocated_mib }}{% else %}{{ tr("Unknown") }}{% endif %}</dd></div>
       {% if observation.zram.available %}
