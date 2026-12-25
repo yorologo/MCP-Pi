@@ -19,7 +19,9 @@ import (
 
 type mutationRemote struct {
 	fakeRemote
-	writeCalls int
+	writeCalls        int
+	readOverride      *string
+	probeSizeOverride *int64
 }
 
 func (f *mutationRemote) WriteFileAtomic(
@@ -59,6 +61,9 @@ func (f *mutationRemote) AppendFile(
 }
 
 func (f *mutationRemote) ReadFile(_ context.Context, _ registry.Target, _ string, _ int64, _ time.Duration) (string, error) {
+	if f.readOverride != nil {
+		return *f.readOverride, nil
+	}
 	return "hello existing\n", nil
 }
 
@@ -70,9 +75,13 @@ func (f *mutationRemote) ProbePath(_ context.Context, _ registry.Target, candida
 	if strings.HasSuffix(candidatePath, "/existing.txt") || strings.HasSuffix(candidatePath, "\\existing.txt") {
 		content := "hello existing\n"
 		sum := sha256.Sum256([]byte(content))
+		size := int64(len(content))
+		if f.probeSizeOverride != nil {
+			size = *f.probeSizeOverride
+		}
 		return remote.PathProbe{
 			Exists: true, IsFile: true, CanonicalPath: candidatePath, ParentExists: true,
-			ParentCanonicalPath: parent, SHA256: fmt.Sprintf("%x", sum), Size: int64(len(content)),
+			ParentCanonicalPath: parent, SHA256: fmt.Sprintf("%x", sum), Size: size,
 		}, nil
 	}
 	return remote.PathProbe{CanonicalPath: candidatePath, ParentExists: true, ParentCanonicalPath: parent}, nil

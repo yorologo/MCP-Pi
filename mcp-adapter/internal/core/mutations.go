@@ -2,12 +2,15 @@ package core
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -148,22 +151,28 @@ func (c *Core) WriteFile(
 
 	sum := sha256.Sum256(content)
 	proposedSHA := hex.EncodeToString(sum[:])
-	if req.DryRun {
-		current := ""
-		var currentSHA any
-		sizeBefore := int64(0)
-		if probe.Exists {
-			maxReadBytes, err := c.intSetting(ctx, "max_file_read_bytes", 1048576)
-			if err != nil {
-				return errorResponse("write_file", "INTERNAL_ERROR", err.Error(), requestID, targetID, projectID, started)
-			}
-			current, err = transport.ReadFile(ctx, target, probe.CanonicalPath, int64(maxReadBytes), 15*time.Second)
-			if err != nil {
-				return corePolicyError("write_file", err, requestID, targetID, projectID, started)
-			}
-			currentSHA = probe.SHA256
-			sizeBefore = probe.Size
+	// The probe and read are separate remote observations. A dry-run diff
+	// or recovery file is useful only if the bytes match the probed snapshot.
+	current := ""
+	var currentSHA any
+	sizeBefore := int64(0)
+	if probe.Exists {
+		maxReadBytes, err := c.intSetting(ctx, "max_file_read_bytes", 1048576)
+		if err != nil {
+			return errorResponse("write_file", "INTERNAL_ERROR", err.Error(), requestID, targetID, projectID, started)
 		}
+		current, err = transport.ReadFile(ctx, target, probe.CanonicalPath, int64(maxReadBytes), 15*time.Second)
+		if err != nil {
+			return corePolicyError("write_file", err, requestID, targetID, projectID, started)
+		}
+		readHash := sha256.Sum256([]byte(current))
+		if int64(len(current)) != probe.Size || !strings.EqualFold(hex.EncodeToString(readHash[:]), probe.SHA256) {
+			return errorResponse("write_file", "WRITE_CONFLICT", "File changed or snapshot was inconsistent between probe and read; inspect the current file before retrying", requestID, targetID, projectID, started)
+		}
+		currentSHA = probe.SHA256
+		sizeBefore = probe.Size
+	}
+	if req.DryRun {
 		diff := unifiedDiff(req.Path, current, req.Content)
 		maxDiffBytes, err := c.intSetting(ctx, "max_diff_bytes", 65536)
 		if err != nil {
@@ -191,15 +200,7 @@ func (c *Core) WriteFile(
 
 	var backupPath any
 	if !req.Create && probe.Exists {
-		maxReadBytes, err := c.intSetting(ctx, "max_file_read_bytes", 1048576)
-		if err != nil {
-			return errorResponse("write_file", "INTERNAL_ERROR", err.Error(), requestID, targetID, projectID, started)
-		}
-		current, err := transport.ReadFile(ctx, target, probe.CanonicalPath, int64(maxReadBytes), 15*time.Second)
-		if err != nil {
-			return corePolicyError("write_file", err, requestID, targetID, projectID, started)
-		}
-		path, err := c.backupExistingMutation(targetID, projectID, normPath, probe.SHA256, current)
+		path, err := c.backupExistingMutation(ctx, targetID, projectID, normPath, probe.SHA256, current)
 		if err != nil {
 			return errorResponse("write_file", "BACKUP_FAILED", "Failed to create pre-write backup: "+err.Error(), requestID, targetID, projectID, started)
 		}
@@ -660,46 +661,159 @@ func cloneDetail(detail map[string]any) map[string]any {
 	return out
 }
 
-func (c *Core) backupExistingMutation(
-	targetID, projectID, normPath, sha256Hex, content string,
-) (string, error) {
+// Match only legacy and current managed names, never every file ending .bak.
+var mutationBackupName = regexp.MustCompile(`^\d{8}_\d{6}(\.\d{9})?_[0-9a-fA-F]{12}(_[A-Z2-7]+)?\.bak$`)
+
+func (c *Core) backupExistingMutation(ctx context.Context, targetID, projectID, normPath, sha256Hex, content string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	for _, id := range []string{targetID, projectID} {
+		valid, err := registry.ValidateStableID(id)
+		if err != nil || valid != id {
+			return "", fmt.Errorf("invalid recovery identity")
+		}
+	}
+	if normalized, err := policy.ValidateWriteRelativePath(normPath); err != nil || normalized != normPath {
+		return "", fmt.Errorf("invalid recovery path")
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	backupDir := filepath.Join(
-		home, ".local", "share", "mcp-gateway", "backups",
-		targetID, projectID, filepath.FromSlash(normPath),
-	)
-	if err := os.MkdirAll(backupDir, 0700); err != nil {
-		return "", err
-	}
-	name := fmt.Sprintf(
-		"%s_%s.bak",
-		time.Now().Format("20060102_150405"),
-		prefix(sha256Hex, 12),
-	)
-	backupPath := filepath.Join(backupDir, name)
-	if err := os.WriteFile(backupPath, []byte(content), 0600); err != nil {
-		return "", err
-	}
-	entries, err := os.ReadDir(backupDir)
+	// Keep the existing service-home layout; restrict traversal to that home
+	// and operate relative to the opened, private destination directory.
+	relative := filepath.Join(".local", "share", "mcp-gateway", "backups", targetID, projectID, filepath.FromSlash(normPath))
+	dir, err := openMutationBackupDir(home, relative)
 	if err != nil {
-		return backupPath, nil
+		return "", err
 	}
-	var backups []string
+	defer dir.Close()
+	info, err := dir.Stat(".")
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		return "", fmt.Errorf("recovery directory is not private")
+	}
+
+	// A partial file cannot be mistaken for a backup. Link publishes the
+	// synchronized inode without replacing any existing path.
+	name := fmt.Sprintf("%s_%s_%s", time.Now().UTC().Format("20060102_150405.000000000"), prefix(sha256Hex, 12), rand.Text())
+	temporary, final := name+".partial", name+".bak"
+	file, err := dir.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return "", err
+	}
+	defer dir.Remove(temporary)
+	_, writeErr := file.WriteString(content)
+	if writeErr != nil {
+		_ = file.Close()
+		return "", writeErr
+	}
+	if err := errors.Join(file.Sync(), file.Close()); err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if err := dir.Link(temporary, final); err != nil {
+		return "", err
+	}
+	if err := dir.Remove(temporary); err != nil {
+		return "", err
+	}
+	if err := syncMutationBackupDir(dir); err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	pruneMutationBackups(dir, final)
+	return filepath.Join(home, relative, final), nil
+}
+
+// Open each component relative to an already opened parent. A linked or
+// substituted directory must not redirect a recovery backup or its retention.
+func openMutationBackupDir(home, relative string) (*os.Root, error) {
+	dir, err := os.OpenRoot(home)
+	if err != nil {
+		return nil, err
+	}
+	for _, part := range strings.Split(relative, string(filepath.Separator)) {
+		info, err := dir.Lstat(part)
+		if os.IsNotExist(err) {
+			if err = dir.Mkdir(part, 0700); err != nil && !os.IsExist(err) {
+				_ = dir.Close()
+				return nil, err
+			}
+			if err = syncMutationBackupDir(dir); err != nil {
+				_ = dir.Close()
+				return nil, err
+			}
+			info, err = dir.Lstat(part)
+		}
+		if err != nil {
+			_ = dir.Close()
+			return nil, err
+		}
+		if !info.IsDir() {
+			_ = dir.Close()
+			return nil, fmt.Errorf("recovery path component is not a directory")
+		}
+		next, err := dir.OpenRoot(part)
+		_ = dir.Close()
+		if err != nil {
+			return nil, err
+		}
+		opened, err := next.Stat(".")
+		if err != nil || !os.SameFile(info, opened) {
+			_ = next.Close()
+			return nil, fmt.Errorf("recovery directory changed during open")
+		}
+		dir = next
+	}
+	return dir, nil
+}
+
+func syncMutationBackupDir(dir *os.Root) error {
+	directory, err := dir.Open(".")
+	if err != nil {
+		return err
+	}
+	return errors.Join(directory.Sync(), directory.Close())
+}
+
+func pruneMutationBackups(dir *os.Root, preserve string) {
+	directory, err := dir.Open(".")
+	if err != nil {
+		return
+	}
+	entries, err := directory.ReadDir(-1)
+	_ = directory.Close()
+	if err != nil {
+		return
+	}
+	var backups []os.FileInfo
 	for _, entry := range entries {
-		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".bak") {
-			backups = append(backups, filepath.Join(backupDir, entry.Name()))
+		if entry.Name() == preserve || !mutationBackupName.MatchString(entry.Name()) {
+			continue
+		}
+		info, err := entry.Info()
+		if err == nil && info.Mode().IsRegular() {
+			backups = append(backups, info)
 		}
 	}
-	sort.Strings(backups)
-	if len(backups) > 5 {
-		for _, old := range backups[:len(backups)-5] {
-			_ = os.Remove(old)
+	sort.Slice(backups, func(i, j int) bool {
+		if backups[i].ModTime().Equal(backups[j].ModTime()) {
+			return backups[i].Name() < backups[j].Name()
 		}
+		return backups[i].ModTime().Before(backups[j].ModTime())
+	})
+	// Preserve the backup just created even if the host clock moved backwards.
+	for i := 0; i < len(backups)-4; i++ {
+		_ = dir.Remove(backups[i].Name())
 	}
-	return backupPath, nil
 }
 
 func unifiedDiff(name, before, after string) string {

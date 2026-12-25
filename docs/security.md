@@ -35,7 +35,7 @@ Structured mutation tools require all applicable gates simultaneously:
 - bounds/conflict checks;
 - required audit availability.
 
-Existing-file mutation can create recovery evidence before change. Registry backup is a different SQLite operation.
+For an existing-file `write_file`, the read bytes must match the probed size and SHA-256 before returning a dry-run diff or creating recovery evidence. Inconsistent observations return WRITE_CONFLICT without dispatch. A non-dry overwrite requires a new private, non-replacing backup of those exact bytes in the service home; the file and directory entries are synchronized before dispatch. Linked, substituted, or non-private destination directories and publication failures block the write. The audited result identifies the backup path; up to five managed versions per path are retained by best-effort pruning, without removing unrecognized manual files. Export important recovery evidence before retention. This is not a transaction spanning local storage and the remote target; the remote expected-hash check remains required. Registry backup is a different SQLite operation.
 
 A structured operation never silently degrades into `run_command`. Unsupported or ambiguous path state is denied.
 
