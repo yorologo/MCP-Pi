@@ -9,13 +9,53 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"mcp-gateway-adapter/internal/policy"
 	"mcp-gateway-adapter/internal/registry"
 	"mcp-gateway-adapter/internal/remote"
 )
 
-const targetReachabilityTimeout = 10 * time.Second
+const (
+	targetReachabilityTimeout = 10 * time.Second
+	maxHostnameOutputBytes    = 1024
+)
+
+// A successful SSH exit proves command completion, not that hostname output
+// is a complete observation. Both target_status and Doctor use this single
+// bounded check; the hostname is diagnostic, never a substitute for SSH pinning.
+func observeTargetHostname(ctx context.Context, transport remote.Transport, target registry.Target) (string, int64, error) {
+	status, err := transport.RunCommand(ctx, target, "hostname", remote.CommandOptions{
+		Timeout: targetReachabilityTimeout, MaxOutputBytes: maxHostnameOutputBytes,
+	})
+	if err != nil {
+		return "", 0, err
+	}
+	if !status.OK() {
+		detail := strings.TrimSpace(status.Stderr)
+		if status.StderrTruncated || len(status.Stderr) > maxHostnameOutputBytes {
+			detail = "remote diagnostics truncated"
+		}
+		return "", 0, remote.NewError("SSH_FAILED", "Remote status check failed: "+detail, status.ExitCode)
+	}
+	if status.StdoutTruncated || len(status.Stdout) > maxHostnameOutputBytes {
+		return "", 0, remote.NewError("SSH_FAILED", "Remote hostname output was truncated", status.ExitCode)
+	}
+	// Accept one POSIX/Windows line (or EOF directly after the hostname).
+	// Don't turn banner lines, empty output or UTF-8 replacement characters
+	// into a successful reachability or privilege observation.
+	hostname := status.Stdout
+	if strings.HasSuffix(hostname, "\n") {
+		hostname = strings.TrimSuffix(strings.TrimSuffix(hostname, "\n"), "\r")
+	}
+	if hostname == "" || !utf8.ValidString(hostname) || strings.ContainsFunc(hostname, func(r rune) bool {
+		return r == unicode.ReplacementChar || !unicode.IsPrint(r) || unicode.IsSpace(r)
+	}) {
+		return "", 0, remote.NewError("SSH_FAILED", "Remote hostname output is empty or invalid", status.ExitCode)
+	}
+	return hostname, status.DurationMS, nil
+}
 
 func (c *Core) TargetStatus(ctx context.Context, requestID, targetID string) Response {
 	started := time.Now()
@@ -32,25 +72,9 @@ func (c *Core) TargetStatus(ctx context.Context, requestID, targetID string) Res
 		return errorResponse("target_status", "INTERNAL_ERROR", err.Error(), requestID, targetID, "", started)
 	}
 
-	status, err := transport.RunCommand(
-		ctx,
-		target,
-		"hostname",
-		remote.CommandOptions{Timeout: targetReachabilityTimeout},
-	)
+	hostname, latency, err := observeTargetHostname(ctx, transport, target)
 	if err != nil {
 		return errorResponse("target_status", remoteCodeOr(err, "SSH_FAILED"), err.Error(), requestID, targetID, "", started)
-	}
-	if !status.OK() {
-		return errorResponse(
-			"target_status",
-			"SSH_FAILED",
-			"Remote status check failed: "+strings.TrimSpace(status.Stderr),
-			requestID,
-			targetID,
-			"",
-			started,
-		)
 	}
 
 	facts, err := transport.ProbeFacts(ctx, target, true, true, 12*time.Second)
@@ -60,8 +84,8 @@ func (c *Core) TargetStatus(ctx context.Context, requestID, targetID string) Res
 
 	return successResponse("target_status", map[string]any{
 		"reachable":       true,
-		"remote_hostname": strings.TrimSpace(status.Stdout),
-		"latency_ms":      status.DurationMS,
+		"remote_hostname": hostname,
+		"latency_ms":      latency,
 		"platform":        target.Platform,
 		"facts":           facts,
 	}, requestID, targetID, "", started)

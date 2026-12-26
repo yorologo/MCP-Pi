@@ -240,7 +240,7 @@
       </div>
     {% else %}
       <div class="rounded-lg border border-slate-800 bg-slate-950/40 p-4 text-sm text-slate-400">
-        {{ tr("Privilege state is unavailable") }}{% if privilege_status and privilege_status.error %}: {{ privilege_status.error.message }}{% endif %}{{ tr(". Elevated requests remain fail-closed.") }}
+        {{ tr("Privilege state is unavailable") }}{% if privilege_status and privilege_status.error %}: {{ tr(privilege_status.error.message) }}{% endif %}{{ tr(". Elevated requests remain fail-closed.") }}
       </div>
     {% endif %}
   </section>

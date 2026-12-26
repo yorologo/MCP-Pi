@@ -147,6 +147,10 @@ Exact compatibility values belong to `compatibility.json`, `manifest.json`, Regi
 Failure-oriented diagnosis, backup restore and rollback are in [recovery.md](recovery.md).
 
 
+### SSH Target reachability
+
+SSH Target reachability is checked by `target_status`, Doctor and the Admin connection test using a complete, bounded, single-line hostname observation. Empty, malformed or truncated output is a failed observation even when SSH exits successfully; optional facts are not requested after invalid hostname output. The hostname is diagnostic evidence, not a substitute for the pinned SSH host key.
+
 ### Optional ADB diagnostics
 
 Doctor's SSH Target checks report Android Wi-Fi Targets as not evaluated. Use Admin Check Connection or the explicitly authorized `android_status` tool. A missing daemon is a controlled failure; MCP-Pi never starts it automatically. Inspect [configuration](configuration.md#android-wi-fi-diagnostics) for setup and revoke access if the device is lost.

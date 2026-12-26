@@ -1145,10 +1145,11 @@ func (s *Server) testTargetConnection(w http.ResponseWriter, r *http.Request, ta
 		if adb || target.Platform == registry.AndroidADBPlatform {
 			sess.Flash(fmt.Sprintf("ADB daemon reports Wi-Fi transport for Target '%s'. Peer identity, TLS and boot are not independently verified.", targetID), "success")
 		} else {
-			sess.Flash(fmt.Sprintf("Connection test passed for Target '%s'.", targetID), "success")
+			sess.Flash(fmt.Sprintf(translateAdmin(s.displayLanguage(r), "Connection test passed for Target '%s'."), targetID), "success")
 		}
 	} else {
-		sess.Flash(fmt.Sprintf("Connection test failed for Target '%s': %s", targetID, errMsg), "danger")
+		language := s.displayLanguage(r)
+		sess.Flash(fmt.Sprintf(translateAdmin(language, "Connection test failed for Target '%s': %s"), targetID, translateAdmin(language, errMsg)), "danger")
 	}
 
 	http.Redirect(w, r, dest, http.StatusFound)

@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"mcp-gateway-adapter/internal/registry"
-	"mcp-gateway-adapter/internal/remote"
 	"mcp-gateway-adapter/internal/sqliteutil"
 )
 
@@ -522,23 +521,17 @@ func (c *Core) GatewayDoctor(ctx context.Context, requestID string, opts DoctorO
 					})
 					continue
 				}
-				res, err := c.remote.RunCommand(ctx, target, "hostname", remote.CommandOptions{Timeout: targetReachabilityTimeout})
-				if err != nil || !res.OK() {
+				hostname, _, err := observeTargetHostname(ctx, c.remote, target)
+				if err != nil {
 					failed++
-					msg := "target probe failed"
-					if err != nil {
-						msg = err.Error()
-					} else if strings.TrimSpace(res.Stderr) != "" {
-						msg = strings.TrimSpace(res.Stderr)
-					}
 					checks = append(checks, DoctorCheck{
-						Name: "Target " + summary.ID, Passed: false, Message: msg, Severity: "error", Required: true,
+						Name: "Target " + summary.ID, Passed: false, Message: err.Error(), Severity: "error", Required: true,
 					})
 					continue
 				}
 				checks = append(checks, DoctorCheck{
 					Name: "Target " + summary.ID, Passed: true,
-					Message: "reachable: " + strings.TrimSpace(res.Stdout), Severity: "error", Required: true,
+					Message: "reachable: " + hostname, Severity: "error", Required: true,
 				})
 			}
 			switch {
