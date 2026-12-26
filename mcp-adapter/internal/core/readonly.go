@@ -211,7 +211,8 @@ func (c *Core) GitStatus(ctx context.Context, requestID, targetID, projectID str
 		return errorResponse("git_status", "SSH_FAILED", "git status failed: "+strings.TrimSpace(err.Error()), requestID, targetID, projectID, started)
 	}
 	return successResponse("git_status", map[string]any{
-		"status_output": strings.TrimSpace(status),
+		// Preserve the leading space of the first XY status record.
+		"status_output": strings.TrimRight(status, "\r\n"),
 	}, requestID, targetID, projectID, started)
 }
 

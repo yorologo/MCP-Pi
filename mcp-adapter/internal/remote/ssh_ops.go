@@ -301,6 +301,11 @@ func (s *SSHTransport) ReadFile(
 	return string(raw), nil
 }
 
+// Scope status to the configured Project directory, even when Git discovers a
+// repository above it. Avoid optional index refresh and fsmonitor commands;
+// local presentation preferences must not conceal untracked files or XY columns.
+const gitStatusCommand = "git --no-optional-locks -c core.fsmonitor=false -c status.relativePaths=true -c color.status=false status --short --untracked-files=normal -- ."
+
 func (s *SSHTransport) GitStatus(
 	ctx context.Context,
 	target registry.Target,
@@ -310,7 +315,7 @@ func (s *SSHTransport) GitStatus(
 	result, err := s.RunCommand(
 		ctx,
 		target,
-		"git status --short",
+		gitStatusCommand,
 		CommandOptions{CWD: canonicalRoot, Timeout: timeout},
 	)
 	if err != nil {

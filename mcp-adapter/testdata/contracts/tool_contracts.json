@@ -250,7 +250,7 @@
   },
   {
     "name": "git_status",
-    "description": "Run 'git status --short' on authorized project repository",
+    "description": "Read short Git status within the authorized project directory",
     "input_schema": {
       "properties": {
         "project": {

@@ -228,6 +228,11 @@ func TestReadOnlyToolsMatchFrozenPythonOutputs(t *testing.T) {
 			if !ok {
 				t.Fatalf("missing fixture %s", tc.name)
 			}
+			// The frozen legacy output trimmed the first XY column. Keep
+			// the historical fixture intact, but assert the corrected contract.
+			if tc.name == "git_status" {
+				want["result"].(map[string]any)["status_output"] = " M README.md\n?? new.txt"
+			}
 			got := normalizedResponse(t, tc.got)
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("%s mismatch\nGo: %#v\nPython: %#v", tc.name, got, want)

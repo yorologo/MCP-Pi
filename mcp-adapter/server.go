@@ -527,7 +527,7 @@ func registerToolByName(server *mcp.Server, toolName string, bridge *BridgeConfi
 	case "git_status":
 		addGatewayTool(server, &mcp.Tool{
 			Name:        "git_status",
-			Description: "Run 'git status --short' on authorized project repository",
+			Description: "Read short Git status within the authorized project directory",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
