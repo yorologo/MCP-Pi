@@ -409,13 +409,17 @@ func TestDoctorUsesTargetLifecycleSemantics(t *testing.T) {
 		t.Fatal(err)
 	}
 	core := string(data)
-	if !strings.Contains(core, "timerActive := serviceIsActive(ctx, gatewayMaintenanceTimerUnit)") {
+	if !strings.Contains(core, "timerActive := units[gatewayMaintenanceTimerUnit].state(false) == \"active\"") {
 		t.Fatal("Doctor must verify the maintenance timer by active lifecycle state")
 	}
-	if strings.Contains(core, "timerEnabled := serviceIsEnabled(ctx, gatewayMaintenanceTimerUnit)") {
+	if strings.Contains(core, "units[gatewayMaintenanceTimerUnit].enablement()") {
 		t.Fatal("Doctor must not require independent timer enablement under mcp-gateway.target")
 	}
-	if !strings.Contains(core, "context.WithTimeout(ctx, 5*time.Second)") {
+	units, err := os.ReadFile(filepath.Join("internal", "core", "doctor_units.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(units), "localObservationOutput(ctx, 5*time.Second, serviceObservationLimit") {
 		t.Fatal("local readiness probe must retain a bounded Raspberry Pi-compatible timeout")
 	}
 }

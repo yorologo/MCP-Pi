@@ -451,6 +451,10 @@ func (c *Core) privilegeHygieneChecks(ctx context.Context) []DoctorCheck {
 }
 
 func (c *Core) GatewayDoctor(ctx context.Context, requestID string, opts DoctorOptions) Response {
+	return c.gatewayDoctor(ctx, requestID, opts, applianceSystemdAvailable, httpEndpointReady)
+}
+
+func (c *Core) gatewayDoctor(ctx context.Context, requestID string, opts DoctorOptions, applianceAvailable func() bool, endpointReady func(context.Context, string) (bool, string)) Response {
 	started := time.Now()
 	checks := []DoctorCheck{{
 		Name:     "Gateway Core Health",
@@ -569,15 +573,16 @@ func (c *Core) GatewayDoctor(ctx context.Context, requestID string, opts DoctorO
 	cloudflareMsg := "optional Cloudflare connector not evaluated"
 	var cloudflareDependency *ExternalDependencyEvidence
 
-	if applianceSystemdAvailable() {
-		adminActive := serviceIsActive(ctx, gatewayAdminServiceUnit)
-		mcpActive := serviceIsActive(ctx, gatewayMCPServiceUnit)
-		adminReady, adminReadyMsg := httpEndpointReady(ctx, "http://127.0.0.1/login")
+	if applianceAvailable() {
+		units := observeDoctorUnits(ctx)
+		adminActive := units[gatewayAdminServiceUnit].state(false) == "active"
+		mcpActive := units[gatewayMCPServiceUnit].state(false) == "active"
+		adminReady, adminReadyMsg := endpointReady(ctx, "http://127.0.0.1/login")
 		servicesPassed := adminActive && mcpActive && adminReady
 		checks = append(checks,
 			DoctorCheck{
 				Name: "Admin Service", Passed: adminActive,
-				Message: serviceStateMessage(gatewayAdminServiceUnit, adminActive), Severity: "error", Required: true,
+				Message: doctorUnitStateMessage(gatewayAdminServiceUnit, units[gatewayAdminServiceUnit]), Severity: "error", Required: true,
 			},
 			DoctorCheck{
 				Name: "Admin Readiness", Passed: adminReady,
@@ -585,11 +590,11 @@ func (c *Core) GatewayDoctor(ctx context.Context, requestID string, opts DoctorO
 			},
 			DoctorCheck{
 				Name: "MCP Service", Passed: mcpActive,
-				Message: serviceStateMessage(gatewayMCPServiceUnit, mcpActive), Severity: "error", Required: true,
+				Message: doctorUnitStateMessage(gatewayMCPServiceUnit, units[gatewayMCPServiceUnit]), Severity: "error", Required: true,
 			},
 		)
 
-		mcpReady, mcpReadyMsg := httpEndpointReady(ctx, "http://127.0.0.1:8090/ready")
+		mcpReady, mcpReadyMsg := endpointReady(ctx, "http://127.0.0.1:8090/ready")
 		checks = append(checks, DoctorCheck{
 			Name: "MCP Readiness", Passed: mcpReady,
 			Message: mcpReadyMsg, Severity: "error", Required: true,
@@ -599,32 +604,29 @@ func (c *Core) GatewayDoctor(ctx context.Context, requestID string, opts DoctorO
 			mcpAdapterStatus, mcpAdapterMsg = "PASS", mcpReadyMsg
 		}
 
-		timerActive := serviceIsActive(ctx, gatewayMaintenanceTimerUnit)
+		timerActive := units[gatewayMaintenanceTimerUnit].state(false) == "active"
 		checks = append(checks, DoctorCheck{
 			Name: "Maintenance Timer", Passed: timerActive,
-			Message: serviceStateMessage(gatewayMaintenanceTimerUnit, timerActive), Severity: "warning", Required: true,
+			Message: doctorUnitStateMessage(gatewayMaintenanceTimerUnit, units[gatewayMaintenanceTimerUnit]), Severity: "warning", Required: true,
 		})
 
-		if serviceIsEnabled(ctx, gatewayNetworkRecoveryTimerUnit) {
-			recoveryTimerActive := serviceIsActive(ctx, gatewayNetworkRecoveryTimerUnit)
-			recoveryServiceFailed := serviceIsFailed(ctx, gatewayNetworkRecoveryServiceUnit)
-			recoveryPassed := recoveryTimerActive && !recoveryServiceFailed
-			recoveryMessage := serviceStateMessage(gatewayNetworkRecoveryTimerUnit, recoveryTimerActive)
-			if recoveryServiceFailed {
-				recoveryMessage += "; " + gatewayNetworkRecoveryServiceUnit + " is failed"
-			}
-			checks = append(checks, DoctorCheck{
-				Name: "Network Recovery", Passed: recoveryPassed,
-				Message: recoveryMessage, Severity: "warning", Required: false,
-			})
+		switch units[gatewayNetworkRecoveryTimerUnit].enablement() {
+		case "enabled":
+			recoveryTimer := units[gatewayNetworkRecoveryTimerUnit]
+			recoveryServiceState := units[gatewayNetworkRecoveryServiceUnit].state(false)
+			recoveryPassed := recoveryTimer.state(false) == "active" && (recoveryServiceState == "active" || recoveryServiceState == "inactive")
+			recoveryMessage := doctorUnitStateMessage(gatewayNetworkRecoveryTimerUnit, recoveryTimer) + "; " + doctorUnitStateMessage(gatewayNetworkRecoveryServiceUnit, units[gatewayNetworkRecoveryServiceUnit])
+			checks = append(checks, DoctorCheck{Name: "Network Recovery", Passed: recoveryPassed, Message: recoveryMessage, Severity: "warning", Required: false})
+		case "unknown":
+			checks = append(checks, unknownDoctorEnablement("Network Recovery", gatewayNetworkRecoveryTimerUnit))
 		}
 
 		postbootPassed := true
 		if os.Getenv("MCP_GATEWAY_POSTBOOT") != "1" {
-			postbootPassed = serviceIsActive(ctx, gatewayPostbootServiceUnit)
+			postbootPassed = units[gatewayPostbootServiceUnit].state(false) == "active"
 			checks = append(checks, DoctorCheck{
 				Name: "Post-Boot Verification", Passed: postbootPassed,
-				Message: serviceStateMessage(gatewayPostbootServiceUnit, postbootPassed), Severity: "error", Required: true,
+				Message: doctorUnitStateMessage(gatewayPostbootServiceUnit, units[gatewayPostbootServiceUnit]), Severity: "error", Required: true,
 			})
 		}
 
@@ -633,54 +635,62 @@ func (c *Core) GatewayDoctor(ctx context.Context, requestID string, opts DoctorO
 			applianceStatus, applianceMsg = "PASS", "Admin/MCP services, readiness, and maintenance timer verified"
 		}
 
-		if serviceIsEnabled(ctx, gatewayTunnelServiceUnit) {
-			if serviceIsActive(ctx, gatewayTunnelServiceUnit) {
-				tunnelStatus, tunnelMsg = "PASS", "enabled and active"
+		switch units[gatewayTunnelServiceUnit].enablement() {
+		case "enabled":
+			tunnelMsg = doctorUnitStateMessage(gatewayTunnelServiceUnit, units[gatewayTunnelServiceUnit])
+			if units[gatewayTunnelServiceUnit].state(false) == "active" {
+				tunnelStatus = "PASS"
 			} else {
-				tunnelStatus, tunnelMsg = "WARN", "enabled but not active"
-				checks = append(checks, DoctorCheck{
-					Name: "Optional Tunnel", Passed: false, Message: tunnelMsg, Severity: "warning", Required: false,
-				})
+				tunnelStatus = "WARN"
+				checks = append(checks, DoctorCheck{Name: "Optional Tunnel", Passed: false, Message: tunnelMsg, Severity: "warning", Required: false})
 			}
-		} else {
+		case "disabled":
 			tunnelStatus, tunnelMsg = "SKIP", "not enabled"
+		default:
+			check := unknownDoctorEnablement("Optional Tunnel", gatewayTunnelServiceUnit)
+			tunnelStatus, tunnelMsg = "WARN", check.Message
+			checks = append(checks, check)
 		}
 
-		if serviceIsEnabled(ctx, gatewayGeminiServiceUnit) {
-			geminiActive := serviceIsActive(ctx, gatewayGeminiServiceUnit)
+		switch units[gatewayGeminiServiceUnit].enablement() {
+		case "enabled":
+			geminiActive := units[gatewayGeminiServiceUnit].state(false) == "active"
 			geminiPassed := geminiActive
-			geminiMsg = serviceStateMessage(gatewayGeminiServiceUnit, geminiActive)
+			geminiMsg = doctorUnitStateMessage(gatewayGeminiServiceUnit, units[gatewayGeminiServiceUnit])
 			if geminiActive {
-				geminiPassed, geminiMsg = httpEndpointReady(ctx, "http://127.0.0.1:8092/ready")
+				geminiPassed, geminiMsg = endpointReady(ctx, "http://127.0.0.1:8092/ready")
 			}
 			geminiStatus = "PASS"
 			if !geminiPassed {
 				geminiStatus = "WARN"
 			}
-			checks = append(checks, DoctorCheck{
-				Name: "Gemini MCP Ingress", Passed: geminiPassed,
-				Message: geminiMsg, Severity: "warning", Required: false,
-			})
-		} else {
+			checks = append(checks, DoctorCheck{Name: "Gemini MCP Ingress", Passed: geminiPassed, Message: geminiMsg, Severity: "warning", Required: false})
+		case "disabled":
 			geminiStatus, geminiMsg = "SKIP", "not enabled"
+		default:
+			check := unknownDoctorEnablement("Gemini MCP Ingress", gatewayGeminiServiceUnit)
+			geminiStatus, geminiMsg = "WARN", check.Message
+			checks = append(checks, check)
 		}
 
-		if serviceIsEnabled(ctx, gatewayCloudflaredServiceUnit) {
-			cloudflareActive := serviceIsActive(ctx, gatewayCloudflaredServiceUnit)
+		switch units[gatewayCloudflaredServiceUnit].enablement() {
+		case "enabled":
+			cloudflareActive := units[gatewayCloudflaredServiceUnit].state(false) == "active"
 			dependency := inspectCloudflaredDependency(ctx, cloudflaredBinaryPath, cloudflaredTokenPath)
 			cloudflareDependency = &dependency
 			cloudflarePassed := cloudflareActive && dependency.Passed
-			cloudflareMsg = serviceStateMessage(gatewayCloudflaredServiceUnit, cloudflareActive) + "; " + dependency.Message
+			cloudflareMsg = doctorUnitStateMessage(gatewayCloudflaredServiceUnit, units[gatewayCloudflaredServiceUnit]) + "; " + dependency.Message
 			cloudflareStatus = "PASS"
 			if !cloudflarePassed {
 				cloudflareStatus = "WARN"
 			}
-			checks = append(checks, DoctorCheck{
-				Name: "Cloudflare Connector", Passed: cloudflarePassed,
-				Message: cloudflareMsg, Severity: "warning", Required: false,
-			})
-		} else {
+			checks = append(checks, DoctorCheck{Name: "Cloudflare Connector", Passed: cloudflarePassed, Message: cloudflareMsg, Severity: "warning", Required: false})
+		case "disabled":
 			cloudflareStatus, cloudflareMsg = "SKIP", "not enabled"
+		default:
+			check := unknownDoctorEnablement("Cloudflare Connector", gatewayCloudflaredServiceUnit)
+			cloudflareStatus, cloudflareMsg = "WARN", check.Message
+			checks = append(checks, check)
 		}
 	} else {
 		checks = append(checks, DoctorCheck{
@@ -1351,33 +1361,67 @@ func parseServiceStates(output string, services []string) map[string]string {
 
 func parseServiceStatesWithQuiescence(output string, services []string, quiescence bool) map[string]string {
 	states := unknownServiceStates(services)
+	for id, unit := range parseUnitObservations(output, services, false) {
+		states[id] = unit.state(quiescence)
+	}
+	return states
+}
+
+type unitObservation struct {
+	load, active, fileState string
+}
+
+func (u unitObservation) state(quiescence bool) string {
+	if quiescence && u.load == "not-found" && u.active == "inactive" {
+		return "inactive"
+	}
+	if u.load != "loaded" && !(quiescence && u.load == "masked") {
+		return "unknown"
+	}
+	switch u.active {
+	case "active", "reloading":
+		return "active"
+	case "failed", "inactive":
+		return u.active
+	default:
+		return "unknown"
+	}
+}
+
+// Parse the selected properties without conflating unknown with inactive.
+// A malformed record may name a previously observed unit: scan the complete
+// record to invalidate its prior evidence, even after an earlier bad line.
+func parseUnitObservations(output string, services []string, includeFileState bool) map[string]unitObservation {
+	wanted := make(map[string]bool, len(services))
+	for _, service := range services {
+		wanted[service] = true
+	}
+	states := make(map[string]unitObservation, len(services))
 	seen := make(map[string]bool, len(services))
-	// Parse the three selected properties. Even a damaged record may name
-	// a unit whose earlier observation must be invalidated. Never break
-	// early before noticing an identity later in that record.
 	output = strings.ReplaceAll(output, "\r\n", "\n")
 	for _, block := range strings.Split(strings.Trim(output, "\n"), "\n\n") {
 		if block == "" {
 			continue
 		}
-		var id, load, active string
-		var idSeen, loadSeen, activeSeen, attributed bool
+		var id string
+		var unit unitObservation
+		var idSeen, loadSeen, activeSeen, fileSeen, attributed bool
 		valid := true
 		for _, line := range strings.Split(block, "\n") {
 			key, value, ok := strings.Cut(line, "=")
-			if !ok || value == "" {
+			if !ok || (value == "" && key != "UnitFileState") {
 				valid = false
 				continue
 			}
 			switch key {
 			case "Id":
-				if _, wanted := states[value]; wanted {
+				if wanted[value] {
 					attributed = true
 					if seen[value] {
 						valid = false
 					}
 					seen[value] = true
-					states[value] = "unknown"
+					delete(states, value)
 				}
 				if idSeen {
 					valid = false
@@ -1387,43 +1431,29 @@ func parseServiceStatesWithQuiescence(output string, services []string, quiescen
 				if loadSeen {
 					valid = false
 				}
-				loadSeen, load = true, value
+				loadSeen, unit.load = true, value
 			case "ActiveState":
 				if activeSeen {
 					valid = false
 				}
-				activeSeen, active = true, value
+				activeSeen, unit.active = true, value
+			case "UnitFileState":
+				if !includeFileState || fileSeen {
+					valid = false
+				}
+				fileSeen, unit.fileState = true, value
 			default:
 				valid = false
 			}
 		}
-		if !valid || !idSeen || !loadSeen || !activeSeen {
-			// If a damaged record cannot be attributed to a requested
-			// unit, no previously observed unit can be proven unique.
+		if !valid || !idSeen || !loadSeen || !activeSeen || (includeFileState && !fileSeen) {
 			if !attributed {
-				return unknownServiceStates(services)
+				return nil
 			}
 			continue
 		}
-		if _, wanted := states[id]; !wanted {
-			continue
-		}
-		// For a destructive Registry operation, absence is safe only with an
-		// independently observed inactive state. Keep health display unchanged.
-		if quiescence && load == "not-found" && active == "inactive" {
-			states[id] = "inactive"
-			continue
-		}
-		if load != "loaded" && !(quiescence && load == "masked") {
-			continue
-		}
-		switch active {
-		case "active", "reloading":
-			states[id] = "active"
-		case "failed":
-			states[id] = "failed"
-		case "inactive":
-			states[id] = "inactive"
+		if wanted[id] {
+			states[id] = unit
 		}
 	}
 	return states
@@ -1453,45 +1483,6 @@ func applianceSystemdAvailable() bool {
 		}
 	}
 	return true
-}
-
-func serviceIsActive(ctx context.Context, service string) bool {
-	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	return exec.CommandContext(probe, "systemctl", "is-active", "--quiet", service).Run() == nil
-}
-
-func serviceIsEnabled(ctx context.Context, service string) bool {
-	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	return exec.CommandContext(probe, "systemctl", "is-enabled", "--quiet", service).Run() == nil
-}
-
-func serviceIsFailed(ctx context.Context, service string) bool {
-	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	return exec.CommandContext(probe, "systemctl", "is-failed", "--quiet", service).Run() == nil
-}
-
-func serviceStateMessage(service string, active bool) string {
-	if active {
-		return service + " is active"
-	}
-	return service + " is not active"
-}
-
-func enabledStateMessage(service string, enabled bool) string {
-	if enabled {
-		return service + " is enabled"
-	}
-	return service + " is not enabled"
-}
-
-func failedStateMessage(service string, failed bool) string {
-	if failed {
-		return service + " is failed"
-	}
-	return service + " is not failed"
 }
 
 func getSecurityUpdatesStatus() string {

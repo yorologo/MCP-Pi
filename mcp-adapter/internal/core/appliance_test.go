@@ -621,6 +621,8 @@ func FuzzParseServiceStates(f *testing.F) {
 	f.Add("Id=a.service\nLoadState=not-found\nActiveState=failed")
 	f.Add("Id=a.service\nLoadState=loaded\nActiveState=active\n\ninvalid\nId=a.service")
 	f.Add("Id=a.service\nId=b.service\nLoadState=loaded\nActiveState=active")
+	f.Add("Id=a.service\nLoadState=loaded\nActiveState=inactive\nUnitFileState=disabled")
+	f.Add("Id=a.service\nLoadState=not-found\nActiveState=inactive\nUnitFileState=")
 	f.Fuzz(func(t *testing.T, input string) {
 		out := parseServiceStates(input, []string{"a.service", "b.service"})
 		if len(out) != 2 {
@@ -631,6 +633,16 @@ func FuzzParseServiceStates(f *testing.F) {
 			case "active", "inactive", "failed", "unknown":
 			default:
 				t.Fatal("invalid state")
+			}
+		}
+		for id, unit := range parseUnitObservations(input, []string{"a.service", "b.service"}, true) {
+			if id != "a.service" && id != "b.service" {
+				t.Fatal("unexpected unit")
+			}
+			switch unit.enablement() {
+			case "enabled", "disabled", "unknown":
+			default:
+				t.Fatal("invalid enablement")
 			}
 		}
 	})
