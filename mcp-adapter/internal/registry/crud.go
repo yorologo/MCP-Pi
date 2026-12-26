@@ -902,6 +902,7 @@ type ActivityEvent struct {
 	ErrorCode        string `json:"error_code"`
 	BytesTransferred int64  `json:"bytes_transferred"`
 	Detail           string `json:"detail"`
+	DetailBytes      int64  `json:"detail_bytes,omitempty"`
 }
 
 // Shared SQL predicates keep result labels and filters consistent without
@@ -992,21 +993,23 @@ func buildActivityWhere(filter ActivityFilter) (string, []interface{}) {
 }
 
 func (s *Store) ListActivity(ctx context.Context, limit, offset int, filter ActivityFilter) ([]ActivityEvent, error) {
-	return s.listActivity(ctx, limit, offset, filter, true)
+	return s.listActivity(ctx, limit, offset, filter, "COALESCE(detail, '')", "0")
 }
 
 // ListActivityMetadata omits legacy detail payloads from the SQLite projection.
 func (s *Store) ListActivityMetadata(ctx context.Context, limit, offset int, filter ActivityFilter) ([]ActivityEvent, error) {
-	return s.listActivity(ctx, limit, offset, filter, false)
+	return s.listActivity(ctx, limit, offset, filter, "''", "0")
 }
 
-func (s *Store) listActivity(ctx context.Context, limit, offset int, filter ActivityFilter, includeDetail bool) ([]ActivityEvent, error) {
+// ListActivityPreview bounds the bytes transferred from SQLite into the
+// rendered activity table. Full reads remain available to existing callers.
+func (s *Store) ListActivityPreview(ctx context.Context, limit, offset int, filter ActivityFilter) ([]ActivityEvent, error) {
+	return s.listActivity(ctx, limit, offset, filter, activityDetailPreviewSQL, activityDetailSizeSQL)
+}
+
+func (s *Store) listActivity(ctx context.Context, limit, offset int, filter ActivityFilter, detail, detailSize string) ([]ActivityEvent, error) {
 	where, args := buildActivityWhere(filter)
-	detail := "''"
-	if includeDetail {
-		detail = "COALESCE(detail, '')"
-	}
-	q := "SELECT id, timestamp, actor, action, COALESCE(target_id, ''), COALESCE(project_id, ''), COALESCE(duration_ms, 0), " + activitySuccess + ", " + activityResult + ", COALESCE(error_code, ''), COALESCE(bytes_transferred, 0), " + detail + " FROM activity" + where + " ORDER BY id DESC LIMIT ? OFFSET ?"
+	q := "SELECT id, timestamp, actor, action, COALESCE(target_id, ''), COALESCE(project_id, ''), COALESCE(duration_ms, 0), " + activitySuccess + ", " + activityResult + ", COALESCE(error_code, ''), COALESCE(bytes_transferred, 0), " + detail + ", " + detailSize + " FROM activity" + where + " ORDER BY id DESC LIMIT ? OFFSET ?"
 	args = append(args, limit, offset)
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -1018,7 +1021,7 @@ func (s *Store) listActivity(ctx context.Context, limit, offset int, filter Acti
 	for rows.Next() {
 		var e ActivityEvent
 		var succ int
-		if err := rows.Scan(&e.ID, &e.Timestamp, &e.Actor, &e.Action, &e.TargetID, &e.ProjectID, &e.DurationMS, &succ, &e.Result, &e.ErrorCode, &e.BytesTransferred, &e.Detail); err != nil {
+		if err := rows.Scan(&e.ID, &e.Timestamp, &e.Actor, &e.Action, &e.TargetID, &e.ProjectID, &e.DurationMS, &succ, &e.Result, &e.ErrorCode, &e.BytesTransferred, &e.Detail, &e.DetailBytes); err != nil {
 			return nil, fmt.Errorf("scan activity: %w", err)
 		}
 		e.Success = succ == 1

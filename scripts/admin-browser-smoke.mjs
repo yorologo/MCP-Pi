@@ -206,6 +206,14 @@ try {
   assert.match(await evaluate('document.querySelector("#activity-results > p").innerText'),/Page 1 of 1.*0 matching entries/);
   assert.equal(await evaluate('document.querySelector("#activity-actor").value'),"fixture-no-matching-actor");
   console.log("ADMIN_ACTIVITY_PAGINATION_PASS");
+  await navigate("/activity",'a[href^="/activity/detail?id="]',"en");
+  await evaluate(`document.querySelector('a[href^="/activity/detail?id="]').click()`);
+  await waitFor("/activity/detail","#activity-detail-content","en");
+  assert.match(await evaluate('document.querySelector("h1").textContent'),/Activity detail #/);
+  assert.ok(await evaluate(`!!document.querySelector('a[href*="raw=1"]')`));
+  await assertLayout(390,"activity-detail","en");
+  console.log("ADMIN_ACTIVITY_DETAIL_PASS");
+
   let layouts=0;
   for(const lang of ["en","es","pt"]){
     await navigate("/settings","#admin-language");

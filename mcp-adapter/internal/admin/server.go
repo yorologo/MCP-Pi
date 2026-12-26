@@ -544,6 +544,7 @@ func (s *Server) registerRoutes() {
 	// Activity
 	s.mux.HandleFunc("/activity", s.requireAuth(s.handleActivity))
 	s.mux.HandleFunc("/activity/summary", s.requireAuth(s.handleActivitySummary))
+	s.mux.HandleFunc("/activity/detail", s.requireAuth(s.handleActivityDetail))
 
 	// Settings
 	s.mux.HandleFunc("/settings", s.requireAuth(s.handleSettings))

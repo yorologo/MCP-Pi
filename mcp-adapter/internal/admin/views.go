@@ -2915,7 +2915,7 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
 	}
 
 	offset := (page - 1) * limit
-	items, err := s.cfg.Store.ListActivity(ctx, limit, offset, filter)
+	items, err := s.cfg.Store.ListActivityPreview(ctx, limit, offset, filter)
 	if err != nil {
 		http.Error(w, "Failed to load activity.", http.StatusInternalServerError)
 		return
@@ -2924,6 +2924,12 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, "Failed to render activity timestamps.", http.StatusInternalServerError)
 		return
+	}
+
+	previewItems := make([]activityPreview, 0, len(items))
+	for _, item := range items {
+		text, escaped := formatAuditBytes(item.Detail)
+		previewItems = append(previewItems, activityPreview{ActivityEvent: item, Preview: text, Escaped: escaped})
 	}
 
 	buildURL := func(p int) string {
@@ -2960,7 +2966,7 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.render(w, r, "activity.html", pongo2.Context{
-		"items":          items,
+		"items":          previewItems,
 		"page":           page,
 		"total_pages":    totalPages,
 		"total":          total,

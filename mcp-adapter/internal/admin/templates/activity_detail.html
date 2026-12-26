@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}{{ tr("Activity detail") }} - MCP Gateway Admin{% endblock %}
+{% block content %}
+<div class="space-y-5">
+  <div class="page-header">
+    <div><h1 class="page-title">{{ tr("Activity detail") }} #{{ event_id }}</h1><p class="page-description">{{ actor }} · {{ action }} · {{ timestamp }} UTC</p></div>
+    <a href="/activity" class="btn-secondary">{{ tr("Activity Audit") }}</a>
+  </div>
+  <section class="card p-4 sm:p-5 space-y-4">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <p class="field-help">{{ tr("Byte range") }} [{{ start }}, {{ end }}) / {{ total }}</p>
+      <a href="{{ raw_url }}" class="btn-secondary">{{ tr("Download these exact bytes") }}</a>
+    </div>
+    {% if escaped %}<p role="alert" class="text-xs text-amber-400">{{ tr("Escaped byte representation; use the download for exact data.") }}</p>{% endif %}
+    <pre id="activity-detail-content" class="whitespace-pre-wrap break-all overflow-x-auto text-sm">{{ detail }}</pre>
+    <nav class="flex flex-wrap gap-2">
+      {% if prev_url %}<a href="{{ prev_url }}" class="btn-secondary">{{ tr("← Previous") }}</a>{% endif %}
+      {% if next_url %}<a href="{{ next_url }}" class="btn-secondary">{{ tr("Next →") }}</a>{% endif %}
+    </nav>
+  </section>
+</div>
+{% endblock %}

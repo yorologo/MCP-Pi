@@ -1,5 +1,10 @@
 {
   "es": {
+    "Activity detail": "Detalle de actividad",
+    "Byte range": "Intervalo de bytes",
+    "Download these exact bytes": "Descargar estos bytes exactos",
+    "Escaped byte representation; use the download for exact data.": "Representación de bytes escapados; usa la descarga para obtener los datos exactos.",
+    "View detail": "Ver detalle",
     "(disabled)": "(deshabilitado)",
     "* (all projects in scope)": "* (todos los proyectos del ámbito)",
     "* (all targets)": "* (todos los dispositivos)",
@@ -762,6 +767,11 @@
     "🔨 Run Safe Maintenance": "🔨 Ejecutar mantenimiento seguro"
   },
   "pt": {
+    "Activity detail": "Detalhes da atividade",
+    "Byte range": "Intervalo de bytes",
+    "Download these exact bytes": "Baixar estes bytes exatos",
+    "Escaped byte representation; use the download for exact data.": "Representação de bytes escapados; use o download para obter os dados exatos.",
+    "View detail": "Ver detalhes",
     "(disabled)": "(desabilitado)",
     "* (all projects in scope)": "* (todos os projetos do escopo)",
     "* (all targets)": "* (todos os dispositivos)",
