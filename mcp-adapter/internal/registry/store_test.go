@@ -548,7 +548,7 @@ func TestStoreCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.PruneBackedUpActivity(ctx, cutoff, "test", strings.Repeat("a", 64)); err != nil {
+	if _, err := store.PruneBackedUpActivity(ctx, cutoff, "test", strings.Repeat("a", 64), allowFixturePrune); err != nil {
 		t.Fatal(err)
 	}
 }

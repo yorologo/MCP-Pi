@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -60,6 +61,7 @@ type FileInfo struct {
 	SchemaVersion int
 	SizeBytes     int64
 	SHA256        string
+	observation   *BackupReceiptGuard
 }
 
 const backupStepPages int32 = 128
@@ -217,14 +219,14 @@ func (r contextReader) Read(p []byte) (int, error) {
 // Inspect observes a potentially live Registry. Its main-file digest does not
 // describe uncheckpointed WAL contents; use InspectBackup for standalone files.
 func Inspect(ctx context.Context, path string) (FileInfo, error) {
-	return inspect(ctx, path, false)
+	return inspect(ctx, path, false, nil)
 }
 
 // InspectBackup verifies the exact standalone file whose digest is reported.
 // A WAL or rollback journal may contain pages not represented by that digest.
 // Never interpret or recover such sidecars as part of a managed backup.
 func InspectBackup(ctx context.Context, path string) (FileInfo, error) {
-	return inspect(ctx, path, true)
+	return inspect(ctx, path, true, nil)
 }
 
 func rejectBackupSidecars(path string) error {
@@ -248,7 +250,44 @@ func sameBackupFile(before, after os.FileInfo) bool {
 		before.Mode() == after.Mode() && before.ModTime().Equal(after.ModTime())
 }
 
-func inspect(ctx context.Context, path string, standalone bool) (FileInfo, error) {
+// BackupReceiptGuard binds the exact observed standalone file to its path.
+// Rechecking metadata and sidecar absence is cheap enough at each batch.
+// This is observation, not an atomic transaction with the filesystem.
+type BackupReceiptGuard struct {
+	original, resolved string
+	observed           os.FileInfo
+}
+
+func (g *BackupReceiptGuard) Recheck(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if g == nil || g.observed == nil {
+		return fmt.Errorf("backup receipt guard unavailable")
+	}
+	current, err := os.Lstat(g.original)
+	resolved, resolveErr := filepath.EvalSymlinks(g.original)
+	if err != nil || resolveErr != nil || resolved != g.resolved || !sameBackupFile(g.observed, current) {
+		return fmt.Errorf("verified backup changed or disappeared")
+	}
+	return rejectBackupSidecars(g.resolved)
+}
+
+// VerifyBackupReceipt matches a previously integrity-verified backup's exact
+// SHA-256 and length. Equal bytes do not need a second integrity_check; the
+// returned guard does not independently claim SQLite integrity.
+func VerifyBackupReceipt(ctx context.Context, path, digest string, size int64) (*BackupReceiptGuard, error) {
+	if _, err := hex.DecodeString(digest); err != nil || len(digest) != 64 || size <= 0 || size == math.MaxInt64 {
+		return nil, fmt.Errorf("invalid backup receipt")
+	}
+	info, err := inspect(ctx, path, true, &FileInfo{SHA256: digest, SizeBytes: size})
+	if err != nil {
+		return nil, err
+	}
+	return info.observation, nil
+}
+
+func inspect(ctx context.Context, path string, standalone bool, receipt *FileInfo) (FileInfo, error) {
 	path = filepath.Clean(strings.TrimSpace(path))
 	if path == "." || path == "" {
 		return FileInfo{}, fmt.Errorf("database path is required")
@@ -304,7 +343,14 @@ func inspect(ctx context.Context, path string, standalone bool) (FileInfo, error
 		return FileInfo{}, errors.Join(fmt.Errorf("database path changed or is not a regular file"), f.Close())
 	}
 	h := sha256.New()
-	size, err := io.Copy(h, contextReader{ctx: ctx, r: f})
+	var reader io.Reader = contextReader{ctx: ctx, r: f}
+	if receipt != nil {
+		if opened.Size() != receipt.SizeBytes || opened.Mode().Perm()&0077 != 0 {
+			return FileInfo{}, errors.Join(fmt.Errorf("backup size differs from verified receipt or backup is not private"), f.Close())
+		}
+		reader = io.LimitReader(reader, receipt.SizeBytes+1)
+	}
+	size, err := io.Copy(h, reader)
 	closeErr := f.Close()
 	if err != nil {
 		return FileInfo{}, err
@@ -313,38 +359,48 @@ func inspect(ctx context.Context, path string, standalone bool) (FileInfo, error
 		return FileInfo{}, closeErr
 	}
 
-	u := &url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
-	q := u.Query()
-	q.Set("mode", "ro")
-	if standalone {
-		// No locks or sidecar creation: a backup must already be stable.
-		q.Set("immutable", "1")
-	}
-	q.Set("_busy_timeout", "5000")
-	u.RawQuery = q.Encode()
-	db, err := sql.Open("sqlite", u.String())
-	if err != nil {
-		return FileInfo{}, err
-	}
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	defer db.Close()
+	digest := hex.EncodeToString(h.Sum(nil))
 	var integrity string
-	if err := db.QueryRowContext(ctx, "PRAGMA integrity_check;").Scan(&integrity); err != nil {
-		return FileInfo{}, err
-	}
 	var schemaVersion int
-	if err := db.QueryRowContext(ctx, "PRAGMA user_version;").Scan(&schemaVersion); err != nil {
-		return FileInfo{}, err
+	if receipt != nil {
+		if size != receipt.SizeBytes || digest != receipt.SHA256 {
+			return FileInfo{}, fmt.Errorf("backup content differs from verified receipt")
+		}
+	} else {
+		u := &url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
+		q := u.Query()
+		q.Set("mode", "ro")
+		if standalone {
+			// No locks or sidecar creation: a backup must already be stable.
+			q.Set("immutable", "1")
+		}
+		q.Set("_busy_timeout", "5000")
+		u.RawQuery = q.Encode()
+		db, err := sql.Open("sqlite", u.String())
+		if err != nil {
+			return FileInfo{}, err
+		}
+		db.SetMaxOpenConns(1)
+		db.SetMaxIdleConns(1)
+		defer db.Close()
+		if err := db.QueryRowContext(ctx, "PRAGMA integrity_check;").Scan(&integrity); err != nil {
+			return FileInfo{}, err
+		}
+		if err := db.QueryRowContext(ctx, "PRAGMA user_version;").Scan(&schemaVersion); err != nil {
+			return FileInfo{}, err
+		}
 	}
+	var observation *BackupReceiptGuard
 	if standalone {
-		after, err := os.Lstat(original)
-		resolved, resolveErr := filepath.EvalSymlinks(original)
-		if err != nil || resolveErr != nil || resolved != abs || opened.Size() != size || !sameBackupFile(opened, after) {
+		guard := &BackupReceiptGuard{original: original, resolved: abs, observed: opened}
+		if opened.Size() != size {
 			return FileInfo{}, fmt.Errorf("backup changed during inspection")
 		}
-		if err := rejectBackupSidecars(abs); err != nil {
+		if err := guard.Recheck(ctx); err != nil {
 			return FileInfo{}, err
+		}
+		if receipt != nil {
+			observation = guard
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -354,6 +410,7 @@ func inspect(ctx context.Context, path string, standalone bool) (FileInfo, error
 		Integrity:     integrity,
 		SchemaVersion: schemaVersion,
 		SizeBytes:     size,
-		SHA256:        hex.EncodeToString(h.Sum(nil)),
+		SHA256:        digest,
+		observation:   observation,
 	}, nil
 }

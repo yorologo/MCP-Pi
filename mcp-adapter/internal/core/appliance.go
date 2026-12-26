@@ -802,7 +802,11 @@ func summarizeDoctorChecks(checks []DoctorCheck) (passed, failed, warnings int) 
 	return passed, failed, warnings
 }
 
-func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) (response Response) {
+func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) Response {
+	return c.gatewayMaintenance(ctx, requestID, actor, c.GatewayDoctor)
+}
+
+func (c *Core) gatewayMaintenance(ctx context.Context, requestID, actor string, doctor func(context.Context, string, DoctorOptions) Response) (response Response) {
 	started := time.Now()
 	requestID = lifecycleRequestID(requestID)
 	phases := map[string]int64{}
@@ -860,13 +864,27 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 	bakHash, _ := bakResult["sha256"].(string)
 	detail["backup_sha256"] = bakHash
 	phaseStarted = time.Now()
+	guard, err := sqliteutil.VerifyBackupReceipt(ctx, bakPath, bakHash, bakSize)
+	if err != nil {
+		detail["backup_receipt_recheck_failed"] = true
+		return errorResponseWithResult("gateway_maintenance", "ACTIVITY_RETENTION_FAILED", "Cannot match verified backup receipt: "+err.Error(), map[string]any{
+			"backup_created": bakPath, "backup_sha256": bakHash, "pruned_activity_count": int64(0), "maintenance_complete": false, "phase_timings_ms": phases, "backup_receipt_recheck_failed": true,
+		}, requestID, "", "", started)
+	}
+	verifyReceipt := func(checkCtx context.Context) error {
+		err := guard.Recheck(checkCtx)
+		if err != nil {
+			detail["backup_receipt_recheck_failed"] = true
+		}
+		return err
+	}
 	snapshot, err := registry.OpenReadOnlyStore(ctx, bakPath)
 	if err != nil {
 		return errorResponse("gateway_maintenance", "ACTIVITY_RETENTION_FAILED", "Cannot open verified backup", requestID, "", "", started)
 	}
 	backedUp, err := snapshot.ActivityHighWatermark(ctx)
 	closeErr := snapshot.Close()
-	if err != nil || closeErr != nil || backedUp < cutoff {
+	if err != nil || closeErr != nil || backedUp < cutoff || verifyReceipt(ctx) != nil {
 		return errorResponse("gateway_maintenance", "ACTIVITY_RETENTION_FAILED", "Backup does not cover retention cutoff", requestID, "", "", started)
 	}
 
@@ -913,6 +931,11 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 		if prefix == "gateway_backup_" {
 			keep = 5
 		}
+		if err := verifyReceipt(ctx); err != nil {
+			return errorResponseWithResult("gateway_maintenance", "ACTIVITY_RETENTION_FAILED", "Verified backup unavailable before rotation: "+err.Error(), map[string]any{
+				"backup_created": bakPath, "backup_sha256": bakHash, "pruned_activity_count": int64(0), "pruned_backups_count": prunedCount, "maintenance_complete": false, "phase_timings_ms": phases, "backup_receipt_recheck_failed": true,
+			}, requestID, "", "", started)
+		}
 		pruned, err := pruneManagedBackups(ctx, files, keep, protectedRollbackBackup, bakPath)
 		prunedCount += pruned
 		detail["pruned"] = prunedCount
@@ -930,7 +953,7 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 	// Reuse its explicit evidence instead of scanning the same database twice.
 	phases["backup_rotation"] = durationMS(phaseStarted)
 	phaseStarted = time.Now()
-	docResp := c.GatewayDoctor(ctx, requestID, DoctorOptions{})
+	docResp := doctor(ctx, requestID, DoctorOptions{})
 	phases["doctor"] = durationMS(phaseStarted)
 	docResult, ok := docResp.Result.(map[string]any)
 	if !ok {
@@ -958,7 +981,7 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 		defer cancel()
 	}
 	phaseStarted = time.Now()
-	activityPruned, err := c.store.PruneBackedUpActivity(pruneCtx, cutoff, nonEmpty(actor, "mcp-local"), bakHash)
+	activityPruned, err := c.store.PruneBackedUpActivity(pruneCtx, cutoff, nonEmpty(actor, "mcp-local"), bakHash, verifyReceipt)
 	phases["retention"] = durationMS(phaseStarted)
 	detail["pruned_activity_count"] = activityPruned
 	if err != nil {
@@ -966,7 +989,7 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 		// Preserve its progress and backup identity without claiming completion.
 		return errorResponseWithResult("gateway_maintenance", "ACTIVITY_RETENTION_FAILED", err.Error(), map[string]any{
 			"backup_created": bakPath, "backup_sha256": bakHash, "pruned_activity_count": activityPruned, "maintenance_complete": false, "phase_timings_ms": phases,
-			"pruned_backups_count": prunedCount, "rollback_rotation_skipped": rollbackErr != nil,
+			"pruned_backups_count": prunedCount, "rollback_rotation_skipped": rollbackErr != nil, "backup_receipt_recheck_failed": detail["backup_receipt_recheck_failed"] == true,
 		}, requestID, "", "", started)
 	}
 

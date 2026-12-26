@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -138,5 +139,86 @@ func TestInspectBackupStandaloneBoundaries(t *testing.T) {
 	}
 	if check, err = InspectBackup(ctx, path); err != nil || check != proof {
 		t.Fatalf("restore modified backup evidence: %+v %v", check, err)
+	}
+}
+
+func TestVerifyBackupReceiptDetectsChangedEvidence(t *testing.T) {
+	ctx := context.Background()
+	for _, mode := range []string{"changed-bytes", "wrong-size", "wrong-hash", "sidecar", "replaced", "hardlink", "broad-mode"} {
+		t.Run(mode, func(t *testing.T) {
+			live := filepath.Join(t.TempDir(), "live.db")
+			db, err := OpenRaw(ctx, live, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if _, err = db.Exec("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('verified')"); err != nil {
+				t.Fatal(err)
+			}
+			backup := filepath.Join(t.TempDir(), "backup.db")
+			info, err := Backup(ctx, db, backup)
+			if err != nil {
+				t.Fatal(err)
+			}
+			guard, err := VerifyBackupReceipt(ctx, backup, info.SHA256, info.SizeBytes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = guard.Recheck(ctx); err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "changed-bytes":
+				data, e := os.ReadFile(backup)
+				if e != nil {
+					t.Fatal(e)
+				}
+				data[len(data)-1] ^= 1
+				if e = os.WriteFile(backup, data, 0600); e != nil {
+					t.Fatal(e)
+				}
+			case "wrong-size":
+				if _, e := VerifyBackupReceipt(ctx, backup, info.SHA256, info.SizeBytes+1); e == nil {
+					t.Fatal("wrong length accepted")
+				}
+				return
+			case "wrong-hash":
+				if _, e := VerifyBackupReceipt(ctx, backup, strings.Repeat("0", 64), info.SizeBytes); e == nil {
+					t.Fatal("wrong digest accepted")
+				}
+				return
+			case "sidecar":
+				if e := os.WriteFile(backup+"-wal", []byte("fixture"), 0600); e != nil {
+					t.Fatal(e)
+				}
+			case "replaced":
+				data, e := os.ReadFile(backup)
+				if e != nil {
+					t.Fatal(e)
+				}
+				if e = os.Rename(backup, backup+".original"); e != nil {
+					t.Fatal(e)
+				}
+				if e = os.WriteFile(backup, data, 0600); e != nil {
+					t.Fatal(e)
+				}
+			case "hardlink":
+				if e := os.Link(backup, backup+".link"); e != nil {
+					t.Fatal(e)
+				}
+			case "broad-mode":
+				if e := os.Chmod(backup, 0644); e != nil {
+					t.Fatal(e)
+				}
+			}
+			if err = guard.Recheck(ctx); err == nil {
+				t.Fatal("changed receipt accepted")
+			}
+			if mode != "replaced" {
+				if _, err = VerifyBackupReceipt(ctx, backup, info.SHA256, info.SizeBytes); err == nil {
+					t.Fatal("changed receipt freshly accepted")
+				}
+			}
+		})
 	}
 }

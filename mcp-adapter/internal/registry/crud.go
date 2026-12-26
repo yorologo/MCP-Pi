@@ -811,8 +811,8 @@ const activityPruneBatchSize = 1000
 // PruneBackedUpActivity removes only backed-up rows, in separately audited
 // transactions. A non-nil error may accompany committed progress; it never
 // means the earlier successful batches were rolled back.
-func (s *Store) PruneBackedUpActivity(ctx context.Context, cutoff int64, actor, backupHash string) (int64, error) {
-	if _, err := hex.DecodeString(backupHash); cutoff < 0 || len(backupHash) != 64 || err != nil {
+func (s *Store) PruneBackedUpActivity(ctx context.Context, cutoff int64, actor, backupHash string, verifyBackup func(context.Context) error) (int64, error) {
+	if _, err := hex.DecodeString(backupHash); cutoff < 0 || len(backupHash) != 64 || err != nil || verifyBackup == nil {
 		return 0, fmt.Errorf("invalid backup evidence")
 	}
 	var total int64
@@ -820,7 +820,7 @@ func (s *Store) PruneBackedUpActivity(ctx context.Context, cutoff int64, actor, 
 		if err := ctx.Err(); err != nil {
 			return total, err
 		}
-		count, err := s.pruneActivityBatch(ctx, cutoff, actor, backupHash)
+		count, err := s.pruneActivityBatch(ctx, cutoff, actor, backupHash, verifyBackup)
 		if err != nil {
 			return total, err
 		}
@@ -831,9 +831,12 @@ func (s *Store) PruneBackedUpActivity(ctx context.Context, cutoff int64, actor, 
 	}
 }
 
-func (s *Store) pruneActivityBatch(ctx context.Context, cutoff int64, actor, backupHash string) (int64, error) {
+func (s *Store) pruneActivityBatch(ctx context.Context, cutoff int64, actor, backupHash string, verifyBackup func(context.Context) error) (int64, error) {
 	var count int64
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		if err := verifyBackup(ctx); err != nil {
+			return err
+		}
 		var raw string
 		if err := tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='activity_retention'").Scan(&raw); err != nil {
 			return err
@@ -875,7 +878,10 @@ func (s *Store) pruneActivityBatch(ctx context.Context, cutoff int64, actor, bac
 		if err != nil {
 			return err
 		}
-		return recordActivityExec(ctx, tx, Activity{Actor: actor, Action: "ACTIVITY_PRUNE", Success: true, Detail: string(detail)})
+		if err := recordActivityExec(ctx, tx, Activity{Actor: actor, Action: "ACTIVITY_PRUNE", Success: true, Detail: string(detail)}); err != nil {
+			return err
+		}
+		return verifyBackup(ctx)
 	})
 	if err != nil {
 		return 0, err

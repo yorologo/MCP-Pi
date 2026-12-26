@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -12,6 +13,9 @@ import (
 
 	"mcp-gateway-adapter/internal/sqliteutil"
 )
+
+// SQL-only fixtures isolate batch semantics from filesystem verification.
+func allowFixturePrune(context.Context) error { return nil }
 
 func TestRetentionCutoffAndAuditAtomicity(t *testing.T) {
 	store, ctx := seededStore(t)
@@ -32,7 +36,7 @@ func TestRetentionCutoffAndAuditAtomicity(t *testing.T) {
 	if _, err := store.DB().ExecContext(ctx, `CREATE TRIGGER reject_prune BEFORE INSERT ON activity WHEN NEW.action='ACTIVITY_PRUNE' BEGIN SELECT RAISE(ABORT,'audit unavailable'); END;`); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := store.PruneBackedUpActivity(ctx, cutoff, "test", hash); err == nil || n != 0 {
+	if n, err := store.PruneBackedUpActivity(ctx, cutoff, "test", hash, allowFixturePrune); err == nil || n != 0 {
 		t.Fatalf("audit failure n=%d err=%v", n, err)
 	}
 	if n, err := store.GetActivityCount(ctx); err != nil || n != 270 {
@@ -44,13 +48,13 @@ func TestRetentionCutoffAndAuditAtomicity(t *testing.T) {
 	if err := store.SetSetting(ctx, "activity_retention", "bad"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.PruneBackedUpActivity(ctx, cutoff, "test", hash); err == nil {
+	if _, err := store.PruneBackedUpActivity(ctx, cutoff, "test", hash, allowFixturePrune); err == nil {
 		t.Fatal("invalid retention accepted")
 	}
 	if err := store.SetSetting(ctx, "activity_retention", "100"); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := store.PruneBackedUpActivity(ctx, cutoff, "test", hash); err != nil || n != 150 {
+	if n, err := store.PruneBackedUpActivity(ctx, cutoff, "test", hash, allowFixturePrune); err != nil || n != 150 {
 		t.Fatalf("prune count=%d err=%v", n, err)
 	}
 	var fresh, audits int
@@ -240,7 +244,7 @@ func TestRetentionWaitsForReservedWriter(t *testing.T) {
 	}
 	released := make(chan error, 1)
 	go func() { time.Sleep(200 * time.Millisecond); _, err := conn.ExecContext(ctx, "COMMIT"); released <- err }()
-	n, pruneErr := store.PruneBackedUpActivity(ctx, cutoff, "test", strings.Repeat("a", 64))
+	n, pruneErr := store.PruneBackedUpActivity(ctx, cutoff, "test", strings.Repeat("a", 64), allowFixturePrune)
 	if err := <-released; err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +319,7 @@ func testBackedUpRetentionAtScale(t *testing.T, rows, keep int) {
 	}
 	t.Logf("snapshot_validation_ms=%d", time.Since(verifiedAt).Milliseconds())
 	pruneAt := time.Now()
-	n, err := store.PruneBackedUpActivity(ctx, cutoff, "lab", info.SHA256)
+	n, err := store.PruneBackedUpActivity(ctx, cutoff, "lab", info.SHA256, allowFixturePrune)
 	t.Logf("prune_ms=%d", time.Since(pruneAt).Milliseconds())
 	if err != nil || n < int64(rows-keep) {
 		t.Fatalf("pruned=%d err=%v", n, err)
@@ -344,13 +348,13 @@ func TestRetentionUsesRowCountNotConsecutiveIDs(t *testing.T) {
 	if _, err := store.DB().ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<99) INSERT INTO activity(id,action) SELECT i*10,'seed' FROM n`); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := store.PruneBackedUpActivity(ctx, 990, "test", hash); err != nil || n != 0 {
+	if n, err := store.PruneBackedUpActivity(ctx, 990, "test", hash, allowFixturePrune); err != nil || n != 0 {
 		t.Fatalf("below retention pruned=%d err=%v", n, err)
 	}
 	if _, err := store.DB().ExecContext(ctx, `INSERT INTO activity(id,action) VALUES (1000,'seed'),(2000,'new'),(3000,'new')`); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := store.PruneBackedUpActivity(ctx, 1000, "test", hash); err != nil || n != 2 {
+	if n, err := store.PruneBackedUpActivity(ctx, 1000, "test", hash, allowFixturePrune); err != nil || n != 2 {
 		t.Fatalf("sparse IDs pruned=%d err=%v", n, err)
 	}
 	var low, fresh int
@@ -378,7 +382,7 @@ func TestRetentionPartialProgressIsAudited(t *testing.T) {
 		t.Fatal(err)
 	}
 	hash := strings.Repeat("a", 64)
-	n, err := store.PruneBackedUpActivity(ctx, cutoff, "test", hash)
+	n, err := store.PruneBackedUpActivity(ctx, cutoff, "test", hash, allowFixturePrune)
 	if err == nil || n != activityPruneBatchSize {
 		t.Fatalf("partial count=%d err=%v", n, err)
 	}
@@ -392,7 +396,7 @@ func TestRetentionPartialProgressIsAudited(t *testing.T) {
 	if _, err := store.DB().ExecContext(ctx, "DROP TRIGGER reject_second_prune"); err != nil {
 		t.Fatal(err)
 	}
-	n, err = store.PruneBackedUpActivity(ctx, cutoff, "test", hash)
+	n, err = store.PruneBackedUpActivity(ctx, cutoff, "test", hash, allowFixturePrune)
 	if err != nil || n < 1400 {
 		t.Fatalf("resume count=%d err=%v", n, err)
 	}
@@ -416,7 +420,7 @@ func TestRetentionRechecksPolicyBetweenBatches(t *testing.T) {
 	if _, err := store.DB().ExecContext(ctx, `CREATE TRIGGER retention_change AFTER INSERT ON activity WHEN NEW.action='ACTIVITY_PRUNE' BEGIN UPDATE settings SET value='2500' WHERE key='activity_retention'; END;`); err != nil {
 		t.Fatal(err)
 	}
-	n, err := store.PruneBackedUpActivity(ctx, cutoff, "test", strings.Repeat("a", 64))
+	n, err := store.PruneBackedUpActivity(ctx, cutoff, "test", strings.Repeat("a", 64), allowFixturePrune)
 	if err != nil || n != activityPruneBatchSize {
 		t.Fatalf("pruned=%d err=%v", n, err)
 	}
@@ -492,4 +496,59 @@ func BenchmarkDoctorClientInventory(b *testing.B) {
 			}
 		}
 	})
+}
+
+func TestRetentionBackupReceiptLossRollsBackBatch(t *testing.T) {
+	for _, failCheck := range []int{1, 2, 3, 4} {
+		t.Run(fmt.Sprint(failCheck), func(t *testing.T) {
+			store, ctx := seededStore(t)
+			if err := store.SetSetting(ctx, "activity_retention", "100"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.DB().Exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2500) INSERT INTO activity(action) SELECT 'seed' FROM n"); err != nil {
+				t.Fatal(err)
+			}
+			cutoff, err := store.ActivityHighWatermark(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "verified.db")
+			info, err := sqliteutil.Backup(ctx, store.DB(), path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			guard, err := sqliteutil.VerifyBackupReceipt(ctx, path, info.SHA256, info.SizeBytes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checks := 0
+			verify := func(ctx context.Context) error {
+				checks++
+				if checks == failCheck {
+					// Synthetic disappearance by creating an unverified sidecar.
+					if err := os.WriteFile(path+"-wal", []byte("fixture"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return guard.Recheck(ctx)
+			}
+			count, err := store.PruneBackedUpActivity(ctx, cutoff, "test", info.SHA256, verify)
+			want := int64(0)
+			wantAudit := 0
+			if failCheck > 2 {
+				want = 1000
+				wantAudit = 1
+			}
+			if err == nil || count != want {
+				t.Fatalf("pruned=%d error=%v want=%d", count, err, want)
+			}
+			var remaining, audit int
+			if err = store.DB().QueryRow("SELECT count(*) FROM activity WHERE action='seed'").Scan(&remaining); err != nil || remaining != 2500-int(want) {
+				t.Fatalf("remaining=%d err=%v", remaining, err)
+			}
+			if err = store.DB().QueryRow("SELECT count(*) FROM activity WHERE action='ACTIVITY_PRUNE'").Scan(&audit); err != nil || audit != wantAudit {
+				t.Fatalf("audit count=%d err=%v", audit, err)
+			}
+		})
+	}
 }
