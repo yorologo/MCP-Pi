@@ -140,7 +140,7 @@ Create a backup:
 
     sudo -u mcp-gateway mcp-gateway backup
 
-Manual backup defaults to 60 seconds; use `backup -timeout 3m` for a larger verified snapshot (maximum 3 minutes). The installer uses that explicit lifecycle budget before stopping any runtime service. If backup fails, do not bypass the rollback snapshot gate or substitute a live file copy. Backup errors identify the copy or inspection phase; a timeout alone does not prove the cause of slow progress.
+Manual backup defaults to 60 seconds; use `backup -timeout 3m` for a larger verified snapshot (maximum 3 minutes). The installer uses that explicit lifecycle budget for a verified online preflight snapshot before stopping any runtime service, then takes a second verified snapshot after proving quiescence. Only the stopped snapshot becomes the rollback pointer, so writes committed after the online copy are not lost. The online snapshot is retained under normal managed retention. The second copy adds time to the maintenance window; if it fails, the Registry changes presence, or runtime quiescence is lost, activation is refused before moving or migrating the current runtime. Do not bypass the snapshot gate or substitute a live file copy. Backup errors identify the copy or inspection phase; a timeout alone does not prove the cause of slow progress.
 
 For manual restore, stop the appliance:
 

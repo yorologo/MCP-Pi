@@ -25,6 +25,19 @@ func TestInstallerRollbackCLIHelper(t *testing.T) {
 			switch os.Args[i+1] {
 			case "status":
 				os.Exit(cmdStatus(os.Args[i+2:]))
+			case "backup":
+				os.Exit(cmdBackup(os.Args[i+2:]))
+			case "fixture-write":
+				db, err := sqliteutil.OpenRaw(context.Background(), os.Args[i+2], false)
+				if err != nil {
+					os.Exit(1)
+				}
+				_, err = db.Exec("INSERT INTO rollback_fixture(v) VALUES ('late')")
+				closeErr := db.Close()
+				if err != nil || closeErr != nil {
+					os.Exit(1)
+				}
+				os.Exit(0)
 			case "restore":
 				os.Exit(cmdRestoreWithQuiescence(os.Args[i+2:], func(context.Context) error { return nil }))
 			}

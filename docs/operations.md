@@ -138,7 +138,7 @@ Normal user/operator updates use the same installer as first installation:
     ./install.sh --check     # optional, non-mutating candidate validation
     sudo ./install.sh
 
-The installer preserves the existing Registry/settings and private configuration, stages rollback evidence before activation, performs any supported schema migration explicitly, restarts the canonical appliance target and requires readiness/Doctor before reporting `INSTALL_VERIFIED`.
+The installer preserves the existing Registry/settings and private configuration, stages verified preflight rollback evidence before stopping services, verifies the final stopped Registry snapshot before activation, performs any supported schema migration explicitly, restarts the canonical appliance target and requires readiness/Doctor before reporting `INSTALL_VERIFIED`.
 
 Exact compatibility values belong to `compatibility.json`, `manifest.json`, Registry migrations/tests and `mcp-gateway version --json`. Maintainer exact-commit promotion and release publication belong in `CONTRIBUTING.md`, not in the operator lifecycle.
 

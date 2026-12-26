@@ -627,11 +627,11 @@ fi
 
 echo "[4/9] Preparing verified rollback set (no migration while services are active)..."
 save_system_files "$ROLLBACK_STAGE"
-FRESH_REGISTRY=0
-if [ -f "$DB_PATH" ]; then
-    stamp=$(date -u +%Y%m%dT%H%M%SZ)
-    db_backup="${DATA_DIR}/backups/gateway-pre-install-${stamp}.db"
-    backup_output=$(as_service "$STAGE/bin/mcp-gateway-adapter" backup -timeout 3m -db "$DB_PATH" "$db_backup")
+# Reuse the same verified SQLite backup contract for both snapshots.
+verified_install_registry_backup() {
+    db_backup=$1
+    backup_output=$(as_service "$STAGE/bin/mcp-gateway-adapter" backup -timeout 3m -db "$DB_PATH" "$db_backup") ||
+        fail "Registry backup failed: $db_backup"
     printf '%s\n' "$backup_output" | grep -Fq 'SQLite integrity: ok;' || fail "Registry backup failed integrity validation"
     backup_schema=$(printf '%s\n' "$backup_output" | sed -n 's/.*schema: \([0-9][0-9]*\);.*/\1/p' | head -n1)
     [ -n "$backup_schema" ] || fail "Registry backup did not report a schema version"
@@ -640,10 +640,16 @@ if [ -f "$DB_PATH" ]; then
         *" $backup_schema "*) ;;
         *) fail "Registry backup schema $backup_schema is not supported by this candidate" ;;
     esac
+    echo "      Registry backup: $db_backup"
+}
+FRESH_REGISTRY=0
+if [ -f "$DB_PATH" ]; then
+    stamp=$(date -u +%Y%m%dT%H%M%SZ)
+    verified_install_registry_backup "${DATA_DIR}/backups/gateway-pre-install-${stamp}-preflight.db"
     printf '%s\n' "$db_backup" > "$ROLLBACK_STAGE/registry-backup.path"
     rollback_registry_metadata=registry-backup.path
-    echo "      Registry backup: $db_backup"
 else
+    [ ! -e "$DB_PATH" ] && [ ! -L "$DB_PATH" ] || fail "Registry path is not a regular database: $DB_PATH"
     FRESH_REGISTRY=1
     touch "$ROLLBACK_STAGE/registry.absent"
     rollback_registry_metadata=registry.absent
@@ -654,6 +660,17 @@ echo "[5/9] Activating root-owned runtime and migrating Registry with services s
 stop_runtime
 CONTROL_PLANE_STOPPED=1
 require_runtime_quiescent || fail "runtime services did not stop cleanly; refusing activation"
+# The first online snapshot protects preflight, but a writer may have committed
+# between its completion and stop. Only the stopped Registry is the rollback
+# source for activation. Preserve the online backup even if this copy fails.
+if [ "$FRESH_REGISTRY" -eq 0 ]; then
+    [ -f "$DB_PATH" ] || fail "Registry disappeared before activation; refusing activation"
+    verified_install_registry_backup "${DATA_DIR}/backups/gateway-pre-install-${stamp}-stopped.db"
+    require_runtime_quiescent || fail "runtime restarted during final Registry backup; refusing activation"
+    printf '%s\n' "$db_backup" > "$ROLLBACK_STAGE/registry-backup.path"
+else
+    [ ! -e "$DB_PATH" ] && [ ! -L "$DB_PATH" ] || fail "Registry appeared before activation; refusing activation"
+fi
 rm -rf "$PREVIOUS_DIR"
 [ ! -d "$INSTALL_DIR" ] || mv "$INSTALL_DIR" "$PREVIOUS_DIR"
 promote_rollback_set "$ROLLBACK_STAGE"
