@@ -1052,22 +1052,37 @@ func scheduleRebootWithLogind(ctx context.Context, when time.Time) error {
 	return nil
 }
 
-func (c *Core) GatewayReboot(ctx context.Context, requestID, actor string, confirm bool) Response {
+func (c *Core) GatewayReboot(ctx context.Context, requestID, actor string, confirm bool) (response Response) {
 	started := time.Now()
+	requestID = lifecycleRequestID(requestID)
 	if blocked := c.operationalGate(ctx, "gateway_reboot", requestID, "", ""); blocked != nil {
 		return responseFromMap(blocked)
 	}
 	if !confirm {
 		return errorResponse("gateway_reboot", "INVALID_ARGUMENTS", "Appliance reboot requires explicit confirmation parameter 'confirm=true'", requestID, "", "", started)
 	}
-	if err := c.recordAuditRequired(ctx, actor, "REBOOT_REQUESTED", "", "", map[string]any{"actor": actor, "tool": "gateway_reboot"}, started); err != nil {
-		return errorResponse("gateway_reboot", "AUDIT_UNAVAILABLE", "Audit sink is unavailable for a critical operation", requestID, "", "", started)
+	detail := map[string]any{"request_id": requestID}
+	if err := c.recordAuditRequired(ctx, actor, "REBOOT_ATTEMPT", "", "", detail, started); err != nil {
+		r := errorResponse("gateway_reboot", "AUDIT_UNAVAILABLE", "Audit sink is unavailable for a critical operation", requestID, "", "", started)
+		r.Error.NotStarted = true
+		return r
 	}
+	defer func() {
+		if err := c.finishLifecycleAudit(ctx, actor, "REBOOT_SCHEDULE", detail, nil, response, started); err != nil {
+			message := "Reboot scheduling outcome audit could not be persisted. Verify appliance state before retrying."
+			if response.OK {
+				message = "Reboot scheduling was accepted by logind, but final audit evidence could not be persisted. Verify appliance state before retrying."
+			}
+			response = lifecycleAuditFailure(response, message, started)
+		}
+		response.DurationMS = durationMS(started)
+	}()
 
 	when := time.Now().Add(2 * time.Second)
 	if err := scheduleReboot(ctx, when); err != nil {
 		return errorResponse("gateway_reboot", "REBOOT_SCHEDULE_FAILED", err.Error(), requestID, "", "", started)
 	}
+	detail["scheduled_for"] = when.UTC().Format(time.RFC3339Nano)
 
 	return successResponse("gateway_reboot", map[string]any{
 		"reboot_scheduled": true,

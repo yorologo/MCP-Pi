@@ -104,7 +104,7 @@ Private SSH/host/tunnel credentials are reprovisioned from their authoritative s
 
 ## Appliance privilege
 
-Services keep `NoNewPrivileges`. Gateway reboot uses systemd-logind and a narrow polkit action; the service account is not granted general sudo.
+Services keep `NoNewPrivileges`. Gateway reboot uses systemd-logind and a narrow polkit action; the service account is not granted general sudo. A durable `REBOOT_ATTEMPT` precedes scheduling, and the correlated `REBOOT_SCHEDULE` records logind acceptance or the scheduling error, not proof that the machine restarted. If final audit evidence is unavailable, verify appliance state before retrying; an accepted reboot may already be scheduled.
 
 ## Audit
 
