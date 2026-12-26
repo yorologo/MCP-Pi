@@ -13,14 +13,19 @@ import (
 	"mcp-gateway-adapter/internal/registry"
 )
 
+// DirectoryInfo.Parent and FileInfo.Directory preserve the lexical ancestry.
+// FullName alone can name a child below a junction without exposing that link
+// in the child's own attributes. Use one check without extra SSH round trips.
+const windowsReparseAncestryFunction = `function Test-ReparseAncestry($entry){while($null -ne $entry){if(($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)-ne 0){return $true};if($entry -is [IO.DirectoryInfo]){$entry=$entry.Parent}else{$entry=$entry.Directory}};return $false};`
+
 func windowsResolveCanonicalPathScript(candidatePath string) string {
-	return "$ErrorActionPreference='Stop';$p=" + powerShellQuote(candidatePath) + ";" +
+	return "$ErrorActionPreference='Stop';" + windowsReparseAncestryFunction + "$p=" + powerShellQuote(candidatePath) + ";" +
 		"try{$item=Get-Item -LiteralPath $p -Force -ErrorAction Stop}" +
 		"catch [System.Management.Automation.ItemNotFoundException]{Write-Output 'MCPERR|NOT_FOUND|Path does not exist';exit 2}" +
 		"catch [System.UnauthorizedAccessException]{Write-Output 'MCPERR|PERMISSION_DENIED|Access denied to path';exit 25}" +
 		"catch{if($_.Exception -is [System.UnauthorizedAccessException] -or $_.Exception.InnerException -is [System.UnauthorizedAccessException]){Write-Output 'MCPERR|PERMISSION_DENIED|Access denied to path';exit 25};" +
 		"Write-Output ('MCPERR|SSH_FAILED|Canonical path probe failed: '+$_.Exception.Message);exit 26};" +
-		"if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){Write-Output 'MCPERR|SYMLINK_WRITE_DENIED|Reparse-point paths are not accepted as canonical roots on Windows';exit 6};" +
+		"if(Test-ReparseAncestry $item){Write-Output 'MCPERR|SYMLINK_WRITE_DENIED|Reparse-point paths or ancestors are not accepted on Windows';exit 6};" +
 		"[IO.Path]::GetFullPath($item.FullName)"
 }
 
@@ -328,11 +333,11 @@ func windowsSearchScript(projectRoot, searchRoot, pattern string, isRegex bool, 
 	if !isRegex {
 		simple = "$true"
 	}
-	return "$ErrorActionPreference='Stop';$root=" + powerShellQuote(projectRoot) + ";$base=" + powerShellQuote(searchRoot) + ";$pattern=" + powerShellQuote(pattern) + ";$limit=" + strconv.Itoa(limit) + ";" +
+	return "$ErrorActionPreference='Stop';" + windowsReparseAncestryFunction + "$root=" + powerShellQuote(projectRoot) + ";$base=" + powerShellQuote(searchRoot) + ";$pattern=" + powerShellQuote(pattern) + ";$limit=" + strconv.Itoa(limit) + ";" +
 		`$root=[IO.Path]::GetFullPath($root).TrimEnd([char]92);$base=[IO.Path]::GetFullPath($base);$cmp=[StringComparison]::OrdinalIgnoreCase;` +
 		`if(-not ($base.TrimEnd([char]92).Equals($root,$cmp) -or $base.StartsWith($root+[char]92,$cmp))){exit 6};` +
 		`if(-not (Test-Path -LiteralPath $base -PathType Container)){exit 2};` +
-		`$dir=Get-Item -LiteralPath $base -Force;while($null -ne $dir){if(($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)-ne 0){exit 6};$dir=$dir.Parent};` +
+		`$dir=Get-Item -LiteralPath $base -Force;if(Test-ReparseAncestry $dir){exit 6};` +
 		`function Search-Tree([string]$path){Get-ChildItem -LiteralPath $path | ForEach-Object {if(($_.Attributes -band [IO.FileAttributes]::ReparsePoint)-eq 0){if($_.PSIsContainer){Search-Tree $_.FullName}else{Select-String -LiteralPath $_.FullName -Pattern $pattern -SimpleMatch:` + simple + `}}}};` +
 		"Search-Tree $base | Select-Object -First $limit | ForEach-Object {$p=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($_.Path));$t=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($_.Line));Write-Output ($p+[char]9+$_.LineNumber+[char]9+$t)}"
 }

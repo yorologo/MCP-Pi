@@ -111,26 +111,30 @@ func remoteJoin(base, elem string, windows bool) string {
 }
 
 func windowsProbePathScript(candidatePath string) string {
-	return "$ErrorActionPreference='Stop';" +
+	return "$ErrorActionPreference='Stop';" + windowsReparseAncestryFunction +
+		// Share the error handler to preserve room for the path in the encoded
+		// command (Windows OpenSSH can launch through cmd.exe).
+		"function Fail-Probe($e,$where,$code,$denied=$false){if($denied -or $e -is [System.UnauthorizedAccessException] -or $e.InnerException -is [System.UnauthorizedAccessException]){Write-Output ('MCPERR|PERMISSION_DENIED|Access denied to '+$where.ToLowerInvariant());exit $code};Write-Output ('MCPERR|SSH_FAILED|'+$where+' probe failed: '+$e.Message);exit ($code+1)};" +
 		"$p=" + powerShellQuote(candidatePath) + ";" +
 		"$exists=$false;$islink=$false;$isfile=$false;$isdir=$false;$canon='';$sha='';$size=0;" +
 		"try{$i=Get-Item -LiteralPath $p -Force -ErrorAction Stop;$exists=$true;" +
 		"$islink=(($i.Attributes -band [IO.FileAttributes]::ReparsePoint)-ne 0);" +
+		"$ancestor=if($i -is [IO.DirectoryInfo]){$i.Parent}else{$i.Directory};" +
+		"if(Test-ReparseAncestry $ancestor){Write-Output 'MCPERR|SYMLINK_WRITE_DENIED|Path has a reparse-point ancestor';exit 6};" +
 		"$isdir=$i.PSIsContainer -and -not $islink;$isfile=(-not $i.PSIsContainer) -and -not $islink;" +
 		"$canon=[IO.Path]::GetFullPath($i.FullName);" +
 		"if($isfile){$size=$i.Length;$sha=(Get-FileHash -LiteralPath $p -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()}" +
 		"}catch [System.Management.Automation.ItemNotFoundException]{$exists=$false}" +
-		"catch [System.UnauthorizedAccessException]{Write-Output 'MCPERR|PERMISSION_DENIED|Access denied to path';exit 25}" +
-		"catch{if($_.Exception -is [System.UnauthorizedAccessException] -or $_.Exception.InnerException -is [System.UnauthorizedAccessException]){Write-Output 'MCPERR|PERMISSION_DENIED|Access denied to path';exit 25};" +
-		"Write-Output ('MCPERR|SSH_FAILED|Path probe failed: '+$_.Exception.Message);exit 26};" +
+		"catch [System.UnauthorizedAccessException]{Fail-Probe $_.Exception 'Path' 25 $true}" +
+		"catch{Fail-Probe $_.Exception 'Path' 25};" +
 		"$parent=Split-Path -Parent $p;if([string]::IsNullOrWhiteSpace($parent)){$parent='.'};" +
 		"$parentExists=$false;$parentLink=$false;$parentCanon='';" +
 		"try{$pi=Get-Item -LiteralPath $parent -Force -ErrorAction Stop;$parentExists=$true;" +
-		"$parentLink=(($pi.Attributes -band [IO.FileAttributes]::ReparsePoint)-ne 0);$parentCanon=[IO.Path]::GetFullPath($pi.FullName)}" +
+		"if(Test-ReparseAncestry $pi){Write-Output 'MCPERR|SYMLINK_WRITE_DENIED|Parent has a reparse-point path or ancestor';exit 6};" +
+		"$parentCanon=[IO.Path]::GetFullPath($pi.FullName)}" +
 		"catch [System.Management.Automation.ItemNotFoundException]{$parentExists=$false}" +
-		"catch [System.UnauthorizedAccessException]{Write-Output 'MCPERR|PERMISSION_DENIED|Access denied to parent path';exit 27}" +
-		"catch{if($_.Exception -is [System.UnauthorizedAccessException] -or $_.Exception.InnerException -is [System.UnauthorizedAccessException]){Write-Output 'MCPERR|PERMISSION_DENIED|Access denied to parent path';exit 27};" +
-		"Write-Output ('MCPERR|SSH_FAILED|Parent path probe failed: '+$_.Exception.Message);exit 28};" +
+		"catch [System.UnauthorizedAccessException]{Fail-Probe $_.Exception 'Parent path' 27 $true}" +
+		"catch{Fail-Probe $_.Exception 'Parent path' 27};" +
 		"function B64([string]$v){if([string]::IsNullOrEmpty($v)){return ''};return [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($v))};" +
 		"Write-Output ('exists='+([int]$exists));Write-Output ('is_symlink='+([int]$islink));Write-Output ('is_file='+([int]$isfile));Write-Output ('is_dir='+([int]$isdir));" +
 		"Write-Output ('canonical_b64='+(B64 $canon));Write-Output ('parent_exists='+([int]$parentExists));Write-Output ('parent_is_symlink='+([int]$parentLink));" +
