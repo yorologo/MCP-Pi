@@ -201,8 +201,11 @@ func TestWindowsContentMutationWithNativePowerShell(t *testing.T) {
 	if got, err := parseAppendReceipt(appended); !appended.OK() || err != nil || got != digest(combined) {
 		t.Fatalf("append %+v %v", appended, err)
 	}
-	finalFailed := run("function Get-FileHash { param($LiteralPath,$Algorithm); Write-Error 'fixture final digest unavailable' };"+windowsAppendScript(file, digest(next), len(next), 1024), next)
-	if finalFailed.OK() {
+	// Import Utility before installing a test-only alias. Module autoload
+	// can replace a same-name function; alias precedence makes the injected
+	// final hash failure explicit and the diagnostic proves it was reached.
+	finalFailed := run("Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop;function Invoke-FixtureDigestFailure {param($LiteralPath,$Algorithm); throw 'fixture final digest unavailable'};Set-Alias -Name Get-FileHash -Value Invoke-FixtureDigestFailure -ErrorAction Stop;"+windowsAppendScript(file, digest(next), len(next), 1024), next)
+	if finalFailed.OK() || !strings.Contains(finalFailed.Stderr, "fixture final digest unavailable") {
 		t.Fatalf("final digest failure reported success: %+v", finalFailed)
 	}
 	if b, err := os.ReadFile(file); err != nil || string(b) != "newbeforenew" {
