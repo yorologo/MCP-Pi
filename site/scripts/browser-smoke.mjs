@@ -29,20 +29,26 @@ try {
   await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
   const origin = `http://127.0.0.1:${server.address().port}/MCP-Pi/`;
   let checks = 0;
+  // CDP can acknowledge navigation before the new document replaces the
+  // old complete one. Give each load its own URL and wait for that exact
+  // document, not merely a language toggle left over from the prior page.
+  let navigation = 0;
+  async function loadPage(page) {
+    const url = origin + page + "?browser_fixture=" + (++navigation);
+    await call("Page.navigate", { url });
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (await evaluate(`location.href === ${JSON.stringify(url)} && document.readyState === "complete" && !!document.getElementById("languageToggle")`)) return;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw new Error("Browser fixture did not load " + url);
+  }
   for (const width of [320, 390, 768, 1280]) {
     await call("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
     await call("Emulation.setTouchEmulationEnabled", { enabled: width < 768 });
     for (const page of ["", "demo/", "guide/"]) {
-      await call("Page.navigate", { url: origin + page });
-      for (let attempt = 0; attempt < 100; attempt++) {
-        if (await evaluate('document.readyState === "complete" && !!document.getElementById("languageToggle")')) break;
-        await new Promise(resolve => setTimeout(resolve, 50));
-      }
-      await evaluate('localStorage.clear(); location.reload()');
-      for (let attempt = 0; attempt < 100; attempt++) {
-        if (await evaluate('document.readyState === "complete" && !!document.getElementById("languageToggle")')) break;
-        await new Promise(resolve => setTimeout(resolve, 50));
-      }
+      await loadPage(page);
+      await evaluate('localStorage.clear()');
+      await loadPage(page);
       for (const language of ["es", "en"]) {
         await evaluate(`if (document.documentElement.lang !== ${JSON.stringify(language)}) document.getElementById("languageToggle").click()`);
         assert.equal(await evaluate("document.documentElement.lang"), language);
