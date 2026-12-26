@@ -58,6 +58,7 @@
             <!-- Toggle enabled -->
             <form method="POST" action="{{ url_for('admin.client_toggle', c.id) }}" class="inline">
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <input type="hidden" name="client_revision" value="{{ c.client_revision }}">
               {% if c.enabled %}
                 <button type="submit" class="px-2 py-1 bg-amber-950/60 hover:bg-amber-900 text-amber-300 rounded border border-amber-800 transition" data-confirm="{{ tr("Disable client") }} {{ c.id }}?">
                   {{ tr("Disable") }}

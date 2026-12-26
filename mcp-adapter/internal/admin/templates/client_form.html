@@ -13,6 +13,7 @@
 
   <form method="POST" class="card space-y-5 p-4 sm:p-6">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% if is_edit %}<input type="hidden" name="client_revision" value="{{ client_revision }}">{% endif %}
 
     {% if not is_edit %}
     <div>

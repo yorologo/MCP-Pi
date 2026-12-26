@@ -117,6 +117,44 @@ try {
   await submitForm('form:has(#project-id)',{target_id:"journey-target",id:"journey-project",display_name:"Journey project",root:"/srv/fixture",read:true,write:false,enabled:true},"/projects",'a[href="/projects/journey-target/journey-project/edit"]');
   await navigate("/clients/add","#client-id","en");
   await submitForm('form:has(#client-id)',{id:"journey-client",display_name:"Journey client",provider:"fixture",protocol:"mcp",enabled:true},"/clients",'a[href="/clients/journey-client/grants"]');
+  // Client and Task controls must use the exact rendered precondition.
+  // Exercise fresh changes and a stale replay without making any real agent
+  // or remote command available to the disposable browser fixture.
+  const clientToggle='form[action="/clients/journey-client/toggle"]';
+  const clientField=clientToggle+' input[name="client_revision"]';
+  const originalClientRevision=await evaluate(`document.querySelector(${JSON.stringify(clientField)}).value`);
+  assert.match(originalClientRevision,/^[a-f0-9]{64}$/);
+  await evaluate(`document.querySelector(${JSON.stringify(clientToggle)}).requestSubmit()`);
+  await waitFor("/clients",clientToggle+' button:not([data-confirm])',"en");
+  const restrictedClientRevision=await evaluate(`document.querySelector(${JSON.stringify(clientField)}).value`);
+  assert.notEqual(restrictedClientRevision,originalClientRevision);
+  await evaluate(`document.querySelector(${JSON.stringify(clientField)}).value=${JSON.stringify(originalClientRevision)};document.querySelector(${JSON.stringify(clientToggle)}).requestSubmit()`);
+  async function waitForConflict(text){
+    for(let i=0;i<120;i++){
+      if(await evaluate(`document.readyState==="complete" && document.body.innerText.includes(${JSON.stringify(text)})`))return;
+      await sleep(50);
+    }
+    throw Error("Missing conflict: "+text);
+  }
+  await waitForConflict("Client configuration changed in another request.");
+  assert.equal(await evaluate(`document.querySelector(${JSON.stringify(clientField)}).value`),restrictedClientRevision);
+  await evaluate(`document.querySelector(${JSON.stringify(clientToggle)}).requestSubmit()`);
+  await waitFor("/clients",clientToggle+' button[data-confirm]',"en");
+  const taskPage="/projects/journey-target/journey-project/edit";
+  const taskAdd='form[action$="/task-add"]', taskUpdate='form[action$="/task-update"]';
+  await navigate(taskPage,taskAdd,"en");
+  await submitForm(taskAdd,{task_name:"verify",argv_json:'["echo","fixture"]',timeout:"30",task_enabled:true},taskPage,taskUpdate+' input[name="task_revision"]');
+  const taskField=taskUpdate+' input[name="task_revision"]';
+  const originalTaskRevision=await evaluate(`document.querySelector(${JSON.stringify(taskField)}).value`);
+  assert.match(originalTaskRevision,/^[a-f0-9]{64}$/);
+  await submitForm(taskUpdate,{task_enabled:false},taskPage,taskUpdate+' input[name="task_enabled"]:not([checked])');
+  const restrictedTaskRevision=await evaluate(`document.querySelector(${JSON.stringify(taskField)}).value`);
+  assert.notEqual(restrictedTaskRevision,originalTaskRevision);
+  await evaluate(`(()=>{const f=document.querySelector(${JSON.stringify(taskUpdate)});f.elements.namedItem("task_revision").value=${JSON.stringify(originalTaskRevision)};f.elements.namedItem("task_enabled").checked=true;f.requestSubmit()})()`);
+  await waitForConflict("Task configuration changed in another request.");
+  assert.equal(await evaluate(`document.querySelector(${JSON.stringify(taskField)}).value`),restrictedTaskRevision);
+  assert.equal(await evaluate(`document.querySelector(${JSON.stringify(taskUpdate+' input[name="task_enabled"]')}).checked`),false);
+  console.log("ADMIN_CLIENT_TASK_REVISION_PASS");
   await navigate("/clients/journey-client/grants","#grant-form","en");
   async function checkRead(allowed) {
     await submitForm('form[action$="/grants/check"]',{target_id:"journey-target",project_id:"journey-project",tool_name:"read_file"},"/clients/journey-client/grants/check",'.font-semibold.'+(allowed?'text-emerald-300':'text-rose-300'));

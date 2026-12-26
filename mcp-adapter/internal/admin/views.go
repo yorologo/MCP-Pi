@@ -78,6 +78,7 @@ func projectTaskRows(project registry.Project) []map[string]interface{} {
 			"timeout":          task.Timeout,
 			"enabled":          task.Enabled,
 			"validation_error": validationError,
+			"task_revision":    task.ConfigRevision(project.TargetID, project.ID, name),
 		})
 	}
 	return rows
@@ -889,17 +890,24 @@ func (s *Server) targetConfigConflict(w http.ResponseWriter, r *http.Request, ta
 	http.Redirect(w, r, reloadURL, http.StatusFound)
 }
 
+// A revision must be one canonical digest in the POST body, not a query
+// parameter or an ambiguous duplicate.
+func postConfigRevision(r *http.Request, field string) (string, bool) {
+	value := r.PostForm.Get(field)
+	if len(r.PostForm[field]) != 1 || len(value) != 64 || strings.ToLower(value) != value {
+		return "", false
+	}
+	_, err := hex.DecodeString(value)
+	return value, err == nil
+}
+
 func (s *Server) requireTargetRevision(w http.ResponseWriter, r *http.Request, target registry.Target, action, reloadURL string) (string, bool) {
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "Invalid form data.", http.StatusBadRequest)
 		return "", false
 	}
-	expected := r.PostForm.Get("target_revision")
-	if len(r.PostForm["target_revision"]) != 1 || len(expected) != 64 || strings.ToLower(expected) != expected {
-		http.Error(w, "Target revision required. Refresh Targets before retrying.", http.StatusBadRequest)
-		return "", false
-	}
-	if _, err := hex.DecodeString(expected); err != nil {
+	expected, valid := postConfigRevision(r, "target_revision")
+	if !valid {
 		http.Error(w, "Target revision required. Refresh Targets before retrying.", http.StatusBadRequest)
 		return "", false
 	}
@@ -1633,19 +1641,51 @@ func (s *Server) handleProjectSubroutes(w http.ResponseWriter, r *http.Request) 
 		editURL := fmt.Sprintf("/projects/%s/%s/edit", targetID, projectID)
 		taskName := strings.TrimSpace(r.FormValue("task_name"))
 
+		taskAuditAction := map[string]string{"task-add": "add_task", "task-update": "update_task", "task-delete": "delete_task"}[action]
+		conflict := func() {
+			s.RecordAudit(r, taskAuditAction, targetID, projectID, false, "TASK_CONFIG_CONFLICT", "Task configuration changed before saving", false)
+			sess.Flash("Task configuration changed in another request. Review current values before retrying.", "warning")
+			http.Redirect(w, r, editURL, http.StatusFound)
+		}
+		projectRevision, valid := postConfigRevision(r, "project_revision")
+		if !valid {
+			http.Error(w, "Project revision required. Refresh Projects before retrying.", http.StatusBadRequest)
+			return
+		}
+		taskRevision := ""
+		if action != "task-add" {
+			taskRevision, valid = postConfigRevision(r, "task_revision")
+			if !valid {
+				http.Error(w, "Task revision required. Refresh Projects before retrying.", http.StatusBadRequest)
+				return
+			}
+			current, exists := project.Tasks[taskName]
+			if !exists || current.ConfigRevision(targetID, projectID, taskName) != taskRevision {
+				conflict()
+				return
+			}
+		}
+		if project.ConfigRevision() != projectRevision {
+			conflict()
+			return
+		}
+		save := func(err error) bool {
+			if registry.ErrorCode(err) == "TASK_CONFIG_CONFLICT" {
+				conflict()
+				return false
+			}
+			return !s.failStoreMutation(w, r, taskAuditAction, targetID, projectID, err)
+		}
+
 		if action == "task-delete" {
 			if taskName == "" {
 				sess.Flash("Task name is required.", "danger")
 				http.Redirect(w, r, editURL, http.StatusFound)
 				return
 			}
-			if _, exists := project.Tasks[taskName]; !exists {
-				http.NotFound(w, r)
-				return
-			}
 			s.RecordAudit(r, "delete_task_attempt", targetID, projectID, true, "", fmt.Sprintf("Delete task '%s'", taskName), true)
 			activity := s.auditEntry(r, "delete_task", targetID, projectID, true, "", fmt.Sprintf("Deleted task '%s'", taskName))
-			if s.failStoreMutation(w, r, "delete_task", targetID, projectID, s.cfg.Store.DeleteTaskAudited(r.Context(), targetID, projectID, taskName, activity)) {
+			if !save(s.cfg.Store.DeleteTaskAudited(r.Context(), targetID, projectID, taskName, projectRevision, taskRevision, activity)) {
 				return
 			}
 			sess.Flash(fmt.Sprintf("Task '%s' deleted.", taskName), "success")
@@ -1667,18 +1707,14 @@ func (s *Server) handleProjectSubroutes(w http.ResponseWriter, r *http.Request) 
 			}
 			s.RecordAudit(r, "add_task_attempt", targetID, projectID, true, "", fmt.Sprintf("Add task '%s'", taskName), true)
 			activity := s.auditEntry(r, "add_task", targetID, projectID, true, "", fmt.Sprintf("Added task '%s'", taskName))
-			if s.failStoreMutation(w, r, "add_task", targetID, projectID, s.cfg.Store.AddTaskAudited(r.Context(), targetID, projectID, taskName, task, activity)) {
+			if !save(s.cfg.Store.AddTaskAudited(r.Context(), targetID, projectID, taskName, task, projectRevision, activity)) {
 				return
 			}
 			sess.Flash(fmt.Sprintf("Task '%s' added.", taskName), "success")
 		} else {
-			if _, exists := project.Tasks[taskName]; !exists {
-				http.NotFound(w, r)
-				return
-			}
 			s.RecordAudit(r, "update_task_attempt", targetID, projectID, true, "", fmt.Sprintf("Update task '%s'", taskName), true)
 			activity := s.auditEntry(r, "update_task", targetID, projectID, true, "", fmt.Sprintf("Updated task '%s'", taskName))
-			if s.failStoreMutation(w, r, "update_task", targetID, projectID, s.cfg.Store.UpdateTaskAudited(r.Context(), targetID, projectID, taskName, task, activity)) {
+			if !save(s.cfg.Store.UpdateTaskAudited(r.Context(), targetID, projectID, taskName, task, projectRevision, taskRevision, activity)) {
 				return
 			}
 			sess.Flash(fmt.Sprintf("Task '%s' updated.", taskName), "success")
@@ -1698,6 +1734,7 @@ func (s *Server) handleProjectSubroutes(w http.ResponseWriter, r *http.Request) 
 			"is_edit":          true,
 			"targets":          targets,
 			"task_rows":        projectTaskRows(project),
+			"show_tasks":       true,
 			"section":          "projects",
 		})
 		return
@@ -1716,13 +1753,8 @@ func (s *Server) handleProjectSubroutes(w http.ResponseWriter, r *http.Request) 
 			http.Error(w, "Invalid form data.", http.StatusBadRequest)
 			return
 		}
-		revisions := r.PostForm["project_revision"]
-		expected := r.PostForm.Get("project_revision")
-		if len(revisions) != 1 || len(expected) != 64 || strings.ToLower(expected) != expected {
-			http.Error(w, "Project revision required. Refresh Projects before retrying.", http.StatusBadRequest)
-			return
-		}
-		if _, err := hex.DecodeString(expected); err != nil {
+		expected, valid := postConfigRevision(r, "project_revision")
+		if !valid {
 			http.Error(w, "Project revision required. Refresh Projects before retrying.", http.StatusBadRequest)
 			return
 		}
@@ -1777,7 +1809,6 @@ func (s *Server) handleProjectSubroutes(w http.ResponseWriter, r *http.Request) 
 					"project_revision": expected,
 					"is_edit":          true,
 					"targets":          targets,
-					"task_rows":        projectTaskRows(project),
 					"section":          "projects",
 				}, http.StatusUnprocessableEntity)
 				return
@@ -1871,14 +1902,15 @@ func (s *Server) handleClientsList(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		viewClients = append(viewClients, map[string]interface{}{
-			"id":            c.ID,
-			"display_name":  c.DisplayName,
-			"provider":      c.Provider,
-			"protocol":      c.Protocol,
-			"notes":         c.Notes,
-			"enabled":       c.Enabled,
-			"grant_summary": summary,
-			"grant_count":   len(grants),
+			"id":              c.ID,
+			"display_name":    c.DisplayName,
+			"provider":        c.Provider,
+			"protocol":        c.Protocol,
+			"notes":           c.Notes,
+			"enabled":         c.Enabled,
+			"grant_summary":   summary,
+			"client_revision": c.ConfigRevision(),
+			"grant_count":     len(grants),
 		})
 	}
 
@@ -1964,13 +1996,43 @@ func (s *Server) handleClientSubroutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	clientConflict := func(action, reload string) {
+		s.RecordAudit(r, action, "", "", false, "CLIENT_CONFIG_CONFLICT", "Client configuration changed before saving", false)
+		getSession(r).Flash("Client configuration changed in another request. Review current values before retrying.", "warning")
+		http.Redirect(w, r, reload, http.StatusFound)
+	}
+	requireRevision := func(action, reload string) (string, bool) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "Invalid form data.", http.StatusBadRequest)
+			return "", false
+		}
+		expected, valid := postConfigRevision(r, "client_revision")
+		if !valid {
+			http.Error(w, "Client revision required. Refresh Clients before retrying.", http.StatusBadRequest)
+			return "", false
+		}
+		if client.ConfigRevision() != expected {
+			clientConflict(action, reload)
+			return "", false
+		}
+		return expected, true
+	}
+	save := func(expected, action, reload string, activity registry.Activity) bool {
+		err := s.cfg.Store.UpdateClientAudited(r.Context(), client, expected, activity)
+		if registry.ErrorCode(err) == "CLIENT_CONFIG_CONFLICT" {
+			clientConflict(action, reload)
+			return false
+		}
+		return !s.failStoreMutation(w, r, action, "", "", err)
+	}
 	sess := getSession(r)
 	if len(parts) == 2 && parts[1] == "edit" {
 		if r.Method == http.MethodGet {
 			s.render(w, r, "client_form.html", pongo2.Context{
-				"client":  client,
-				"is_edit": true,
-				"section": "clients",
+				"client":          client,
+				"client_revision": client.ConfigRevision(),
+				"is_edit":         true,
+				"section":         "clients",
 			})
 			return
 		}
@@ -1978,8 +2040,9 @@ func (s *Server) handleClientSubroutes(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if err := r.ParseForm(); err != nil {
-			http.Error(w, "Invalid form data.", http.StatusBadRequest)
+		reload := fmt.Sprintf("/clients/%s/edit", clientID)
+		expected, ok := requireRevision("update_client", reload)
+		if !ok {
 			return
 		}
 		client.DisplayName = strings.TrimSpace(r.FormValue("display_name"))
@@ -1990,9 +2053,10 @@ func (s *Server) handleClientSubroutes(w http.ResponseWriter, r *http.Request) {
 		if client.DisplayName == "" {
 			sess.Flash("Display Name is required.", "danger")
 			s.renderStatus(w, r, "client_form.html", pongo2.Context{
-				"client":  client,
-				"is_edit": true,
-				"section": "clients",
+				"client":          client,
+				"client_revision": expected,
+				"is_edit":         true,
+				"section":         "clients",
 			}, http.StatusUnprocessableEntity)
 			return
 		}
@@ -2001,7 +2065,7 @@ func (s *Server) handleClientSubroutes(w http.ResponseWriter, r *http.Request) {
 		}
 		s.RecordAudit(r, "update_client_attempt", "", "", true, "", fmt.Sprintf("Update AI client '%s'", clientID), true)
 		activity := s.auditEntry(r, "update_client", "", "", true, "", fmt.Sprintf("Updated client '%s'", clientID))
-		if s.failStoreMutation(w, r, "update_client", "", "", s.cfg.Store.UpdateClientAudited(r.Context(), client, activity)) {
+		if !save(expected, "update_client", reload, activity) {
 			return
 		}
 		sess.Flash(fmt.Sprintf("Client '%s' updated.", clientID), "success")
@@ -2014,10 +2078,14 @@ func (s *Server) handleClientSubroutes(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		expected, ok := requireRevision("toggle_client", "/clients")
+		if !ok {
+			return
+		}
 		client.Enabled = !client.Enabled
 		s.RecordAudit(r, "toggle_client_attempt", "", "", true, "", fmt.Sprintf("Client '%s' enabled -> %v", clientID, client.Enabled), true)
 		activity := s.auditEntry(r, "toggle_client", "", "", true, "", fmt.Sprintf("Client enabled=%v", client.Enabled))
-		if s.failStoreMutation(w, r, "toggle_client", "", "", s.cfg.Store.UpdateClientAudited(r.Context(), client, activity)) {
+		if !save(expected, "toggle_client", "/clients", activity) {
 			return
 		}
 		sess.Flash(fmt.Sprintf("Client '%s' enabled=%v.", clientID, client.Enabled), "success")

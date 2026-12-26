@@ -30,7 +30,7 @@ func TestAdminDamagedTaskVisibleAndRepairable(t *testing.T) {
 			if get.Code != 200 || !strings.Contains(get.Body.String(), tc.warning) {
 				t.Errorf("invalid task not visibly marked: HTTP %d", get.Code)
 			}
-			form := url.Values{"csrf_token": {extractCSRFToken(get.Body.String())}, "task_name": {"damaged"}, "argv_json": {`["echo","private-fixture\u0000"]`}, "timeout": {"10"}, "task_enabled": {"on"}}
+			form := url.Values{"csrf_token": {extractCSRFToken(get.Body.String())}, "project_revision": {revisionFromPage(get.Body.String(), "project_revision")}, "task_revision": {revisionFromPage(get.Body.String(), "task_revision")}, "task_name": {"damaged"}, "argv_json": {`["echo","private-fixture\u0000"]`}, "timeout": {"10"}, "task_enabled": {"on"}}
 			post := f.local(http.MethodPost, path+"task-update", form)
 			if post.Code != 302 {
 				t.Errorf("invalid submit HTTP %d", post.Code)

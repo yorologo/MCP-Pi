@@ -37,6 +37,13 @@ type Task struct {
 	Timeout int      `json:"timeout"`
 }
 
+// ConfigRevision fingerprints the exact Task definition and stable scope.
+// The parent Project revision is checked separately.
+func (t Task) ConfigRevision(targetID, projectID, name string) string {
+	fields := append([]string{targetID, projectID, name, strconv.Itoa(t.Timeout)}, t.Argv...)
+	return configurationRevision(fields, []byte{byte(boolInt(t.Enabled))})
+}
+
 type Project struct {
 	ID          string          `json:"id"`
 	TargetID    string          `json:"target_id"`
@@ -128,6 +135,13 @@ type Client struct {
 	Notes       string `json:"notes"`
 	CreatedAt   string `json:"created_at"`
 	UpdatedAt   string `json:"updated_at"`
+}
+
+// ConfigRevision is a stale-form precondition, not authorization. Include
+// creation identity as well as every displayed mutable Client field.
+func (c Client) ConfigRevision() string {
+	return configurationRevision([]string{c.ID, c.CreatedAt, c.DisplayName, c.Provider, c.Protocol, c.Notes},
+		[]byte{byte(boolInt(c.Enabled))})
 }
 
 type PrivilegeApproval struct {

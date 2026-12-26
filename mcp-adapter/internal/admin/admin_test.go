@@ -463,10 +463,14 @@ func TestInvalidFormsPreserveSubmittedValues(t *testing.T) {
 	})
 
 	t.Run("client edit", func(t *testing.T) {
-		srv, _ := setupTestAdminServer(t)
+		srv, store := setupTestAdminServer(t)
+		client, err := store.GetClient(context.Background(), "test-client")
+		if err != nil {
+			t.Fatal(err)
+		}
 		rec := httptest.NewRecorder()
 		srv.handleClientSubroutes(rec, adminPostForm("/clients/test-client/edit", url.Values{
-			"display_name": {""}, "provider": {"Keep Provider"}, "protocol": {"mcp"}, "notes": {"Keep Notes"}, "enabled": {"on"},
+			"client_revision": {client.ConfigRevision()}, "display_name": {""}, "provider": {"Keep Provider"}, "protocol": {"mcp"}, "notes": {"Keep Notes"}, "enabled": {"on"},
 		}))
 		if rec.Code != http.StatusUnprocessableEntity {
 			t.Fatalf("client invalid form status=%d body=%s", rec.Code, rec.Body.String())
@@ -648,10 +652,11 @@ func TestProjectTaskAdminCRUD(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	srv.handleProjectSubroutes(rec, adminPostForm("/projects/test-target/test-proj/task-add", url.Values{
-		"task_name":    {"verify"},
-		"argv_json":    {`["go","test","./..."]`},
-		"timeout":      {"75"},
-		"task_enabled": {"on"},
+		"project_revision": {currentProjectFixture(t, store).ConfigRevision()},
+		"task_name":        {"verify"},
+		"argv_json":        {`["go","test","./..."]`},
+		"timeout":          {"75"},
+		"task_enabled":     {"on"},
 	}))
 	if rec.Code != http.StatusFound {
 		t.Fatalf("task add status=%d body=%s", rec.Code, rec.Body.String())
@@ -667,9 +672,11 @@ func TestProjectTaskAdminCRUD(t *testing.T) {
 
 	rec = httptest.NewRecorder()
 	srv.handleProjectSubroutes(rec, adminPostForm("/projects/test-target/test-proj/task-update", url.Values{
-		"task_name": {"verify"},
-		"argv_json": {`["go","vet","./..."]`},
-		"timeout":   {"45"},
+		"project_revision": {project.ConfigRevision()},
+		"task_revision":    {task.ConfigRevision("test-target", "test-proj", "verify")},
+		"task_name":        {"verify"},
+		"argv_json":        {`["go","vet","./..."]`},
+		"timeout":          {"45"},
 	}))
 	if rec.Code != http.StatusFound {
 		t.Fatalf("task update status=%d body=%s", rec.Code, rec.Body.String())
@@ -685,7 +692,9 @@ func TestProjectTaskAdminCRUD(t *testing.T) {
 
 	rec = httptest.NewRecorder()
 	srv.handleProjectSubroutes(rec, adminPostForm("/projects/test-target/test-proj/task-delete", url.Values{
-		"task_name": {"verify"},
+		"project_revision": {project.ConfigRevision()},
+		"task_revision":    {task.ConfigRevision("test-target", "test-proj", "verify")},
+		"task_name":        {"verify"},
 	}))
 	if rec.Code != http.StatusFound {
 		t.Fatalf("task delete status=%d body=%s", rec.Code, rec.Body.String())

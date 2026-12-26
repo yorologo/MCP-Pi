@@ -50,7 +50,7 @@ func TestAdminBrowserSmoke(t *testing.T) {
 	}
 	cmd := exec.CommandContext(ctx, "node", script, debugger, server.URL)
 	output, err := cmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(output), "ADMIN_BROWSER_PASS 84 ") || !strings.Contains(string(output), "ADMIN_LIVE_VISIBILITY_PASS") || !strings.Contains(string(output), "ADMIN_LIVE_RECOVERY_PASS") || !strings.Contains(string(output), "ADMIN_OPERATOR_JOURNEY_PASS") || !strings.Contains(string(output), "ADMIN_ACTIVITY_PAGINATION_PASS") || !strings.Contains(string(output), "ADMIN_CONNECTION_GUIDE_PASS") {
+	if err != nil || !strings.Contains(string(output), "ADMIN_BROWSER_PASS 84 ") || !strings.Contains(string(output), "ADMIN_LIVE_VISIBILITY_PASS") || !strings.Contains(string(output), "ADMIN_LIVE_RECOVERY_PASS") || !strings.Contains(string(output), "ADMIN_OPERATOR_JOURNEY_PASS") || !strings.Contains(string(output), "ADMIN_ACTIVITY_PAGINATION_PASS") || !strings.Contains(string(output), "ADMIN_CONNECTION_GUIDE_PASS") || !strings.Contains(string(output), "ADMIN_CLIENT_TASK_REVISION_PASS") {
 		t.Fatalf("browser acceptance failed: %v\n%s", err, output)
 	}
 	t.Log(strings.TrimSpace(string(output)))
@@ -69,6 +69,18 @@ func TestAdminBrowserSmoke(t *testing.T) {
 	project, err := store.GetProject(ctx, "journey-target", "journey-project", true)
 	if err != nil || !project.Read || project.Write {
 		t.Fatalf("browser Project not least-privilege: %v", err)
+	}
+	task, exists := project.Tasks["verify"]
+	if !exists || task.Enabled || task.Timeout != 30 || len(task.Argv) != 2 || task.Argv[1] != "fixture" {
+		t.Fatal("browser stale Task replay changed the saved restriction")
+	}
+	client, err := store.GetClient(ctx, "journey-client")
+	if err != nil || !client.Enabled {
+		t.Fatalf("browser fresh Client enable not persisted: %v", err)
+	}
+	var conflicts int
+	if err := store.DB().QueryRowContext(ctx, "SELECT count(*) FROM activity WHERE success=0 AND error_code IN ('CLIENT_CONFIG_CONFLICT','TASK_CONFIG_CONFLICT')").Scan(&conflicts); err != nil || conflicts != 2 {
+		t.Fatalf("browser conflict audit count %d: %v", conflicts, err)
 	}
 	grants, err := store.ListGrants(ctx, "journey-client")
 	if err != nil || len(grants) != 1 || grants[0].Capability != "read" || grants[0].Enabled {

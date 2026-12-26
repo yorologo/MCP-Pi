@@ -29,9 +29,53 @@ func (s *Store) AddProjectAudited(ctx context.Context, project Project, activity
 	})
 }
 
+// requireTaskRevisionTx checks the execution context shown by the operator,
+// then the selected Task (empty revision means a new Task must be absent).
+// No unrelated Task is hydrated inside the write transaction.
+func requireTaskRevisionTx(ctx context.Context, tx *sql.Tx, targetID, projectID, taskName, projectRevision, taskRevision string) error {
+	conflict := &LookupError{Code: "TASK_CONFIG_CONFLICT", Message: "Task configuration changed; reload before retrying"}
+	project, err := scanProject(tx.QueryRowContext(ctx, `
+SELECT id, target_id, display_name, root, read_enabled, write_enabled, enabled
+FROM projects WHERE target_id=? AND id=?`, targetID, projectID))
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && project.ConfigRevision() != projectRevision) {
+		return conflict
+	}
+	if err != nil {
+		return err
+	}
+	var current Task
+	var enabled int
+	var raw string
+	err = tx.QueryRowContext(ctx, `SELECT argv_json, timeout, enabled FROM project_tasks WHERE target_id=? AND project_id=? AND task_name=?`, targetID, projectID, taskName).Scan(&raw, &current.Timeout, &enabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		if taskRevision == "" {
+			return nil
+		}
+		return conflict
+	}
+	if err != nil {
+		return err
+	}
+	if taskRevision == "" {
+		return conflict
+	}
+	current.Argv, err = DecodeTaskArgv(raw)
+	if err != nil {
+		return err
+	}
+	current.Enabled = enabled != 0
+	if current.ConfigRevision(targetID, projectID, taskName) != taskRevision {
+		return conflict
+	}
+	return nil
+}
+
 // AddTaskAudited creates an allowlisted Project task and records the mutation atomically.
-func (s *Store) AddTaskAudited(ctx context.Context, targetID, projectID, taskName string, task Task, activity Activity) error {
+func (s *Store) AddTaskAudited(ctx context.Context, targetID, projectID, taskName string, task Task, projectRevision string, activity Activity) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if err := requireTaskRevisionTx(ctx, tx, targetID, projectID, taskName, projectRevision, ""); err != nil {
+			return err
+		}
 		if err := addTaskExec(ctx, tx, targetID, projectID, taskName, task); err != nil {
 			return err
 		}
@@ -40,8 +84,11 @@ func (s *Store) AddTaskAudited(ctx context.Context, targetID, projectID, taskNam
 }
 
 // UpdateTaskAudited updates an allowlisted Project task and records the mutation atomically.
-func (s *Store) UpdateTaskAudited(ctx context.Context, targetID, projectID, taskName string, task Task, activity Activity) error {
+func (s *Store) UpdateTaskAudited(ctx context.Context, targetID, projectID, taskName string, task Task, projectRevision, taskRevision string, activity Activity) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if err := requireTaskRevisionTx(ctx, tx, targetID, projectID, taskName, projectRevision, taskRevision); err != nil {
+			return err
+		}
 		if err := updateTaskExec(ctx, tx, targetID, projectID, taskName, task); err != nil {
 			return err
 		}
@@ -50,8 +97,11 @@ func (s *Store) UpdateTaskAudited(ctx context.Context, targetID, projectID, task
 }
 
 // DeleteTaskAudited removes an allowlisted Project task and records the mutation atomically.
-func (s *Store) DeleteTaskAudited(ctx context.Context, targetID, projectID, taskName string, activity Activity) error {
+func (s *Store) DeleteTaskAudited(ctx context.Context, targetID, projectID, taskName string, projectRevision, taskRevision string, activity Activity) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if err := requireTaskRevisionTx(ctx, tx, targetID, projectID, taskName, projectRevision, taskRevision); err != nil {
+			return err
+		}
 		if err := deleteTaskExec(ctx, tx, targetID, projectID, taskName); err != nil {
 			return err
 		}
@@ -166,8 +216,16 @@ FROM projects WHERE target_id = ? AND id = ?
 
 // UpdateClientAudited updates the client and, when disabling it, revokes
 // cached approvals before recording the successful mutation atomically.
-func (s *Store) UpdateClientAudited(ctx context.Context, client Client, activity Activity) error {
+func (s *Store) UpdateClientAudited(ctx context.Context, client Client, expectedRevision string, activity Activity) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error {
+		current, err := scanClient(tx.QueryRowContext(ctx, `
+SELECT id, display_name, provider, protocol, enabled, notes, created_at, updated_at FROM ai_clients WHERE id=?`, client.ID))
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && current.ConfigRevision() != expectedRevision) {
+			return &LookupError{Code: "CLIENT_CONFIG_CONFLICT", Message: "Client configuration changed; reload before retrying"}
+		}
+		if err != nil {
+			return err
+		}
 		if err := updateClientExec(ctx, tx, client); err != nil {
 			return err
 		}
