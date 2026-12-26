@@ -319,11 +319,28 @@ func grantToolScopeMatches(toolName string, grant registry.Grant, targetID, proj
 	}
 }
 
-func grantTargetScopeMatches(grant registry.Grant, targetID string) bool {
-	targetScope := strings.TrimSpace(grant.TargetID)
-	if targetScope == "" {
-		targetScope = "*"
+func normalizedGrantScope(value string) string {
+	scope := strings.TrimSpace(value)
+	if scope == "" {
+		return "*"
 	}
+	return scope
+}
+
+// BroadTargetAdminScope reports the normalized configured wildcard scope of
+// an enabled explicit target_admin grant. Use the authorization semantics,
+// including legacy whitespace and empty scopes, not raw Registry text.
+// It does not prove effective Client access, which has additional gates.
+func BroadTargetAdminScope(grant registry.Grant) (targetScope, projectScope string, broad bool) {
+	if !grantCapabilityMatches(grant, []string{TargetPrivilegeCapability}, false) {
+		return "", "", false
+	}
+	targetScope, projectScope = normalizedGrantScope(grant.TargetID), normalizedGrantScope(grant.ProjectID)
+	return targetScope, projectScope, targetScope == "*" || projectScope == "*"
+}
+
+func grantTargetScopeMatches(grant registry.Grant, targetID string) bool {
+	targetScope := normalizedGrantScope(grant.TargetID)
 	if targetID == "" {
 		return targetScope == "*"
 	}
@@ -334,10 +351,7 @@ func grantScopeMatches(grant registry.Grant, targetID, projectID string) bool {
 	if !grantTargetScopeMatches(grant, targetID) {
 		return false
 	}
-	projectScope := strings.TrimSpace(grant.ProjectID)
-	if projectScope == "" {
-		projectScope = "*"
-	}
+	projectScope := normalizedGrantScope(grant.ProjectID)
 
 	if projectID == "" {
 		if projectScope != "*" {

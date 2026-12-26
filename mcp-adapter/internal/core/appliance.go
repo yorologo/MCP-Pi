@@ -22,6 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"mcp-gateway-adapter/internal/policy"
 	"mcp-gateway-adapter/internal/processcapture"
 	"mcp-gateway-adapter/internal/registry"
 	"mcp-gateway-adapter/internal/sqliteutil"
@@ -403,21 +404,36 @@ func (c *Core) privilegeHygieneChecks(ctx context.Context) []DoctorCheck {
 			Severity: "warning", Required: false,
 		}}
 	}
-	var alwaysAllow []string
+	var alwaysAllow, invalidPolicies []string
 	for _, target := range targets {
-		if target.Enabled && target.PrivilegePolicy == "always_allow" {
+		if !target.Enabled {
+			continue
+		}
+		name, err := policy.NormalizePrivilegePolicy(target.PrivilegePolicy)
+		if err != nil {
+			invalidPolicies = append(invalidPolicies, target.ID)
+		} else if name == "always_allow" {
 			alwaysAllow = append(alwaysAllow, target.ID)
 		}
 	}
 	sort.Strings(alwaysAllow)
+	sort.Strings(invalidPolicies)
 
 	targetCheck := DoctorCheck{
-		Name: "Privilege Hygiene: Target Policies", Passed: len(alwaysAllow) == 0,
+		Name: "Privilege Hygiene: Target Policies", Passed: len(alwaysAllow) == 0 && len(invalidPolicies) == 0,
 		Message:  "no enabled Targets use always_allow",
 		Severity: "warning", Required: false,
 	}
 	if len(alwaysAllow) > 0 {
 		targetCheck.Message = "enabled Targets using persistent always_allow: " + strings.Join(alwaysAllow, ", ")
+	}
+	if len(invalidPolicies) > 0 {
+		message := "enabled Targets with invalid privilege policy: " + strings.Join(invalidPolicies, ", ")
+		if len(alwaysAllow) > 0 {
+			targetCheck.Message += "; " + message
+		} else {
+			targetCheck.Message = message
+		}
 	}
 
 	grants, err := c.store.ListGrants(ctx, "")
@@ -430,11 +446,8 @@ func (c *Core) privilegeHygieneChecks(ctx context.Context) []DoctorCheck {
 	}
 	var broadAdmin []string
 	for _, grant := range grants {
-		if !grant.Enabled || grant.Capability != "target_admin" {
-			continue
-		}
-		if grant.TargetID == "*" || grant.ProjectID == "*" {
-			broadAdmin = append(broadAdmin, fmt.Sprintf("%s:%s/%s", grant.ClientID, grant.TargetID, grant.ProjectID))
+		if targetScope, projectScope, broad := policy.BroadTargetAdminScope(grant); broad {
+			broadAdmin = append(broadAdmin, fmt.Sprintf("%s:%s/%s", grant.ClientID, targetScope, projectScope))
 		}
 	}
 	sort.Strings(broadAdmin)

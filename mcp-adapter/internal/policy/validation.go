@@ -39,11 +39,18 @@ func ValidationErrorCode(err error) string {
 	return ""
 }
 
-func NormalizePrivilegePolicy(value string) (string, error) {
+// PrivilegePolicyName is the canonical name used by execution and validation.
+// It does not establish that a Registry value is a supported policy.
+func PrivilegePolicyName(value string) string {
 	normalized := strings.ToLower(strings.TrimSpace(value))
 	if normalized == "" {
-		normalized = "never"
+		return "never"
 	}
+	return normalized
+}
+
+func NormalizePrivilegePolicy(value string) (string, error) {
+	normalized := PrivilegePolicyName(value)
 	if !privilegePolicies[normalized] {
 		return "", validationError(
 			"INVALID_PRIVILEGE_POLICY",

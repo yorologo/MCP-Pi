@@ -49,10 +49,7 @@ func (c *Core) authorizeExecutionPrivilege(
 	deferApproval bool,
 ) (executionPrivilegeState, *executionPrivilegeError) {
 	state := executionPrivilegeState{
-		PolicyName: strings.ToLower(strings.TrimSpace(target.PrivilegePolicy)),
-	}
-	if state.PolicyName == "" {
-		state.PolicyName = "never"
+		PolicyName: policy.PrivilegePolicyName(target.PrivilegePolicy),
 	}
 
 	includeBootID := state.PolicyName == "ask_once_per_boot" && privilegeRequest == "required"
