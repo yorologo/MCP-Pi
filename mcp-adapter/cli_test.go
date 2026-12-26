@@ -169,54 +169,66 @@ func TestCLISetupExistingAdminIsIdempotent(t *testing.T) {
 }
 
 func TestCLISetupPasswordStdinResetsExistingAdmin(t *testing.T) {
-	dbPath := createSeededCLIDatabase(t)
-	ctx := context.Background()
-	store, err := registry.OpenStore(ctx, dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	oldHash, err := admin.GeneratePasswordHash("old-password")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.SetAdminPassword(ctx, "admin", oldHash); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
+	for _, corrupt := range []bool{false, true} {
+		name := "intact"
+		if corrupt {
+			name = "truncated_verifier"
+		}
+		t.Run(name, func(t *testing.T) {
+			dbPath := createSeededCLIDatabase(t)
+			ctx := context.Background()
+			store, err := registry.OpenStore(ctx, dbPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			oldHash, err := admin.GeneratePasswordHash("old-password")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if corrupt {
+				// Preserve the account while modelling a truncated stored verifier.
+				oldHash = oldHash[:len(oldHash)-126]
+			}
+			if err := store.SetAdminPassword(ctx, "admin", oldHash); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
 
-	home := t.TempDir()
-	t.Setenv("MCP_GATEWAY_HOME", home)
-	stdin, err := os.CreateTemp(t.TempDir(), "password-stdin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stdin.Close()
-	if _, err := stdin.WriteString("new-password\n"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := stdin.Seek(0, 0); err != nil {
-		t.Fatal(err)
-	}
-	originalStdin := os.Stdin
-	os.Stdin = stdin
-	defer func() { os.Stdin = originalStdin }()
+			home := t.TempDir()
+			t.Setenv("MCP_GATEWAY_HOME", home)
+			stdin, err := os.CreateTemp(t.TempDir(), "password-stdin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stdin.Close()
+			if _, err := stdin.WriteString("new-password\n"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := stdin.Seek(0, 0); err != nil {
+				t.Fatal(err)
+			}
+			originalStdin := os.Stdin
+			os.Stdin = stdin
+			defer func() { os.Stdin = originalStdin }()
 
-	if rc := cmdSetup([]string{"-db", dbPath, "--admin-user", "admin", "--password-stdin"}); rc != 0 {
-		t.Fatalf("setup --password-stdin returned %d want 0", rc)
-	}
-	store, err = registry.OpenStore(ctx, dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	user, err := store.GetAdminUser(ctx, "admin")
-	if err != nil || user == nil {
-		t.Fatalf("get admin after reset: user=%+v err=%v", user, err)
-	}
-	if !admin.CheckPasswordHash(user.PasswordHash, "new-password") {
-		t.Fatal("setup --password-stdin did not replace the existing Admin password")
+			if rc := cmdSetup([]string{"-db", dbPath, "--admin-user", "admin", "--password-stdin"}); rc != 0 {
+				t.Fatalf("setup --password-stdin returned %d want 0", rc)
+			}
+			store, err = registry.OpenStore(ctx, dbPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			user, err := store.GetAdminUser(ctx, "admin")
+			if err != nil || user == nil {
+				t.Fatalf("get admin after reset: user=%+v err=%v", user, err)
+			}
+			if !admin.CheckPasswordHash(user.PasswordHash, "new-password") {
+				t.Fatal("setup --password-stdin did not replace the existing Admin password")
+			}
+		})
 	}
 }
 

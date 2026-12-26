@@ -2,6 +2,7 @@ package admin
 
 import (
 	"crypto/hmac"
+	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/sha512"
@@ -20,7 +21,6 @@ import (
 	"time"
 
 	"github.com/gorilla/securecookie"
-	"golang.org/x/crypto/pbkdf2"
 	"golang.org/x/crypto/scrypt"
 	"golang.org/x/sys/unix"
 )
@@ -33,15 +33,59 @@ const (
 	DefaultSessionCookie   = "mcp_admin_session"
 )
 
-// CheckPasswordHash verifies passwords formatted by Werkzeug (scrypt:32768:8:1$... or pbkdf2:sha256:...).
+// The appliance's canonical scrypt parameters are also the maximum legacy
+// verification work and primary-array budget. Never let stored parameters
+// dictate unbounded allocation or CPU, even with serialized credential work.
+const (
+	maxStoredPasswordHashBytes = 512
+	maxPasswordSaltBytes       = 128
+	maxScryptWork              = 32768 * 8
+	maxScryptArrayBytes        = 128 * 8 * (32768 + 1 + 2)
+	maxPBKDF2Iterations        = 2_000_000
+)
+
+// Werkzeug emits a full lowercase hexadecimal digest. Validate the whole
+// representation before deriving any key, never compare a truncated prefix.
+func storedPasswordDigest(encoded string, size int) []byte {
+	if len(encoded) != 2*size {
+		return nil
+	}
+	for _, c := range encoded {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return nil
+		}
+	}
+	digest, err := hex.DecodeString(encoded)
+	if err != nil {
+		return nil
+	}
+	return digest
+}
+
+func boundedScryptParameters(n, r, p int) bool {
+	if n <= 1 || n&(n-1) != 0 || r <= 0 || p <= 0 ||
+		n > maxScryptWork || r > maxScryptWork || p > maxScryptWork {
+		return false
+	}
+	// Individual bounds above make each uint64 multiplication overflow-safe.
+	// Account for v, xy and b primary arrays, not only v.
+	work := uint64(n) * uint64(r) * uint64(p)
+	arrays := 128 * uint64(r) * (uint64(n) + uint64(p) + 2)
+	return work <= maxScryptWork && arrays <= maxScryptArrayBytes
+}
+
+// CheckPasswordHash verifies complete Werkzeug-compatible scrypt and PBKDF2
+// verifiers within the appliance's explicit resource budgets.
 func CheckPasswordHash(passwordHash, password string) bool {
+	if len(passwordHash) > maxStoredPasswordHashBytes {
+		return false
+	}
 	parts := strings.Split(passwordHash, "$")
-	if len(parts) != 3 {
+	if len(parts) != 3 || len(parts[1]) == 0 || len(parts[1]) > maxPasswordSaltBytes {
 		return false
 	}
 	methodParams := strings.Split(parts[0], ":")
 	salt := []byte(parts[1])
-	expectedHex := parts[2]
 
 	switch methodParams[0] {
 	case "scrypt":
@@ -57,30 +101,22 @@ func CheckPasswordHash(passwordHash, password string) bool {
 			return false
 		}
 		p, err := strconv.Atoi(methodParams[3])
-		if err != nil {
+		if err != nil || !boundedScryptParameters(N, r, p) {
 			return false
 		}
-		keyLen := len(expectedHex) / 2
-		if keyLen <= 0 {
+		expected := storedPasswordDigest(parts[2], 64)
+		if expected == nil {
 			return false
 		}
-		dk, err := scrypt.Key([]byte(password), salt, N, r, p, keyLen)
-		if err != nil {
-			return false
-		}
-		actualHex := hex.EncodeToString(dk)
-		return subtle.ConstantTimeCompare([]byte(actualHex), []byte(expectedHex)) == 1
+		dk, err := scrypt.Key([]byte(password), salt, N, r, p, len(expected))
+		return err == nil && subtle.ConstantTimeCompare(dk, expected) == 1
 
 	case "pbkdf2":
 		if len(methodParams) != 3 {
 			return false
 		}
 		iter, err := strconv.Atoi(methodParams[2])
-		if err != nil {
-			return false
-		}
-		keyLen := len(expectedHex) / 2
-		if keyLen <= 0 {
+		if err != nil || iter <= 0 || iter > maxPBKDF2Iterations {
 			return false
 		}
 		var h func() hash.Hash
@@ -92,9 +128,12 @@ func CheckPasswordHash(passwordHash, password string) bool {
 		default:
 			return false
 		}
-		dk := pbkdf2.Key([]byte(password), salt, iter, keyLen, h)
-		actualHex := hex.EncodeToString(dk)
-		return subtle.ConstantTimeCompare([]byte(actualHex), []byte(expectedHex)) == 1
+		expected := storedPasswordDigest(parts[2], h().Size())
+		if expected == nil {
+			return false
+		}
+		dk, err := pbkdf2.Key(h, password, salt, iter, len(expected))
+		return err == nil && subtle.ConstantTimeCompare(dk, expected) == 1
 	}
 
 	return false

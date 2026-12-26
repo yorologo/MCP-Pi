@@ -18,6 +18,7 @@
     <div class="p-3 bg-rose-950/80 border border-rose-800 text-rose-300 text-sm rounded-lg">
       {{ error }}
     </div>
+    <p class="text-xs text-slate-400">{{ tr("If you cannot sign in, use the trusted local CLI password recovery procedure.") }}</p>
     {% endif %}
 
     <form method="POST" action="{% if next %}{{ url_for('auth.login', next) }}{% else %}{{ url_for('auth.login') }}{% endif %}" class="space-y-4">
