@@ -1,7 +1,7 @@
 #!/bin/sh
 # Exercise the installed CLI link without touching appliance paths or privileges.
 set -eu
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
 bin="$fixture/runtime with spaces/bin"
