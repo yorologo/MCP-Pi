@@ -291,10 +291,20 @@ func (s *Server) renderBootstrapUnavailable(w http.ResponseWriter, r *http.Reque
 	s.renderStatus(w, r, "setup.html", pongo2.Context{"bootstrap_unavailable": true}, http.StatusServiceUnavailable)
 }
 
+const adminEnrollmentRecoveryMessage = "Admin enrollment could not be verified. Use explicit local Admin recovery or a verified Registry backup."
+
+func (s *Server) renderAdminEnrollmentError(w http.ResponseWriter, r *http.Request, err error, fallback string) {
+	if errors.Is(err, registry.ErrInvalidRegistryFlag) {
+		http.Error(w, translateAdmin(s.displayLanguage(r), adminEnrollmentRecoveryMessage), http.StatusServiceUnavailable)
+		return
+	}
+	http.Error(w, fallback, http.StatusInternalServerError)
+}
+
 func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	hasAdmin, err := s.cfg.Store.HasEnabledAdmin(r.Context())
 	if err != nil {
-		http.Error(w, "Failed to inspect Admin bootstrap state.", http.StatusInternalServerError)
+		s.renderAdminEnrollmentError(w, r, err, "Failed to inspect Admin bootstrap state.")
 		return
 	}
 	if hasAdmin {
@@ -377,7 +387,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		if sess.Username == "" {
 			hasAdmin, err := s.cfg.Store.HasEnabledAdmin(r.Context())
 			if err != nil {
-				http.Error(w, "Failed to inspect Admin state.", http.StatusInternalServerError)
+				s.renderAdminEnrollmentError(w, r, err, "Failed to inspect Admin state.")
 				return
 			}
 			if !hasAdmin {

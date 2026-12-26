@@ -454,7 +454,7 @@ func migrateV5ToV6Tx(ctx context.Context, tx *sql.Tx) error {
 			targetID   sql.NullString
 			projectID  sql.NullString
 			capability string
-			enabled    int
+			enabled    sqliteIntegerFlag
 			createdAt  string
 		)
 		if err := rows.Scan(&id, &clientID, &targetID, &projectID, &capability, &enabled, &createdAt); err != nil {

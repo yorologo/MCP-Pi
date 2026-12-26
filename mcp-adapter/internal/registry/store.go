@@ -266,12 +266,14 @@ func (s *Store) ListTargets(ctx context.Context) ([]TargetSummary, error) {
 	var out []TargetSummary
 	for rows.Next() {
 		var item TargetSummary
-		var enabled int
+		var enabled sqliteIntegerFlag
+		var adbEnabled sqliteCanonicalFlag
 		var projects string
-		if err := rows.Scan(&item.ID, &item.DisplayName, &item.Platform, &item.PrivilegePolicy, &enabled, &item.ADBEnabled, &projects); err != nil {
+		if err := rows.Scan(&item.ID, &item.DisplayName, &item.Platform, &item.PrivilegePolicy, &enabled, &adbEnabled, &projects); err != nil {
 			return nil, fmt.Errorf("scan target: %w", err)
 		}
 		item.Enabled = enabled != 0
+		item.ADBEnabled = bool(adbEnabled)
 		if err := decodeTargetProjects(&item, projects); err != nil {
 			return nil, err
 		}
@@ -294,7 +296,7 @@ func (s *Store) ListTargetDiagnostics(ctx context.Context) ([]TargetDiagnosticRe
 	var out []TargetDiagnosticRecord
 	for rows.Next() {
 		var item TargetDiagnosticRecord
-		var enabled int
+		var enabled sqliteIntegerFlag
 		if err := rows.Scan(&item.ID, &item.Platform, &item.PrivilegePolicy, &enabled); err != nil {
 			return nil, fmt.Errorf("scan Target diagnostics: %w", err)
 		}
@@ -325,15 +327,17 @@ FROM targets t ORDER BY t.id
 	var out []TargetAdminSummary
 	for rows.Next() {
 		var item TargetAdminSummary
-		var enabled int
+		var enabled sqliteIntegerFlag
+		var adbEnabled sqliteCanonicalFlag
 		var projects, portText string
 		var config Target
 		if err := rows.Scan(&item.ID, &item.DisplayName, &item.Platform, &item.PrivilegePolicy,
-			&enabled, &item.ADBEnabled, &projects, &config.Host, &portText, &config.User,
+			&enabled, &adbEnabled, &projects, &config.Host, &portText, &config.User,
 			&config.SSHAlias, &config.PrivilegeUser, &config.ADBSerial); err != nil {
 			return nil, fmt.Errorf("scan target revision: %w", err)
 		}
 		item.Enabled = enabled != 0
+		item.ADBEnabled = bool(adbEnabled)
 		config.ID, config.DisplayName, config.Platform, config.PrivilegePolicy = item.ID, item.DisplayName, item.Platform, item.PrivilegePolicy
 		config.Enabled, config.ADBEnabled = item.Enabled, item.ADBEnabled
 		// An invalid endpoint field must not hide the inventory. Without
@@ -436,13 +440,15 @@ WHERE id = ?
 
 func scanTargetRecord(row scanner) (Target, error) {
 	var t Target
-	var enabled int
+	var enabled sqliteIntegerFlag
+	var adbEnabled sqliteCanonicalFlag
 	err := row.Scan(&t.ID, &t.DisplayName, &t.Platform, &t.Host, &t.Port, &t.User,
-		&t.SSHAlias, &t.PrivilegeUser, &t.PrivilegePolicy, &enabled, &t.ADBSerial, &t.ADBEnabled)
+		&t.SSHAlias, &t.PrivilegeUser, &t.PrivilegePolicy, &enabled, &t.ADBSerial, &adbEnabled)
 	if err != nil {
 		return Target{}, err
 	}
 	t.Enabled = enabled != 0
+	t.ADBEnabled = bool(adbEnabled)
 	return t, nil
 }
 
@@ -595,13 +601,46 @@ ORDER BY id
 	return out, nil
 }
 
+// database/sql normally coerces numeric TEXT/BLOB into int/bool. Do not
+// authorize on an invalid SQLite storage class. Legacy representable INTEGER
+// nonzero flags retain their existing truth semantics where documented.
+// ErrInvalidRegistryFlag permits explicit local credential recovery to
+// distinguish a malformed persisted flag from an unavailable Registry.
+var ErrInvalidRegistryFlag = errors.New("invalid Registry flag: expected in-range SQLite INTEGER")
+
+type sqliteIntegerFlag int
+
+func (f *sqliteIntegerFlag) Scan(src any) error {
+	v, ok := src.(int64)
+	if !ok || v < int64(math.MinInt) || v > int64(math.MaxInt) {
+		return ErrInvalidRegistryFlag
+	}
+	*f = sqliteIntegerFlag(v)
+	return nil
+}
+
+// ADB's schema contract explicitly restricts this flag to 0 or 1.
+type sqliteCanonicalFlag bool
+
+func (f *sqliteCanonicalFlag) Scan(src any) error {
+	var v sqliteIntegerFlag
+	if err := v.Scan(src); err != nil {
+		return err
+	}
+	if v != 0 && v != 1 {
+		return fmt.Errorf("canonical flag must be 0 or 1: %w", ErrInvalidRegistryFlag)
+	}
+	*f = sqliteCanonicalFlag(v == 1)
+	return nil
+}
+
 type scanner interface {
 	Scan(...any) error
 }
 
 func scanProject(row scanner) (Project, error) {
 	var p Project
-	var readEnabled, writeEnabled, enabled int
+	var readEnabled, writeEnabled, enabled sqliteIntegerFlag
 	if err := row.Scan(
 		&p.ID,
 		&p.TargetID,
@@ -635,7 +674,7 @@ ORDER BY task_name
 	for rows.Next() {
 		var name, rawArgv string
 		var task Task
-		var enabled int
+		var enabled sqliteIntegerFlag
 		if err := rows.Scan(&name, &rawArgv, &task.Timeout, &enabled); err != nil {
 			return nil, fmt.Errorf("scan task for %s/%s: %w", targetID, projectID, err)
 		}
@@ -650,6 +689,30 @@ ORDER BY task_name
 		return nil, fmt.Errorf("iterate tasks for %s/%s: %w", targetID, projectID, err)
 	}
 	return out, nil
+}
+
+// Observe Admin enrollment without hydrating credential hashes. A malformed
+// flag is not proof of absence, and cannot reopen initial bootstrap.
+func adminEnrollmentState(ctx context.Context, exec sqlExecer) (bool, error) {
+	var enabled bool
+	var invalid int
+	err := exec.QueryRowContext(ctx, `
+SELECT EXISTS(SELECT 1 FROM admin_users WHERE typeof(enabled)='integer' AND enabled=1),
+ COUNT(CASE WHEN typeof(enabled)<>'integer' OR enabled NOT BETWEEN ? AND ? THEN 1 END)
+FROM admin_users
+`, math.MinInt, math.MaxInt).Scan(&enabled, &invalid)
+	if err != nil {
+		return false, fmt.Errorf("read Admin enrollment: %w", err)
+	}
+	// Positive enrollment is still provable if a different account has a
+	// malformed flag. Only absence requires a complete valid observation.
+	if enabled {
+		return true, nil
+	}
+	if invalid != 0 {
+		return false, fmt.Errorf("invalid Admin enabled flag storage: %w", ErrInvalidRegistryFlag)
+	}
+	return false, nil
 }
 
 // ClientCounts observes enrollment without hydrating client notes or IDs.
@@ -714,7 +777,7 @@ WHERE id = ?
 
 func scanClient(row scanner) (Client, error) {
 	var c Client
-	var enabled int
+	var enabled sqliteIntegerFlag
 	if err := row.Scan(
 		&c.ID,
 		&c.DisplayName,
@@ -799,7 +862,7 @@ func (s *Store) GetClientGrants(ctx context.Context, clientID string) ([]Grant, 
 func scanGrant(row scanner) (Grant, error) {
 	var g Grant
 	var targetID, projectID sql.NullString
-	var enabled int
+	var enabled sqliteIntegerFlag
 	if err := row.Scan(
 		&g.ID,
 		&g.ClientID,

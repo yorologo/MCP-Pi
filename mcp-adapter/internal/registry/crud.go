@@ -88,14 +88,14 @@ func updateTargetExec(ctx context.Context, exec sqlExecer, target Target) error 
 		policy = "never"
 	}
 	var oldPlatform, oldSerial string
-	var oldADBEnabled bool
+	var oldADBEnabled sqliteCanonicalFlag
 	if err := exec.QueryRowContext(ctx, "SELECT platform,adb_serial,adb_enabled FROM targets WHERE id=?", id).Scan(&oldPlatform, &oldSerial, &oldADBEnabled); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return &LookupError{Code: "UNKNOWN_TARGET", Message: fmt.Sprintf("target '%s' not found", id)}
 		}
 		return err
 	}
-	if oldSerial != target.ADBSerial || oldADBEnabled != target.ADBEnabled || ((oldPlatform == AndroidADBPlatform || target.Platform == AndroidADBPlatform || oldSerial != "") && oldPlatform != target.Platform) {
+	if oldSerial != target.ADBSerial || bool(oldADBEnabled) != target.ADBEnabled || ((oldPlatform == AndroidADBPlatform || target.Platform == AndroidADBPlatform || oldSerial != "") && oldPlatform != target.Platform) {
 		return &LookupError{Code: "TARGET_IDENTITY_CHANGE", Message: "ADB transport and serial are immutable; create a separate Target"}
 	}
 	host := target.Host
@@ -116,7 +116,7 @@ WHERE id = ? AND platform=? AND adb_serial=? AND adb_enabled=?
 		target.PrivilegeUser,
 		policy,
 		boolInt(target.Enabled),
-		id, oldPlatform, oldSerial, boolInt(oldADBEnabled),
+		id, oldPlatform, oldSerial, boolInt(bool(oldADBEnabled)),
 	)
 	if err != nil {
 		return fmt.Errorf("update target: %w", err)
@@ -477,30 +477,25 @@ func nonEmpty(value, fallback string) string {
 	return strings.TrimSpace(value)
 }
 
-func getGrantRow(ctx context.Context, row *sql.Row) (Grant, error) {
-	var g Grant
-	var targetID, projectID sql.NullString
-	var enabled int
-	if err := row.Scan(&g.ID, &g.ClientID, &targetID, &projectID, &g.Capability, &enabled, &g.CreatedAt); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return Grant{}, &LookupError{Code: "UNKNOWN_GRANT", Message: "grant not found"}
-		}
+func getGrantRow(row *sql.Row) (Grant, error) {
+	g, err := scanGrant(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Grant{}, &LookupError{Code: "UNKNOWN_GRANT", Message: "grant not found"}
+	}
+	if err != nil {
 		return Grant{}, err
 	}
-	g.Enabled = enabled == 1
-	g.TargetID = "*"
-	if targetID.Valid && targetID.String != "" {
-		g.TargetID = targetID.String
+	if g.TargetID == "" {
+		g.TargetID = "*"
 	}
-	g.ProjectID = "*"
-	if projectID.Valid && projectID.String != "" {
-		g.ProjectID = projectID.String
+	if g.ProjectID == "" {
+		g.ProjectID = "*"
 	}
 	return g, nil
 }
 
 func (s *Store) GetGrant(ctx context.Context, grantID int64) (Grant, error) {
-	g, err := getGrantRow(ctx, s.db.QueryRowContext(ctx, `
+	g, err := getGrantRow(s.db.QueryRowContext(ctx, `
 SELECT id, client_id, target_id, project_id, capability, enabled, created_at
 FROM grants
 WHERE id = ?
@@ -516,7 +511,7 @@ WHERE id = ?
 
 func (s *Store) GetGrantForClient(ctx context.Context, clientID string, grantID int64) (Grant, error) {
 	clientID = strings.TrimSpace(clientID)
-	g, err := getGrantRow(ctx, s.db.QueryRowContext(ctx, `
+	g, err := getGrantRow(s.db.QueryRowContext(ctx, `
 SELECT id, client_id, target_id, project_id, capability, enabled, created_at
 FROM grants
 WHERE id = ? AND client_id = ?
@@ -672,7 +667,7 @@ FROM admin_users
 WHERE username = ?
 `, username)
 	var u AdminUser
-	var enabled int
+	var enabled sqliteIntegerFlag
 	var lastLogin sql.NullString
 	if err := row.Scan(&u.Username, &u.PasswordHash, &enabled, &u.CreatedAt, &lastLogin); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -715,6 +710,13 @@ func (s *Store) BootstrapAdminAudited(ctx context.Context, passwordHash string, 
 		return errors.New("empty bootstrap password hash")
 	}
 	return s.withTx(ctx, func(tx *sql.Tx) error {
+		enabled, err := adminEnrollmentState(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if enabled {
+			return ErrBootstrapComplete
+		}
 		res, err := tx.ExecContext(ctx, `
 INSERT INTO admin_users(username,password_hash,enabled,created_at)
 SELECT 'admin',?,1,?
@@ -762,9 +764,7 @@ func (s *Store) UpdateAdminLogin(ctx context.Context, username string) error {
 
 // HasEnabledAdmin checks bootstrap state without reading password hashes.
 func (s *Store) HasEnabledAdmin(ctx context.Context) (bool, error) {
-	var enabled bool
-	err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM admin_users WHERE enabled = 1)").Scan(&enabled)
-	return enabled, err
+	return adminEnrollmentState(ctx, s.db)
 }
 
 func (s *Store) ListAdminUsers(ctx context.Context) ([]AdminUser, error) {
@@ -777,7 +777,7 @@ func (s *Store) ListAdminUsers(ctx context.Context) ([]AdminUser, error) {
 	var users []AdminUser
 	for rows.Next() {
 		var u AdminUser
-		var enabled int
+		var enabled sqliteIntegerFlag
 		var lastLogin sql.NullString
 		if err := rows.Scan(&u.Username, &u.PasswordHash, &enabled, &u.CreatedAt, &lastLogin); err != nil {
 			return nil, err

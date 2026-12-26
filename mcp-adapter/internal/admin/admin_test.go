@@ -1288,3 +1288,49 @@ func TestADBInventoryAmbiguityIsVisibleAndWithheld(t *testing.T) {
 		t.Fatalf("inventory retained n=%d err=%v", n, err)
 	}
 }
+
+func TestMalformedAdminFlagBlocksWebLoginSessionAndSetup(t *testing.T) {
+	for _, lang := range []string{"en", "es", "pt"} {
+		t.Run(lang, func(t *testing.T) {
+			srv, store := setupTestAdminServer(t)
+			if err := store.SetSetting(context.Background(), "admin_language", lang); err != nil {
+				t.Fatal(err)
+			}
+			f := adminHTTPFixture{srv: srv}
+			f.login(t, "testpass")
+			other := adminHTTPFixture{srv: srv}
+			form := other.local(http.MethodGet, "/login", nil)
+			csrf := extractCSRFToken(form.Body.String())
+			if form.Code != http.StatusOK || csrf == "" {
+				t.Fatal("fixture unavailable")
+			}
+			if _, err := store.DB().Exec("UPDATE admin_users SET enabled=CAST('1' AS BLOB) WHERE username='admin'"); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.local(http.MethodGet, "/dashboard", nil); got.Code != http.StatusServiceUnavailable {
+				t.Errorf("malformed existing session status=%d", got.Code)
+			}
+			if got := other.local(http.MethodPost, "/login", url.Values{"username": {"admin"}, "password": {"testpass"}, "csrf_token": {csrf}}); got.Code == http.StatusFound {
+				t.Errorf("malformed Admin login redirected to authenticated page: %s", got.Header().Get("Location"))
+			}
+			for _, path := range []string{"/login", "/setup"} {
+				got := other.local(http.MethodGet, path, nil)
+				if got.Code != http.StatusServiceUnavailable || !strings.Contains(got.Body.String(), translateAdmin(lang, adminEnrollmentRecoveryMessage)) {
+					t.Errorf("malformed enrollment %s status=%d", path, got.Code)
+				}
+			}
+		})
+	}
+}
+
+func TestHealthyAdminCanLoginDespiteUnrelatedMalformedFlag(t *testing.T) {
+	srv, store := setupTestAdminServer(t)
+	if _, err := store.DB().Exec("INSERT INTO admin_users(username,password_hash,enabled) VALUES ('other','fixture-other',CAST('1' AS BLOB))"); err != nil {
+		t.Fatal(err)
+	}
+	f := adminHTTPFixture{srv: srv}
+	f.login(t, "testpass")
+	if got := f.local(http.MethodGet, "/dashboard", nil); got.Code != http.StatusOK {
+		t.Errorf("healthy Admin blocked: %d", got.Code)
+	}
+}

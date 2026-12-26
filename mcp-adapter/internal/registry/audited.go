@@ -44,7 +44,7 @@ FROM projects WHERE target_id=? AND id=?`, targetID, projectID))
 		return err
 	}
 	var current Task
-	var enabled int
+	var enabled sqliteIntegerFlag
 	var raw string
 	err = tx.QueryRowContext(ctx, `SELECT argv_json, timeout, enabled FROM project_tasks WHERE target_id=? AND project_id=? AND task_name=?`, targetID, projectID, taskName).Scan(&raw, &current.Timeout, &enabled)
 	if errors.Is(err, sql.ErrNoRows) {

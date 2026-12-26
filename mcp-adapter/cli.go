@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -576,8 +577,13 @@ func cmdSetup(args []string) int {
 
 	existing, err := store.GetAdminUser(ctx, *adminUser)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[ERROR] Failed to inspect Admin user: %v\n", err)
-		return 1
+		// Only the already explicit local password-reset mode can repair a
+		// malformed flag. Never treat other read errors as missing users.
+		if !*passwordStdin || !errors.Is(err, registry.ErrInvalidRegistryFlag) {
+			fmt.Fprintf(os.Stderr, "[ERROR] Failed to inspect Admin user: %v\n", err)
+			return 1
+		}
+		fmt.Fprintln(os.Stderr, "[WARN] Explicit local Admin recovery will replace the malformed enabled flag.")
 	}
 
 	{

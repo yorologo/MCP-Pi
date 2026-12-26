@@ -430,3 +430,60 @@ func TestMaintenanceResourceReport(t *testing.T) {
 		})
 	}
 }
+
+func TestCLIExplicitResetRepairsMalformedAdminFlag(t *testing.T) {
+	dbPath := createSeededCLIDatabase(t)
+	ctx := context.Background()
+	store, err := registry.OpenStore(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldHash, err := admin.GeneratePasswordHash("old-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetAdminPassword(ctx, "admin", oldHash); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec("UPDATE admin_users SET enabled=CAST('1' AS BLOB) WHERE username='admin'"); err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+	t.Setenv("MCP_GATEWAY_HOME", t.TempDir())
+	if rc := cmdSetup([]string{"-db", dbPath, "--check"}); rc != 1 {
+		t.Errorf("malformed enrollment check=%d", rc)
+	}
+	if rc := cmdSetup([]string{"-db", dbPath, "--admin-user", "admin"}); rc != 1 {
+		t.Errorf("implicit recovery rc=%d", rc)
+	}
+	stdin, err := os.CreateTemp(t.TempDir(), "password-stdin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
+	if _, err := stdin.WriteString("new-password\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stdin.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	original := os.Stdin
+	os.Stdin = stdin
+	defer func() { os.Stdin = original }()
+	if rc := cmdSetup([]string{"-db", dbPath, "--admin-user", "admin", "--password-stdin"}); rc != 0 {
+		t.Fatalf("explicit recovery rc=%d", rc)
+	}
+	store, err = registry.OpenStore(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	user, err := store.GetAdminUser(ctx, "admin")
+	if err != nil || user == nil || !user.Enabled || !admin.CheckPasswordHash(user.PasswordHash, "new-password") {
+		t.Errorf("explicit recovery failed: %v", err)
+	}
+	var class string
+	if err := store.DB().QueryRow("SELECT typeof(enabled) FROM admin_users WHERE username='admin'").Scan(&class); err != nil || class != "integer" {
+		t.Errorf("recovery did not write canonical flag: %s %v", class, err)
+	}
+}

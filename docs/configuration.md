@@ -30,7 +30,7 @@ Local first-time setup:
 
     sudo -u mcp-gateway mcp-gateway setup
 
-Interactive first-time setup requires matching password entry and confirmation. Re-running `setup` with an existing Admin is intentionally idempotent and leaves its password unchanged. Automation or deliberate local credential recovery may use `--password-stdin` with a protected stdin source to replace the configured password explicitly.
+Interactive first-time setup requires matching password entry and confirmation. Re-running `setup` with an existing Admin is intentionally idempotent and leaves its password unchanged. Automation or deliberate local credential recovery may use `--password-stdin` with a protected stdin source to replace the configured password explicitly. If the selected Admin account has a malformed stored enabled flag, Web bootstrap and login do not reinterpret it as absent or enabled. After preserving a verified Registry backup, the explicit local password reset for that account can replace its flag with canonical INTEGER 1; ordinary setup and other Registry read failures do not silently repair it.
 
 After signing in, use **Settings → Admin account → Change password** instead of local recovery for routine password changes. The current password is required, the new password must be different and 12–1024 bytes, and credential replacement commits with the audit record. All previously issued sessions (including those from other tabs or devices) must sign in again on their next authenticated request. This also applies after local credential recovery; upgrading from a build without credential-bound sessions requires signing in again. Use a confidential connection such as the trusted SSH forward; plain LAN HTTP does not protect credentials in transit.
 
