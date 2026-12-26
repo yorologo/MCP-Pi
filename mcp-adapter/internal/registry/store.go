@@ -400,6 +400,20 @@ func (s *Store) ListProjects(ctx context.Context, targetID string) ([]Project, e
 }
 
 func (s *Store) GetProject(ctx context.Context, targetID, projectID string, includeDisabled bool) (Project, error) {
+	project, err := s.GetProjectRecord(ctx, targetID, projectID, includeDisabled)
+	if err != nil {
+		return Project{}, err
+	}
+	project.Tasks, err = s.tasksForProject(ctx, targetID, projectID)
+	if err != nil {
+		return Project{}, err
+	}
+	return project, nil
+}
+
+// GetProjectRecord reads scoped configuration without Task definitions.
+// Use GetProject for full detail or access expansion.
+func (s *Store) GetProjectRecord(ctx context.Context, targetID, projectID string, includeDisabled bool) (Project, error) {
 	if _, err := s.GetTargetRecord(ctx, targetID, includeDisabled); err != nil {
 		return Project{}, err
 	}
@@ -421,10 +435,6 @@ FROM projects WHERE target_id = ? AND id = ?
 			Code:    "PROJECT_DISABLED",
 			Message: fmt.Sprintf("Project '%s' in target '%s' is disabled", projectID, targetID),
 		}
-	}
-	project.Tasks, err = s.tasksForProject(ctx, targetID, projectID)
-	if err != nil {
-		return Project{}, err
 	}
 	return project, nil
 }

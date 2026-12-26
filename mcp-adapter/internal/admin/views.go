@@ -1535,7 +1535,14 @@ func (s *Server) handleProjectSubroutes(w http.ResponseWriter, r *http.Request) 
 	projectID := parts[1]
 	action := parts[2]
 
-	project, err := s.cfg.Store.GetProject(r.Context(), targetID, projectID, true)
+	// Quick restrictions remain possible even if an independent Task cannot
+	// be decoded. All other routes still require the complete Project.
+	toggle := action == "toggle" || action == "toggle-read" || action == "toggle-write"
+	loadProject := s.cfg.Store.GetProject
+	if toggle {
+		loadProject = s.cfg.Store.GetProjectRecord
+	}
+	project, err := loadProject(r.Context(), targetID, projectID, true)
 	if err != nil {
 		if code := registry.ErrorCode(err); code == "UNKNOWN_PROJECT" || code == "UNKNOWN_TARGET" {
 			http.NotFound(w, r)
@@ -1663,6 +1670,24 @@ func (s *Server) handleProjectSubroutes(w http.ResponseWriter, r *http.Request) 
 		if project.ConfigRevision() != expected {
 			conflict()
 			return
+		}
+
+		// A quick toggle can also expand access. Do not use the metadata
+		// projection for that direction: the previously required complete
+		// Project read must still succeed. Check the same revision again
+		// before applying the change; the transaction also checks it.
+		enabling := (action == "toggle" && !project.Enabled) ||
+			(action == "toggle-read" && !project.Read) ||
+			(action == "toggle-write" && !project.Write)
+		if enabling {
+			current, err := s.cfg.Store.GetProject(r.Context(), targetID, projectID, true)
+			if s.failStoreRead(w, r, "get_project", err) {
+				return
+			}
+			if current.ConfigRevision() != expected {
+				conflict()
+				return
+			}
 		}
 
 		var attempt, detail, success string

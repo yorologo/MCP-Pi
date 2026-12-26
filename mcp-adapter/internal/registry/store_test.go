@@ -696,3 +696,49 @@ func TestGetTargetRecordRetainsConfigurationAndLookupCodes(t *testing.T) {
 		t.Fatalf("admin record: %+v %v", record, err)
 	}
 }
+
+func TestGetProjectRecordDoesNotReadTasksAndPreservesScope(t *testing.T) {
+	store, ctx := seededStore(t)
+	original, err := store.GetProject(ctx, "t", "p", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec("INSERT INTO project_tasks(target_id,project_id,task_name,argv_json,timeout,enabled) VALUES ('t','p','broken-record-fixture','not-json',30,1)"); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := store.GetProjectRecord(ctx, "t", "p", false); err != nil || p.Tasks != nil || p.ConfigRevision() != original.ConfigRevision() {
+		t.Fatalf("configuration record: %+v %v", p, err)
+	}
+	if _, err := store.GetProject(ctx, "t", "p", true); err == nil {
+		t.Fatal("full lookup accepted unreadable task")
+	}
+	if _, err := store.GetProjectRecord(ctx, "missing", "p", true); ErrorCode(err) != "UNKNOWN_TARGET" {
+		t.Fatalf("missing target: %v", err)
+	}
+	if _, err := store.GetProjectRecord(ctx, "t", "missing", true); ErrorCode(err) != "UNKNOWN_PROJECT" {
+		t.Fatalf("missing project: %v", err)
+	}
+	if _, err := store.DB().Exec("UPDATE projects SET enabled=0 WHERE target_id='t' AND id='p'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.GetProjectRecord(ctx, "t", "p", false); ErrorCode(err) != "PROJECT_DISABLED" {
+		t.Fatalf("disabled project: %v", err)
+	}
+	if p, err := store.GetProjectRecord(ctx, "t", "p", true); err != nil || p.Enabled || p.Tasks != nil {
+		t.Fatalf("disabled metadata: %+v %v", p, err)
+	}
+	if _, err := store.DB().Exec("UPDATE targets SET enabled=0 WHERE id='t'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.GetProjectRecord(ctx, "t", "p", false); ErrorCode(err) != "TARGET_DISABLED" {
+		t.Fatalf("disabled parent: %v", err)
+	}
+	if _, err := store.GetProjectRecord(ctx, "t", "p", true); err != nil {
+		t.Fatalf("disabled administrative scope: %v", err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := store.GetProjectRecord(cancelled, "t", "p", true); err == nil {
+		t.Fatal("cancelled record read returned success")
+	}
+}
