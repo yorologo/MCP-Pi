@@ -838,3 +838,33 @@ func TestPrivilegeRegistryFailureIsUnavailableWithoutCommandDispatch(t *testing.
 		})
 	}
 }
+
+// Exercise the shared admission gate with Windows Administrator evidence on
+// the Linux gateway runner. The real SSH fixture exercises the separate login.
+func TestRequiredAlternateAdministratorDoesNotInheritDirectReadiness(t *testing.T) {
+	c, f, ctx := seededExecutionCore(t)
+	seedOneUseApproval(t, c, ctx)
+	if _, err := c.store.DB().Exec("UPDATE targets SET platform='windows',privilege_user='alternate' WHERE id='target-elevated'; UPDATE projects SET root='C:\\Project' WHERE target_id='target-elevated'"); err != nil {
+		t.Fatal(err)
+	}
+	f.facts = map[string]any{"probe_status": "ok", "privilege": map[string]any{
+		"current_level": "administrator", "maximum_level": "administrator",
+		"backend": "privileged-ssh", "backend_ready": false, "transport_already_elevated": true,
+	}}
+	check, err := c.CheckRunCommandAccess(ctx, "test-client", "target-elevated", "MCP_Local", "required")
+	if err != nil || check.Allowed || check.Code != "PRIVILEGE_SETUP_REQUIRED" {
+		t.Errorf("unexpected access check: %+v %v", check, err)
+	}
+	resp := c.RunCommand(ctx, "alternate-denied", "test-client", "target-elevated", "MCP_Local", "fixture", CommandRequest{Privilege: "required"})
+	if resp.OK || resp.Error.Code != "PRIVILEGE_SETUP_REQUIRED" || !resp.Error.NotStarted || f.runCalls != 0 {
+		t.Errorf("unverified alternate execution: %+v runs=%d", resp, f.runCalls)
+	}
+	if approval, err := c.store.GetPrivilegeApproval(ctx, "target-elevated"); err != nil || approval == nil {
+		t.Fatalf("approval lost: %+v %v", approval, err)
+	}
+	f.facts["privilege"].(map[string]any)["backend_ready"] = true
+	resp = c.RunCommand(ctx, "alternate-ready", "test-client", "target-elevated", "MCP_Local", "fixture", CommandRequest{Privilege: "required"})
+	if !resp.OK || f.runCalls != 1 || resp.Result.(map[string]any)["privilege"].(map[string]any)["backend_user"] != "alternate" {
+		t.Fatalf("verified alternate not admitted: %+v runs=%d", resp, f.runCalls)
+	}
+}

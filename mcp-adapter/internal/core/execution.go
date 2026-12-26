@@ -116,7 +116,6 @@ func (c *Core) authorizeExecutionPrivilege(
 	}
 
 	state.Guarded = true
-	requireBackend := privilegeRequest == "required" || state.TransportAlreadyElevated
 
 	decision, err := policy.AuthorizePrivilegeRequest(ctx, c.store, actor, targetID, projectID)
 	if err != nil {
@@ -137,10 +136,14 @@ func (c *Core) authorizeExecutionPrivilege(
 		}
 	}
 
-	if requireBackend && !state.BackendReady && !state.TransportAlreadyElevated {
+	// A required request selects the verified backend, which may be a different
+	// SSH login. Evidence that the original transport is elevated cannot
+	// substitute for readiness of that selected backend. Standard commands
+	// and tasks keep the original transport and its privilege gate.
+	if privilegeRequest == "required" && !state.BackendReady {
 		return state, &executionPrivilegeError{
 			Code:    "PRIVILEGE_SETUP_REQUIRED",
-			Message: "No verified privileged backend is ready on this Target",
+			Message: "The selected privilege backend is not verified as ready on this Target",
 		}
 	}
 
@@ -423,7 +426,9 @@ func (c *Core) RunCommand(
 	trace.PrivilegeMS = time.Since(phase).Milliseconds()
 	if privilegeErr != nil {
 		c.auditExecutionDeny(ctx, actor, requestID, "run_command", targetID, projectID, privilegeErr.Code, started)
-		return errorResponse("run_command", privilegeErr.Code, privilegeErr.Message, requestID, targetID, projectID, started)
+		response := errorResponse("run_command", privilegeErr.Code, privilegeErr.Message, requestID, targetID, projectID, started)
+		response.Error.NotStarted = true
+		return response
 	}
 
 	policyName := privilegeState.PolicyName
@@ -438,13 +443,15 @@ func (c *Core) RunCommand(
 	executionTarget := target
 	executionCWD := effectiveCWD
 	executionEnv := req.Env
+	backendUser := ""
 
 	if privilegeEffective && privReq == "required" {
 		if backend == "privileged-ssh" {
 			if strings.TrimSpace(target.PrivilegeUser) == "" {
 				return errorResponse("run_command", "PRIVILEGE_SETUP_REQUIRED", "Privileged SSH user is not configured", requestID, targetID, projectID, started)
 			}
-			executionTarget.User = target.PrivilegeUser
+			executionTarget.User = strings.TrimSpace(target.PrivilegeUser)
+			backendUser = executionTarget.User
 		} else if backend == "magisk-su" {
 			executionEnv = nil
 			executionCWD = "/"
@@ -550,7 +557,7 @@ func (c *Core) RunCommand(
 			"independent_elevator": independentElevator,
 			"policy":               policyName,
 			"backend":              backend,
-			"backend_user":         target.PrivilegeUser,
+			"backend_user":         backendUser,
 			"level":                effectiveLevel,
 		},
 	}
