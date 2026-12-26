@@ -904,11 +904,18 @@ func (s *Server) targetConfigConflict(w http.ResponseWriter, r *http.Request, ta
 // parameter or an ambiguous duplicate.
 func postConfigRevision(r *http.Request, field string) (string, bool) {
 	value := r.PostForm.Get(field)
-	if len(r.PostForm[field]) != 1 || len(value) != 64 || strings.ToLower(value) != value {
+	if len(r.PostForm[field]) != 1 || !validConfigRevision(value) {
 		return "", false
 	}
+	return value, true
+}
+
+func validConfigRevision(value string) bool {
+	if len(value) != 64 || strings.ToLower(value) != value {
+		return false
+	}
 	_, err := hex.DecodeString(value)
-	return value, err == nil
+	return err == nil
 }
 
 func (s *Server) requireTargetRevision(w http.ResponseWriter, r *http.Request, target registry.Target, action, reloadURL string) (string, bool) {
@@ -1000,12 +1007,13 @@ func (s *Server) targetPrivilegeScopes(ctx context.Context, targetID string) ([]
 	if err != nil {
 		return nil, err
 	}
-	projects, err := s.cfg.Store.ListProjects(ctx, targetID)
+	projects, err := s.cfg.Store.ListProjectRecords(ctx, targetID)
 	if err != nil {
 		return nil, err
 	}
 	var scopes []map[string]interface{}
 	for _, c := range clients {
+		var eligible []string
 		for _, p := range projects {
 			ordinary, err := policy.AuthorizeClient(ctx, s.cfg.Store, c.ID, targetID, p.ID, "run_command", false)
 			if err != nil {
@@ -1021,14 +1029,26 @@ func (s *Server) targetPrivilegeScopes(ctx context.Context, targetID string) ([]
 			if !privileged.Allowed {
 				continue
 			}
-			jsonVal, err := json.Marshal([]string{c.ID, p.ID})
+			eligible = append(eligible, p.ID)
+		}
+		if len(eligible) == 0 {
+			continue
+		}
+		revisions, err := s.cfg.Store.PrivilegeApprovalScopes(ctx, targetID, c.ID, eligible)
+		if err != nil {
+			return nil, err
+		}
+		for _, projectID := range eligible {
+			scope := revisions[projectID]
+			jsonVal, err := json.Marshal([]string{c.ID, projectID, scope.Revision})
 			if err != nil {
 				return nil, err
 			}
 			scopes = append(scopes, map[string]interface{}{
-				"client_id":  c.ID,
-				"project_id": p.ID,
-				"value":      string(jsonVal),
+				"client_id":    c.ID,
+				"project_id":   projectID,
+				"project_root": scope.ProjectRoot,
+				"value":        string(jsonVal),
 			})
 		}
 	}
@@ -1371,6 +1391,12 @@ func (s *Server) handleTargetSSHUntrust(w http.ResponseWriter, r *http.Request, 
 	http.Redirect(w, r, fmt.Sprintf("/targets/%s/edit", targetID), http.StatusFound)
 }
 
+func (s *Server) privilegeApprovalConflict(w http.ResponseWriter, r *http.Request, targetID, projectID string) {
+	s.RecordAudit(r, "approve_target_privilege", targetID, projectID, false, "PRIVILEGE_APPROVAL_CONFLICT", "Privilege approval context changed before saving", false)
+	getSession(r).Flash("Privilege approval context changed. Review the current Target boot and authorized scope before approving again.", "warning")
+	http.Redirect(w, r, fmt.Sprintf("/targets/%s/edit", targetID), http.StatusFound)
+}
+
 func (s *Server) handleTargetPrivilegeApprove(w http.ResponseWriter, r *http.Request, targetID string) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
@@ -1386,6 +1412,15 @@ func (s *Server) handleTargetPrivilegeApprove(w http.ResponseWriter, r *http.Req
 		http.NotFound(w, r)
 		return
 	}
+	expectedTarget, valid := postConfigRevision(r, "target_revision")
+	if !valid {
+		http.Error(w, "Target revision required. Refresh Targets before retrying.", http.StatusBadRequest)
+		return
+	}
+	if expectedTarget != target.ConfigRevision() {
+		s.privilegeApprovalConflict(w, r, targetID, "")
+		return
+	}
 	policyName := strings.ToLower(strings.TrimSpace(target.PrivilegePolicy))
 	if policyName != "ask_always" && policyName != "ask_once_per_boot" {
 		getSession(r).Flash("The current Target privilege policy does not accept cached approvals.", "danger")
@@ -1393,11 +1428,10 @@ func (s *Server) handleTargetPrivilegeApprove(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	scopeVal := r.FormValue("scope")
+	scopeVal := r.PostForm.Get("scope")
 	var pair []string
-	if err := json.Unmarshal([]byte(scopeVal), &pair); err != nil || len(pair) != 2 {
-		getSession(r).Flash("Invalid approval scope format", "danger")
-		http.Redirect(w, r, fmt.Sprintf("/targets/%s/edit", targetID), http.StatusFound)
+	if err := json.Unmarshal([]byte(scopeVal), &pair); len(r.PostForm["scope"]) != 1 || err != nil || len(pair) != 3 || !validConfigRevision(pair[2]) {
+		http.Error(w, "Approval scope revision required. Refresh Targets before retrying.", http.StatusBadRequest)
 		return
 	}
 	clientID := strings.TrimSpace(pair[0])
@@ -1408,6 +1442,14 @@ func (s *Server) handleTargetPrivilegeApprove(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	scope, err := s.cfg.Store.PrivilegeApprovalScope(r.Context(), targetID, clientID, projectID)
+	if registry.ErrorCode(err) == "PRIVILEGE_APPROVAL_CONFLICT" || (err == nil && (scope.Revision != pair[2] || scope.TargetRevision != expectedTarget)) {
+		s.privilegeApprovalConflict(w, r, targetID, projectID)
+		return
+	}
+	if s.failStoreRead(w, r, "load_privilege_approval_scope", err) {
+		return
+	}
 	ordinary, err := policy.AuthorizeClient(r.Context(), s.cfg.Store, clientID, targetID, projectID, "run_command", false)
 	if err != nil {
 		http.Error(w, "Failed to evaluate approval scope.", http.StatusInternalServerError)
@@ -1426,17 +1468,34 @@ func (s *Server) handleTargetPrivilegeApprove(w http.ResponseWriter, r *http.Req
 
 	bootID := ""
 	if policyName == "ask_once_per_boot" {
+		displayedBoot := r.PostForm.Get("approval_boot_id")
+		if len(r.PostForm["approval_boot_id"]) != 1 || displayedBoot == "" {
+			http.Error(w, "Target boot identity required. Refresh Targets before retrying.", http.StatusBadRequest)
+			return
+		}
 		bootID, err = targetApprovalBootID(policyName, s.cfg.Core.TargetStatus(r.Context(), "", targetID))
 		if err != nil {
 			getSession(r).Flash(fmt.Sprintf("Cannot approve current boot: %v", err), "danger")
 			http.Redirect(w, r, fmt.Sprintf("/targets/%s/edit", targetID), http.StatusFound)
 			return
 		}
+		if bootID != displayedBoot {
+			s.privilegeApprovalConflict(w, r, targetID, projectID)
+			return
+		}
 	}
 
-	s.RecordAudit(r, "approve_target_privilege_attempt", targetID, projectID, true, "", fmt.Sprintf("Approve %s privilege lease for client %s", policyName, clientID), true)
+	if !s.RecordAudit(r, "approve_target_privilege_attempt", targetID, projectID, true, "", fmt.Sprintf("Approve %s privilege lease for client %s", policyName, clientID), false) {
+		http.Error(w, "Required audit unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	activity := s.auditEntry(r, "approve_target_privilege", targetID, projectID, true, "", fmt.Sprintf("Approved %s privilege lease for client %s", policyName, clientID))
-	if s.failStoreMutation(w, r, "approve_target_privilege", targetID, projectID, s.cfg.Store.SetPrivilegeApprovalAudited(r.Context(), targetID, policyName, clientID, projectID, bootID, activity)) {
+	err = s.cfg.Store.SetPrivilegeApprovalAudited(r.Context(), targetID, policyName, clientID, projectID, bootID, scope.Revision, activity)
+	if registry.ErrorCode(err) == "PRIVILEGE_APPROVAL_CONFLICT" {
+		s.privilegeApprovalConflict(w, r, targetID, projectID)
+		return
+	}
+	if s.failStoreMutation(w, r, "approve_target_privilege", targetID, projectID, err) {
 		return
 	}
 

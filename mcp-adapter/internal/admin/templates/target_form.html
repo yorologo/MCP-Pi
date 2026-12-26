@@ -216,15 +216,19 @@
           {% if privilege_scopes %}
           <form method="POST" action="{{ url_for('admin.target_privilege_approve', target.id) }}" class="flex flex-wrap items-end gap-3">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="target_revision" value="{{ target_revision }}">
+            {% if priv.policy == 'ask_once_per_boot' %}
+            <input type="hidden" name="approval_boot_id" value="{{ priv.boot_id }}">
+            {% endif %}
             <div>
               <label for="privilege-approval-scope" class="field-label">{{ tr("Approval scope") }}</label>
               <select id="privilege-approval-scope" name="scope" class="field font-mono">
                 {% for scope in privilege_scopes %}
-                  <option value="{{ scope.value }}">{{ scope.client_id }} / {{ scope.project_id }}</option>
+                  <option value="{{ scope.value }}">{{ scope.client_id }} / {{ scope.project_id }} ({{ scope.project_root }})</option>
                 {% endfor %}
               </select>
             </div>
-            <button type="submit" class="btn-primary">
+            <button type="submit" class="btn-primary"{% if priv.policy == 'ask_once_per_boot' and not priv.boot_id %} disabled{% endif %}>
               {% if priv.policy == 'ask_always' %}{{ tr("Approve Next Request") }}{% else %}{{ tr("Approve Current Boot") }}{% endif %}
             </button>
           </form>

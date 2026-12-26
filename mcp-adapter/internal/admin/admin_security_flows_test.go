@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -834,11 +835,19 @@ func TestTargetPrivilegeApproveUsesCurrentPolicyAndRejectsForgedScope(t *testing
 		t.Fatal(err)
 	}
 
-	scope := `["test-client","test-proj"]`
+	approvalScopeForm := func() url.Values {
+		revision, err := store.PrivilegeApprovalScope(ctx, "test-target", "test-client", "test-proj")
+		if err != nil {
+			t.Fatal(err)
+		}
+		scope, err := json.Marshal([]string{"test-client", "test-proj", revision.Revision})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return url.Values{"scope": {string(scope)}, "target_revision": {revision.TargetRevision}}
+	}
 	rec := httptest.NewRecorder()
-	srv.handleTargetPrivilegeApprove(rec, adminFormRequest(http.MethodPost, "/targets/test-target/privileges/approve", url.Values{
-		"scope": {scope},
-	}), "test-target")
+	srv.handleTargetPrivilegeApprove(rec, adminFormRequest(http.MethodPost, "/targets/test-target/privileges/approve", approvalScopeForm()), "test-target")
 	if rec.Code != http.StatusFound {
 		t.Fatalf("forged approval returned %d", rec.Code)
 	}
@@ -853,9 +862,7 @@ func TestTargetPrivilegeApproveUsesCurrentPolicyAndRejectsForgedScope(t *testing
 		t.Fatal(err)
 	}
 	rec = httptest.NewRecorder()
-	srv.handleTargetPrivilegeApprove(rec, adminFormRequest(http.MethodPost, "/targets/test-target/privileges/approve", url.Values{
-		"scope": {scope},
-	}), "test-target")
+	srv.handleTargetPrivilegeApprove(rec, adminFormRequest(http.MethodPost, "/targets/test-target/privileges/approve", approvalScopeForm()), "test-target")
 	if rec.Code != http.StatusFound {
 		t.Fatalf("authorized approval returned %d: %s", rec.Code, rec.Body.String())
 	}

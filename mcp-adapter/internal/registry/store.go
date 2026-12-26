@@ -808,6 +808,15 @@ func (s *Store) ListGrants(ctx context.Context, clientID string) ([]Grant, error
 // must not call back into Store while the rows hold its connection. Treat all
 // observations as incomplete if the method returns an error.
 func (s *Store) VisitGrants(ctx context.Context, clientID string, visit func(Grant)) error {
+	return visitGrants(ctx, s.db, clientID, visit)
+}
+
+type sqlQueryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func visitGrants(ctx context.Context, queryer sqlQueryer, clientID string, visit func(Grant)) error {
 	if visit == nil {
 		return fmt.Errorf("grant visitor is required")
 	}
@@ -823,7 +832,7 @@ FROM grants
 		query += " ORDER BY client_id, id"
 	}
 
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := queryer.QueryContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("list grants: %w", err)
 	}

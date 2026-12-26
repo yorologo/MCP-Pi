@@ -525,8 +525,15 @@ func (s *Store) SetGrantScopeEnabledAudited(
 	return changed, nil
 }
 
-func (s *Store) SetPrivilegeApprovalAudited(ctx context.Context, targetID, policy, clientID, projectID, bootID string, activity Activity) error {
+func (s *Store) SetPrivilegeApprovalAudited(ctx context.Context, targetID, policy, clientID, projectID, bootID, expectedRevision string, activity Activity) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error {
+		scope, err := privilegeApprovalScope(ctx, tx, targetID, clientID, projectID)
+		if err != nil {
+			return err
+		}
+		if scope.Revision != expectedRevision || strings.ToLower(strings.TrimSpace(scope.Policy)) != policy {
+			return privilegeApprovalConflict()
+		}
 		if err := setPrivilegeApprovalExec(ctx, tx, targetID, policy, clientID, projectID, bootID); err != nil {
 			return err
 		}
