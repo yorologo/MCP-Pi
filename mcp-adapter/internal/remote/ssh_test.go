@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"mcp-gateway-adapter/internal/registry"
 )
@@ -815,4 +816,118 @@ func TestPOSIXDirectoryListingKeepsBoundedResults(t *testing.T) {
 		}
 	}
 	list(3, 3)
+}
+
+func TestCanonicalPathPreservesExactIdentity(t *testing.T) {
+	tr := localSSHShim(t)
+	ctx := context.Background()
+	root := t.TempDir()
+	for _, name := range []string{"plain", " trailing ", "line\n", "line\r", "tabs\t", "nonASCII-é", "invalid\xff"} {
+		t.Run(fmt.Sprintf("%q", name), func(t *testing.T) {
+			p := filepath.Join(root, name)
+			if err := os.WriteFile(p, []byte("fixture"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := tr.ResolveCanonicalPath(ctx, localTarget(), p, time.Second)
+			probe, perr := tr.ProbePath(ctx, localTarget(), p, time.Second)
+			if !utf8.ValidString(name) {
+				if ErrorCode(err) != "SSH_FAILED" || got != "" || ErrorCode(perr) != "SSH_FAILED" || probe != (PathProbe{}) {
+					t.Errorf("invalid UTF8 accepted: %q %v, %+v %v", got, err, probe, perr)
+				}
+			} else if err != nil || got != p || perr != nil || probe.CanonicalPath != p {
+				t.Errorf("identity mismatch: %q %v; %+v %v; want %q", got, err, probe, perr, p)
+			}
+		})
+	}
+	for _, name := range []string{"new-leaf ", "parent /new", "parent\n/new"} {
+		t.Run(fmt.Sprintf("destination-%q", name), func(t *testing.T) {
+			safe, err := tr.ResolveSafeDestination(ctx, localTarget(), root, filepath.Join(root, name), true, time.Second)
+			if err != nil || safe.DestinationPath != filepath.Join(root, name) {
+				t.Errorf("destination mismatch %+v %v", safe, err)
+			}
+		})
+	}
+}
+
+func TestCanonicalIdentityFramesFailClosed(t *testing.T) {
+	valid := "/fixture/path \n\x00"
+	for _, tc := range []struct {
+		name, frame string
+		windows, ok bool
+	}{
+		{"posix-valid", valid, false, true},
+		{"posix-no-end", "/fixture/file", false, false},
+		{"posix-two", "/fixture/file\x00/fixture/other\x00", false, false},
+		{"posix-empty", "\x00", false, false},
+		{"posix-relative", "fixture/file\x00", false, false},
+		{"posix-invalid", "/fixture/\xff\x00", false, false},
+		{"windows-valid", "QzpcZml4dHVyZVxmaWxl\r\n", true, true},
+		{"windows-no-end", "QzpcZml4dHVyZVxmaWxl", true, false},
+		{"windows-duplicate", "QzpcZml4dHVyZVxmaWxl\nQzpcZml4dHVyZVxmaWxl\n", true, false},
+		{"windows-banner", "hello\nQzpcZml4dHVyZVxmaWxl\n", true, false},
+		{"windows-invalid", "@@@\n", true, false},
+		{"windows-relative", "ZmlsZQ==\n", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseCanonicalPath(tc.frame, tc.windows)
+			if tc.ok {
+				if err != nil || got == "" {
+					t.Fatalf("valid frame: %q %v", got, err)
+				}
+			} else if got != "" || ErrorCode(err) != "SSH_FAILED" {
+				t.Fatalf("invalid frame accepted: %q %v", got, err)
+			}
+		})
+	}
+	tr := localSSHShim(t)
+	ctx := context.Background()
+	receipt := "exists=1\nis_symlink=0\nis_file=1\nis_dir=0\ncanonical_b64=L2ZpeHR1cmUvZmlsZQ==\nparent_exists=1\nparent_is_symlink=0\nparent_canonical_b64=L2ZpeHR1cmU=\nsha256=" + strings.Repeat("a", 64) + "\nsize=3\n"
+	for _, tc := range []struct{ name, frame string }{
+		{"duplicate-flag", "exists=0\n" + receipt},
+		{"duplicate-path", "canonical_b64=L290aGVy\n" + receipt},
+		{"banner", "hello\n" + receipt},
+		{"torn", strings.TrimSuffix(receipt, "\n")},
+		{"extra", receipt + "unknown=1\n"},
+		{"invalid-path", strings.Replace(receipt, "L2ZpeHR1cmUvZmlsZQ==", "L/8=", 1)},
+		{"relative-path", strings.Replace(receipt, "L2ZpeHR1cmUvZmlsZQ==", "ZmlsZQ==", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(tr.SSHBinary, []byte("#!/bin/sh\nprintf '%s' "+shellQuote(tc.frame)+"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			got, err := tr.ProbePath(ctx, localTarget(), "/fixture/file", time.Second)
+			if got != (PathProbe{}) || ErrorCode(err) != "SSH_FAILED" {
+				t.Fatalf("bad probe accepted: %+v %v", got, err)
+			}
+		})
+	}
+}
+
+func TestOutsideDestinationRejectedBeforeHash(t *testing.T) {
+	tr := localSSHShim(t)
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Mkdir(filepath.Join(outside, "nested"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "nested", "existing"), []byte("outside fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	marker := filepath.Join(bin, "hash-called")
+	t.Setenv("MCP_TEST_HASH_MARKER", marker)
+	if err := os.WriteFile(filepath.Join(bin, "sha256sum"), []byte("#!/bin/sh\nprintf hashed > \"$MCP_TEST_HASH_MARKER\"\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	got, err := tr.ResolveSafeDestination(context.Background(), localTarget(), root, filepath.Join(root, "escape", "nested", "existing"), false, time.Second)
+	if got != (SafeDestination{}) || ErrorCode(err) != "PATH_OUTSIDE_ALLOWED_ROOT" {
+		t.Errorf("outside result: %+v %v", got, err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("outside hash attempted: %v", err)
+	}
 }

@@ -231,6 +231,9 @@ func (s *SSHTransport) runCommand(
 			_, _ = stderr.Write(data)
 		}
 	}
+	if err == nil && options.RequireUTF8Output && !utf8.Valid(stdout.Bytes()) {
+		return CommandResult{}, NewError("SSH_FAILED", "Remote identity output is not valid UTF-8", 0)
+	}
 	result := CommandResult{
 		ExitCode:        0,
 		Stdout:          validUTF8(stdout.Bytes()),
@@ -436,16 +439,6 @@ func buildPowerShellCommand(script string) string {
 
 func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
-}
-
-func lastNonEmptyLine(value string) string {
-	lines := strings.Split(strings.TrimSpace(value), "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		if strings.TrimSpace(lines[i]) != "" {
-			return strings.TrimSpace(lines[i])
-		}
-	}
-	return ""
 }
 
 func validUTF8(value []byte) string {

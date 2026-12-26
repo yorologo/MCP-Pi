@@ -222,8 +222,15 @@ func TestWindowsSearchResultsWithNativePowerShell(t *testing.T) {
 		}
 		return string(out)
 	}
-	root = lastNonEmptyLine(run(windowsResolveCanonicalPathScript(root)))
-	sub = lastNonEmptyLine(run(windowsResolveCanonicalPathScript(sub)))
+	var parseErr error
+	root, parseErr = parseCanonicalPath(run(windowsResolveCanonicalPathScript(root)), true)
+	if parseErr != nil {
+		t.Fatal(parseErr)
+	}
+	sub, parseErr = parseCanonicalPath(run(windowsResolveCanonicalPathScript(sub)), true)
+	if parseErr != nil {
+		t.Fatal(parseErr)
+	}
 	for _, tc := range []struct {
 		name, pattern, text string
 		line                int

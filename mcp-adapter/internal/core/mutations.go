@@ -448,6 +448,9 @@ func (c *Core) copyOrMoveFile(
 	if err != nil {
 		return corePolicyError(tool, err, requestID, targetID, projectID, started)
 	}
+	if err := policy.ValidateCanonicalPath(safe.DestinationPath, rootCanonical, target.Platform); err != nil {
+		return errorResponse(tool, "PATH_OUTSIDE_ALLOWED_ROOT", "Destination resolves outside the authorized Project", requestID, targetID, projectID, started)
+	}
 
 	attempt := "COPY_FILE_ATTEMPT"
 	action := "COPY_FILE"

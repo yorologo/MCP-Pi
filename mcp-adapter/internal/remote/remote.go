@@ -33,6 +33,8 @@ type CommandOptions struct {
 	Stdin          []byte
 	Timeout        time.Duration
 	MaxOutputBytes int
+	// Structured identities must not undergo the lossy text conversion.
+	RequireUTF8Output bool
 }
 
 type CommandResult struct {

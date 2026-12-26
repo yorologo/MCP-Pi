@@ -12,21 +12,31 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"mcp-gateway-adapter/internal/policy"
 	"mcp-gateway-adapter/internal/registry"
 )
 
-func parseKVLines(stdout string) map[string]string {
-	out := make(map[string]string)
-	for _, line := range strings.Split(stdout, "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		if line == "" {
-			continue
-		}
-		if key, value, ok := strings.Cut(line, "="); ok {
-			out[key] = value
-		}
+func parseKVLines(stdout string) (map[string]string, error) {
+	frame, ok := strings.CutSuffix(stdout, "\n")
+	if !ok {
+		return nil, NewError("SSH_FAILED", "Incomplete path probe frame", 0)
 	}
-	return out
+	out := make(map[string]string, 10)
+	for _, line := range strings.Split(frame, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		key, value, ok := strings.Cut(line, "=")
+		if !ok || key == "" || strings.ContainsRune(line, '\r') {
+			return nil, NewError("SSH_FAILED", "Invalid path probe frame", 0)
+		}
+		if _, exists := out[key]; exists {
+			return nil, NewError("SSH_FAILED", "Duplicate path probe field", 0)
+		}
+		out[key] = value
+	}
+	if len(out) != 10 {
+		return nil, NewError("SSH_FAILED", "Invalid path probe field count", 0)
+	}
+	return out, nil
 }
 
 func decodeB64(value string) (string, error) {
@@ -36,6 +46,17 @@ func decodeB64(value string) (string, error) {
 	raw, err := base64.StdEncoding.DecodeString(value)
 	if err != nil {
 		return "", err
+	}
+	return string(raw), nil
+}
+
+func decodeCanonicalIdentity(value string, windows bool) (string, error) {
+	if value == "" {
+		return "", nil
+	}
+	raw, err := base64.StdEncoding.Strict().DecodeString(value)
+	if err != nil || base64.StdEncoding.EncodeToString(raw) != value || !validCanonicalIdentity(string(raw), windows) {
+		return "", NewError("SSH_FAILED", "Invalid canonical path encoding", 0)
 	}
 	return string(raw), nil
 }
@@ -55,7 +76,6 @@ func structuredRemoteError(result CommandResult, fallback string) error {
 }
 
 func remoteClean(p string, windows bool) string {
-	p = strings.TrimSpace(p)
 	if windows {
 		p = strings.ReplaceAll(p, "/", `\`)
 		for strings.Contains(p, `\\`) && !strings.HasPrefix(p, `\\`) {
@@ -129,16 +149,16 @@ func windowsProbePathScript(candidatePath string) string {
 		"catch [System.UnauthorizedAccessException]{Fail-Probe $_.Exception 'Path' 25 $true}" +
 		"catch{Fail-Probe $_.Exception 'Path' 25};" +
 		"$parent=Split-Path -Parent $p;if([string]::IsNullOrWhiteSpace($parent)){$parent='.'};" +
-		"$parentExists=$false;$parentLink=$false;$parentCanon='';" +
+		"$parentExists=$false;$parentCanon='';" +
 		"try{$pi=Get-Item -LiteralPath $parent -Force -ErrorAction Stop;$parentExists=$true;" +
 		"if(Test-ReparseAncestry $pi){Write-Output 'MCPERR|SYMLINK_WRITE_DENIED|Parent has a reparse-point path or ancestor';exit 6};" +
 		"$parentCanon=[IO.Path]::GetFullPath($pi.FullName)}" +
 		"catch [System.Management.Automation.ItemNotFoundException]{$parentExists=$false}" +
 		"catch [System.UnauthorizedAccessException]{Fail-Probe $_.Exception 'Parent path' 27 $true}" +
 		"catch{Fail-Probe $_.Exception 'Parent path' 27};" +
-		"function B64([string]$v){if([string]::IsNullOrEmpty($v)){return ''};return [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($v))};" +
+		"function B64([string]$v){if([string]::IsNullOrEmpty($v)){return ''};return [Convert]::ToBase64String(([Text.UTF8Encoding]::new($false,$true)).GetBytes($v))};" +
 		"Write-Output ('exists='+([int]$exists));Write-Output ('is_symlink='+([int]$islink));Write-Output ('is_file='+([int]$isfile));Write-Output ('is_dir='+([int]$isdir));" +
-		"Write-Output ('canonical_b64='+(B64 $canon));Write-Output ('parent_exists='+([int]$parentExists));Write-Output ('parent_is_symlink='+([int]$parentLink));" +
+		"Write-Output ('canonical_b64='+(B64 $canon));Write-Output ('parent_exists='+([int]$parentExists));Write-Output 'parent_is_symlink=0';" +
 		"Write-Output ('parent_canonical_b64='+(B64 $parentCanon));Write-Output ('sha256='+$sha);Write-Output ('size='+$size)"
 }
 
@@ -153,17 +173,17 @@ func (s *SSHTransport) ProbePath(
 		command = buildPowerShellCommand(windowsProbePathScript(candidatePath))
 	} else {
 		command = "p=" + shellQuote(candidatePath) + `; ` +
-			`b64(){ if [ -z "$1" ]; then printf ''; else printf '%s' "$1" | base64 | tr -d '\n'; fi; }; ` +
+			`b64(){ printf '%s' "$1" | base64 -w 0; }; nl=$(printf '\n.'); nl=${nl%.}; path_frame(){ case "$1" in *"$nl".) return 0;; *) return 1;; esac; }; ` +
 			`exists=0; islink=0; isfile=0; isdir=0; canon=''; sha=''; size=0; ` +
-			`if [ -L "$p" ]; then exists=1; islink=1; canon=$(realpath -m -- "$p" 2>/dev/null || true); ` +
-			`elif [ -e "$p" ]; then exists=1; canon=$(realpath -e -- "$p") || exit 9; ` +
+			`if [ -L "$p" ]; then exists=1; islink=1; canon=$(realpath -m -- "$p" && printf .) || exit 9; path_frame "$canon" || exit 9; canon=${canon%??}; ` +
+			`elif [ -e "$p" ]; then exists=1; canon=$(realpath -e -- "$p" && printf .) || exit 9; path_frame "$canon" || exit 9; canon=${canon%??}; ` +
 			`if [ -f "$p" ]; then isfile=1; size=$(wc -c < "$p") || exit 9; sha=$(sha256sum < "$p") || exit 9; sha=${sha%% *}; ` +
 			`elif [ -d "$p" ]; then isdir=1; fi; fi; ` +
-			`parent=$(dirname -- "$p"); parent_exists=0; parent_link=0; parent_canon=''; ` +
-			`if [ -L "$parent" ]; then parent_exists=1; parent_link=1; parent_canon=$(realpath -m -- "$parent" 2>/dev/null || true); ` +
-			`elif [ -e "$parent" ]; then parent_exists=1; parent_canon=$(realpath -e -- "$parent") || exit 9; fi; ` +
-			`printf 'exists=%s\nis_symlink=%s\nis_file=%s\nis_dir=%s\ncanonical_b64=%s\nparent_exists=%s\nparent_is_symlink=%s\nparent_canonical_b64=%s\nsha256=%s\nsize=%s\n' ` +
-			`"$exists" "$islink" "$isfile" "$isdir" "$(b64 "$canon")" "$parent_exists" "$parent_link" "$(b64 "$parent_canon")" "$sha" "$size"`
+			`parent=$(dirname -- "$p" && printf .) || exit 9; path_frame "$parent" || exit 9; parent=${parent%??}; parent_exists=0; parent_link=0; parent_canon=''; ` +
+			`if [ -L "$parent" ]; then parent_exists=1; parent_link=1; parent_canon=$(realpath -m -- "$parent" && printf .) || exit 9; path_frame "$parent_canon" || exit 9; parent_canon=${parent_canon%??}; ` +
+			`elif [ -e "$parent" ]; then parent_exists=1; parent_canon=$(realpath -e -- "$parent" && printf .) || exit 9; path_frame "$parent_canon" || exit 9; parent_canon=${parent_canon%??}; fi; ` +
+			`canon_b64=$(b64 "$canon") || exit 9; parent_b64=$(b64 "$parent_canon") || exit 9; printf 'exists=%s\nis_symlink=%s\nis_file=%s\nis_dir=%s\ncanonical_b64=%s\nparent_exists=%s\nparent_is_symlink=%s\nparent_canonical_b64=%s\nsha256=%s\nsize=%s\n' ` +
+			`"$exists" "$islink" "$isfile" "$isdir" "$canon_b64" "$parent_exists" "$parent_link" "$parent_b64" "$sha" "$size"`
 	}
 	result, err := s.RunCommand(ctx, target, command, CommandOptions{Timeout: timeout})
 	if err != nil {
@@ -175,7 +195,10 @@ func (s *SSHTransport) ProbePath(
 	if err := rejectTruncatedRead(result); err != nil {
 		return PathProbe{}, err
 	}
-	kv := parseKVLines(result.Stdout)
+	kv, err := parseKVLines(result.Stdout)
+	if err != nil {
+		return PathProbe{}, err
+	}
 	// The probe is a structured precondition for mutations. Missing or
 	// contradictory metadata is not evidence that a path is absent or safe.
 	for _, key := range []string{"exists", "is_symlink", "is_file", "is_dir", "parent_exists", "parent_is_symlink"} {
@@ -188,11 +211,11 @@ func (s *SSHTransport) ProbePath(
 			return PathProbe{}, NewError("SSH_FAILED", "Missing path probe field: "+key, 0)
 		}
 	}
-	canonical, err := decodeB64(kv["canonical_b64"])
+	canonical, err := decodeCanonicalIdentity(kv["canonical_b64"], isWindowsTarget(target))
 	if err != nil {
 		return PathProbe{}, NewError("SSH_FAILED", "Invalid canonical path encoding in probe", 0)
 	}
-	parentCanonical, err := decodeB64(kv["parent_canonical_b64"])
+	parentCanonical, err := decodeCanonicalIdentity(kv["parent_canonical_b64"], isWindowsTarget(target))
 	if err != nil {
 		return PathProbe{}, NewError("SSH_FAILED", "Invalid parent canonical path encoding in probe", 0)
 	}
@@ -202,7 +225,7 @@ func (s *SSHTransport) ProbePath(
 	}
 	exists, isLink, isFile, isDir := kv["exists"] == "1", kv["is_symlink"] == "1", kv["is_file"] == "1", kv["is_dir"] == "1"
 	parentExists, parentLink := kv["parent_exists"] == "1", kv["parent_is_symlink"] == "1"
-	if (!exists && (isLink || isFile || isDir)) || (isLink && (isFile || isDir)) || (isFile && isDir) || (parentLink && !parentExists) ||
+	if (!exists && (isLink || isFile || isDir || canonical != "")) || (isLink && (isFile || isDir)) || (isFile && isDir) || (parentLink && !parentExists) || (!parentExists && parentCanonical != "") ||
 		(exists && !isLink && canonical == "") || (parentExists && !parentLink && parentCanonical == "") {
 		return PathProbe{}, NewError("SSH_FAILED", "Inconsistent path probe metadata", 0)
 	}
@@ -248,14 +271,6 @@ func (s *SSHTransport) ResolveSafeDestination(
 		return SafeDestination{}, NewError("PROJECT_ROOT_INVALID", "Project root is not a real directory: "+projectRoot, -1)
 	}
 
-	destProbe, err := s.ProbePath(ctx, target, candidatePath, timeout)
-	if err != nil {
-		return SafeDestination{}, err
-	}
-	if destProbe.IsSymlink {
-		return SafeDestination{}, NewError("SYMLINK_WRITE_DENIED", "Destination is a symlink/reparse point: "+candidatePath, -1)
-	}
-
 	parent := remoteDir(candidatePath, windows)
 	var missing []string
 	cursor := parent
@@ -296,6 +311,21 @@ func (s *SSHTransport) ResolveSafeDestination(
 		parentCanonical = remoteJoin(parentCanonical, missing[i], windows)
 	}
 	destination := remoteJoin(parentCanonical, remoteBase(candidatePath, windows), windows)
+	// Prove the parent and reconstructed destination before probing existing
+	// destination content. A nested link may otherwise hash an outside file.
+	for _, p := range []string{parentCanonical, destination} {
+		if policy.ValidateCanonicalPath(p, rootCanonical, target.Platform) != nil {
+			return SafeDestination{}, NewError("PATH_OUTSIDE_ALLOWED_ROOT", "Destination resolves outside the authorized Project", -1)
+		}
+	}
+	destProbe, err := s.ProbePath(ctx, target, candidatePath, timeout)
+	if err != nil {
+		return SafeDestination{}, err
+	}
+	if destProbe.IsSymlink {
+		return SafeDestination{}, NewError("SYMLINK_WRITE_DENIED", "Destination is a symlink/reparse point: "+candidatePath, -1)
+	}
+
 	canonical := ""
 	if destProbe.Exists {
 		canonical = destProbe.CanonicalPath
@@ -305,6 +335,9 @@ func (s *SSHTransport) ResolveSafeDestination(
 				return SafeDestination{}, err
 			}
 		}
+	}
+	if canonical != "" && policy.ValidateCanonicalPath(canonical, rootCanonical, target.Platform) != nil {
+		return SafeDestination{}, NewError("PATH_OUTSIDE_ALLOWED_ROOT", "Destination resolves outside the authorized Project", -1)
 	}
 	return SafeDestination{
 		RootCanonical:   rootCanonical,

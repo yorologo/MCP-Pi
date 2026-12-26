@@ -26,7 +26,7 @@ func windowsResolveCanonicalPathScript(candidatePath string) string {
 		"catch{if($_.Exception -is [System.UnauthorizedAccessException] -or $_.Exception.InnerException -is [System.UnauthorizedAccessException]){Write-Output 'MCPERR|PERMISSION_DENIED|Access denied to path';exit 25};" +
 		"Write-Output ('MCPERR|SSH_FAILED|Canonical path probe failed: '+$_.Exception.Message);exit 26};" +
 		"if(Test-ReparseAncestry $item){Write-Output 'MCPERR|SYMLINK_WRITE_DENIED|Reparse-point paths or ancestors are not accepted on Windows';exit 6};" +
-		"[IO.Path]::GetFullPath($item.FullName)"
+		"Write-Output ([Convert]::ToBase64String(([Text.UTF8Encoding]::new($false,$true)).GetBytes([IO.Path]::GetFullPath($item.FullName))))"
 }
 
 // Structured reads must use complete transport payloads. A zero exit status
@@ -48,9 +48,9 @@ func (s *SSHTransport) ResolveCanonicalPath(
 	if isWindowsTarget(target) {
 		command = buildPowerShellCommand(windowsResolveCanonicalPathScript(candidatePath))
 	} else {
-		command = "p=" + shellQuote(candidatePath) + "; if [ ! -e \"$p\" ] && [ ! -L \"$p\" ]; then exit 2; fi; realpath -e -- \"$p\""
+		command = "p=" + shellQuote(candidatePath) + "; if [ ! -e \"$p\" ] && [ ! -L \"$p\" ]; then exit 2; fi; realpath -e -z -- \"$p\""
 	}
-	result, err := s.RunCommand(ctx, target, command, CommandOptions{Timeout: timeout})
+	result, err := s.RunCommand(ctx, target, command, CommandOptions{Timeout: timeout, RequireUTF8Output: true})
 	if err != nil {
 		return "", err
 	}
@@ -66,11 +66,50 @@ func (s *SSHTransport) ResolveCanonicalPath(
 	if err := rejectTruncatedRead(result); err != nil {
 		return "", err
 	}
-	canonical := lastNonEmptyLine(result.Stdout)
-	if canonical == "" {
-		return "", NewError("SSH_FAILED", "Canonical path probe returned no path", 0)
+	return parseCanonicalPath(result.Stdout, isWindowsTarget(target))
+}
+
+// A POSIX path has one unambiguous NUL terminator. Windows emits one
+// base64 UTF-8 line so console code pages cannot substitute path characters.
+func parseCanonicalPath(payload string, windows bool) (string, error) {
+	invalid := NewError("SSH_FAILED", "Invalid canonical path identity frame", 0)
+	var canonical string
+	if windows {
+		line, ok := strings.CutSuffix(payload, "\n")
+		if !ok {
+			return "", invalid
+		}
+		line = strings.TrimSuffix(line, "\r")
+		if strings.ContainsAny(line, "\r\n") {
+			return "", invalid
+		}
+		var err error
+		canonical, err = decodeCanonicalIdentity(line, true)
+		if err != nil {
+			return "", invalid
+		}
+	} else {
+		value, ok := strings.CutSuffix(payload, "\x00")
+		if !ok {
+			return "", invalid
+		}
+		canonical = value
+	}
+	if !validCanonicalIdentity(canonical, windows) {
+		return "", invalid
 	}
 	return canonical, nil
+}
+
+func validCanonicalIdentity(value string, windows bool) bool {
+	if !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
+		return false
+	}
+	if !windows {
+		return strings.HasPrefix(value, "/")
+	}
+	// The native Windows producer returns an absolute drive or UNC path.
+	return (len(value) >= 3 && ((value[0] >= 'A' && value[0] <= 'Z') || (value[0] >= 'a' && value[0] <= 'z')) && value[1] == ':' && (value[2] == '\\' || value[2] == '/')) || strings.HasPrefix(value, `\\`)
 }
 
 // The Windows producer emits a final marker only after successful enumeration.

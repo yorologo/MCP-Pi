@@ -14,6 +14,16 @@ import (
 
 // The preflight must check ancestry before disclosing path metadata or
 // opening the file for hashing. The native fixture below tests behavior.
+func lastNonEmptyLine(value string) string {
+	lines := strings.Split(strings.TrimSpace(value), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.TrimSpace(lines[i]) != "" {
+			return strings.TrimSpace(lines[i])
+		}
+	}
+	return ""
+}
+
 func TestWindowsPathAncestryPrecedesMetadata(t *testing.T) {
 	canonical := windowsResolveCanonicalPathScript(`C:\fixture\nested\file.txt`)
 	probe := windowsProbePathScript(`C:\fixture\nested\file.txt`)
@@ -53,7 +63,8 @@ func TestWindowsPathAncestryWithNativePowerShell(t *testing.T) {
 	}
 	valid := filepath.Join(root, "nested", "valid.txt")
 	other := filepath.Join(outside, "nested", "private.txt")
-	for _, file := range []string{valid, other} {
+	unicodeFile := filepath.Join(root, "nested", "café-日本語.txt")
+	for _, file := range []string{valid, other, unicodeFile} {
 		if err := os.WriteFile(file, []byte("fixture only"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -111,7 +122,7 @@ func TestWindowsPathAncestryWithNativePowerShell(t *testing.T) {
 		name, path string
 		code       int
 	}{
-		{"valid file", valid, 0}, {"valid directory", filepath.Dir(valid), 0},
+		{"valid file", valid, 0}, {"unicode file", unicodeFile, 0}, {"valid directory", filepath.Dir(valid), 0},
 		{"junction", link, 6}, {"junction nested directory", nested, 6}, {"junction nested file", private, 6},
 		{"missing normal", filepath.Join(root, "missing"), 2},
 	} {
@@ -121,7 +132,11 @@ func TestWindowsPathAncestryWithNativePowerShell(t *testing.T) {
 				t.Fatalf("exit %d want %d: %q %s", code, tc.code, out, diag)
 			}
 			if code == 0 {
-				a, e := os.Stat(lastNonEmptyLine(out))
+				canonical, parseErr := parseCanonicalPath(out, true)
+				if parseErr != nil {
+					t.Fatal(parseErr)
+				}
+				a, e := os.Stat(canonical)
 				b, f := os.Stat(tc.path)
 				if e != nil || f != nil || !os.SameFile(a, b) {
 					t.Fatalf("canonical identity: %q %v %v", out, e, f)

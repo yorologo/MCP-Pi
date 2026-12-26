@@ -20,7 +20,7 @@ func TestInvokeRunCommandRejectsContradictoryPrivilegeEvidence(t *testing.T) {
 	dir := t.TempDir()
 	shim := filepath.Join(dir, "ssh")
 	marker := filepath.Join(dir, "dispatched")
-	script := "#!/bin/sh\nfor last; do :; done\ncase \"$last\" in\n*realpath*) printf '/data/local/proj\\n';;\n*probe_status=ok*) cat <<'FRAME'\nprobe_status=ok\nboot_id_b64=\nidentity_user_b64=dGVzdGVy\nuid=0\neuid=0\ncurrent_level=standard\nmaximum_level=standard\nbackend=\nbackend_ready=0\nbackend_reason_b64=\ntransport_already_elevated=0\nshell_can_elevate=0\nindependent_elevator=\nfeature_sudo=0\nfeature_termux=0\nfeature_shizuku=0\nfeature_magisk=0\nprobe_complete=1\nFRAME\n;;\n*) printf touched > '" + marker + "'; printf simulated;;\nesac\n"
+	script := "#!/bin/sh\nfor last; do :; done\ncase \"$last\" in\n*realpath*) printf '/data/local/proj\\000';;\n*probe_status=ok*) cat <<'FRAME'\nprobe_status=ok\nboot_id_b64=\nidentity_user_b64=dGVzdGVy\nuid=0\neuid=0\ncurrent_level=standard\nmaximum_level=standard\nbackend=\nbackend_ready=0\nbackend_reason_b64=\ntransport_already_elevated=0\nshell_can_elevate=0\nindependent_elevator=\nfeature_sudo=0\nfeature_termux=0\nfeature_shizuku=0\nfeature_magisk=0\nprobe_complete=1\nFRAME\n;;\n*) printf touched > '" + marker + "'; printf simulated;;\nesac\n"
 	if err := os.WriteFile(shim, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestInvokeRequiredPrivilegeVerifiesSelectedSSHIdentity(t *testing.T) {
 			}
 			dir := t.TempDir()
 			shim, marker := filepath.Join(dir, "ssh"), filepath.Join(dir, "dispatched")
-			script := "#!/bin/sh\nfor arg; do case \"$arg\" in User=*) user=${arg#User=};; esac; last=$arg; done\ncase \"$last\" in\n*realpath*) printf '/data/local/proj\\n';;\n*probe_status=ok*) cat <<'FRAME'\nprobe_status=ok\nboot_id_b64=\nidentity_user_b64=cm9vdA==\nuid=0\neuid=0\ncurrent_level=root\nmaximum_level=root\nbackend=direct\nbackend_ready=1\nbackend_reason_b64=\ntransport_already_elevated=1\nshell_can_elevate=0\nindependent_elevator=\nfeature_sudo=0\nfeature_termux=0\nfeature_shizuku=0\nfeature_magisk=0\nprobe_complete=1\nFRAME\n;;\n'id -u') if [ \"$user\" != alternate ]; then exit 9; fi; "
+			script := "#!/bin/sh\nfor arg; do case \"$arg\" in User=*) user=${arg#User=};; esac; last=$arg; done\ncase \"$last\" in\n*realpath*) printf '/data/local/proj\\000';;\n*probe_status=ok*) cat <<'FRAME'\nprobe_status=ok\nboot_id_b64=\nidentity_user_b64=cm9vdA==\nuid=0\neuid=0\ncurrent_level=root\nmaximum_level=root\nbackend=direct\nbackend_ready=1\nbackend_reason_b64=\ntransport_already_elevated=1\nshell_can_elevate=0\nindependent_elevator=\nfeature_sudo=0\nfeature_termux=0\nfeature_shizuku=0\nfeature_magisk=0\nprobe_complete=1\nFRAME\n;;\n'id -u') if [ \"$user\" != alternate ]; then exit 9; fi; "
 			if tc.uid == "failure" {
 				script += "exit 7"
 			} else {
