@@ -311,6 +311,16 @@ recover_interrupted_rollback_set() {
     fi
 }
 
+# The service's backup rotation needs only the Registry rollback pointer
+# (or the verified-absent marker), not write access to the rollback set.
+publish_rollback_registry_metadata() {
+    state=$1
+    metadata=$2
+    chown "root:$SERVICE_GROUP" "$state" "$state/$metadata"
+    chmod 0640 "$state/$metadata"
+    chmod 0710 "$state"
+}
+
 promote_rollback_set() {
     candidate=$1
     [ -d "$candidate" ] || fail "prepared rollback set is missing: $candidate"
@@ -527,7 +537,13 @@ fi
 
 mkdir -p "$DATA_DIR/backups" "$CONFIG_DIR"
 chmod 0700 "$DATA_DIR" "$CONFIG_DIR"
-chown -R "$SERVICE_USER:$SERVICE_GROUP" "$DATA_DIR" "$CONFIG_DIR"
+# Do not make existing installer-owned rollback metadata writable by
+# the service while preparing a new candidate.
+chown "$SERVICE_USER:$SERVICE_GROUP" "$DATA_DIR"
+find "$DATA_DIR" -mindepth 1 \
+    \( -path "$UNIT_BACKUP" -o -path "$UNIT_BACKUP_OLD" -o -path "$DATA_DIR/install-unit-backup.next.*" \) -prune \
+    -o -exec chown -h "$SERVICE_USER:$SERVICE_GROUP" {} +
+chown -R "$SERVICE_USER:$SERVICE_GROUP" "$CONFIG_DIR"
 
 STAGE=$(mktemp -d "${SERVICE_HOME}/mcp-gateway.install.XXXXXX")
 ROLLBACK_STAGE=$(mktemp -d "${DATA_DIR}/install-unit-backup.next.XXXXXX")
@@ -608,11 +624,14 @@ if [ -f "$DB_PATH" ]; then
         *) fail "Registry backup schema $backup_schema is not supported by this candidate" ;;
     esac
     printf '%s\n' "$db_backup" > "$ROLLBACK_STAGE/registry-backup.path"
+    rollback_registry_metadata=registry-backup.path
     echo "      Registry backup: $db_backup"
 else
     FRESH_REGISTRY=1
     touch "$ROLLBACK_STAGE/registry.absent"
+    rollback_registry_metadata=registry.absent
 fi
+publish_rollback_registry_metadata "$ROLLBACK_STAGE" "$rollback_registry_metadata"
 
 echo "[5/9] Activating root-owned runtime and migrating Registry with services stopped..."
 stop_runtime

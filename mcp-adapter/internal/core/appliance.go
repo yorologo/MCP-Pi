@@ -846,18 +846,17 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 	phases["snapshot_validation"] = durationMS(phaseStarted)
 	phaseStarted = time.Now()
 	backupsDir := c.backupDir()
-	protectedRollbackBackup := currentRollbackBackup(backupsDir, filepath.Dir(c.dbPath()))
 	entries, err := os.ReadDir(backupsDir)
 	if err != nil {
 		return errorResponse("gateway_maintenance", "BACKUP_ENUMERATION_FAILED", "Failed to enumerate backup directory: "+err.Error(), requestID, "", "", started)
 	}
 	groups := map[string][]string{
-		"gateway_backup_":      {},
-		"gateway-pre-install-": {},
-		"pre_restore_":         {},
+		"gateway_backup_":     {},
+		installerBackupPrefix: {},
+		"pre_restore_":        {},
 	}
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".db") {
+		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".db") {
 			continue
 		}
 		for prefix := range groups {
@@ -867,17 +866,35 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 			}
 		}
 	}
+	// Enumerate backups before observing installer state. A new staged
+	// snapshot created after this enumeration cannot be a prune candidate.
+	var protectedRollbackBackup string
+	var rollbackErr error
+	if len(groups[installerBackupPrefix]) > 3 {
+		protectedRollbackBackup, rollbackErr = currentRollbackBackup(ctx, backupsDir, filepath.Dir(c.dbPath()))
+		if rollbackErr != nil {
+			detail["rollback_rotation_skipped"] = true
+			detail["rollback_rotation_reason"] = rollbackErr.Error()
+		}
+	}
 	prunedCount := 0
 	for prefix, files := range groups {
+		if prefix == installerBackupPrefix && rollbackErr != nil {
+			continue
+		}
 		keep := 3
 		if prefix == "gateway_backup_" {
 			keep = 5
 		}
-		pruned, err := pruneManagedBackups(files, keep, protectedRollbackBackup, bakPath)
+		pruned, err := pruneManagedBackups(ctx, files, keep, protectedRollbackBackup, bakPath)
 		prunedCount += pruned
 		detail["pruned"] = prunedCount
 		if err != nil {
-			return errorResponse("gateway_maintenance", "BACKUP_PRUNE_FAILED", "Failed to prune old backup: "+err.Error(), requestID, "", "", started)
+			phases["backup_rotation"] = durationMS(phaseStarted)
+			return errorResponseWithResult("gateway_maintenance", "BACKUP_PRUNE_FAILED", "Failed to prune old backup: "+err.Error(), map[string]any{
+				"backup_created": bakPath, "backup_sha256": bakHash, "pruned_backups_count": prunedCount,
+				"maintenance_complete": false, "rollback_rotation_skipped": rollbackErr != nil, "phase_timings_ms": phases,
+			}, requestID, "", "", started)
 		}
 	}
 	detail["pruned"] = prunedCount
@@ -922,6 +939,7 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 		// Preserve its progress and backup identity without claiming completion.
 		return errorResponseWithResult("gateway_maintenance", "ACTIVITY_RETENTION_FAILED", err.Error(), map[string]any{
 			"backup_created": bakPath, "backup_sha256": bakHash, "pruned_activity_count": activityPruned, "maintenance_complete": false, "phase_timings_ms": phases,
+			"pruned_backups_count": prunedCount, "rollback_rotation_skipped": rollbackErr != nil,
 		}, requestID, "", "", started)
 	}
 
@@ -929,17 +947,18 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 	mem := getMemoryInfo()
 	secStatus := getSecurityUpdatesStatus()
 	res := map[string]any{
-		"message":               "Appliance maintenance executed successfully",
-		"maintenance_complete":  true,
-		"backup_created":        bakPath,
-		"backup_size_bytes":     bakSize,
-		"backup_sha256":         bakHash,
-		"phase_timings_ms":      phases,
-		"pruned_backups_count":  prunedCount,
-		"pruned_activity_count": activityPruned,
-		"database_integrity":    integrity,
-		"doctor_status":         docStatus,
-		"security_updates":      secStatus,
+		"message":                   "Appliance maintenance executed successfully",
+		"maintenance_complete":      rollbackErr == nil,
+		"rollback_rotation_skipped": rollbackErr != nil,
+		"backup_created":            bakPath,
+		"backup_size_bytes":         bakSize,
+		"backup_sha256":             bakHash,
+		"phase_timings_ms":          phases,
+		"pruned_backups_count":      prunedCount,
+		"pruned_activity_count":     activityPruned,
+		"database_integrity":        integrity,
+		"doctor_status":             docStatus,
+		"security_updates":          secStatus,
 		"resources": map[string]any{
 			"disk_free_gb":        disk["root_free_gb"],
 			"memory_available_mb": mem["available_mb"],
@@ -947,6 +966,12 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 		"completed_at": time.Now().UTC().Format(time.RFC3339),
 	}
 
+	if rollbackErr != nil {
+		message := "Installer rollback metadata is unavailable; pre-install snapshots were retained: " + rollbackErr.Error()
+		res["message"] = message
+		res["rollback_rotation_reason"] = rollbackErr.Error()
+		return errorResponseWithResult("gateway_maintenance", "ROLLBACK_METADATA_UNAVAILABLE", message, res, requestID, "", "", started)
+	}
 	return successResponse("gateway_maintenance", res, requestID, "", "", started)
 }
 
@@ -966,60 +991,6 @@ func lockMaintenance(dir string) (func(), error) {
 		return nil, fmt.Errorf("maintenance already running or lock unavailable: %w", err)
 	}
 	return func() { _ = file.Close() }, nil
-}
-
-func currentRollbackBackup(backupsDir, dataDir string) string {
-	pointer := filepath.Join(dataDir, "install-unit-backup", "registry-backup.path")
-	data, err := os.ReadFile(pointer)
-	if err != nil {
-		return ""
-	}
-	candidate := filepath.Clean(strings.TrimSpace(string(data)))
-	if candidate == "." || filepath.Dir(candidate) != filepath.Clean(backupsDir) {
-		return ""
-	}
-	return candidate
-}
-
-func pruneManagedBackups(files []string, keep int, protected string, extraProtected ...string) (int, error) {
-	if keep < 0 {
-		keep = 0
-	}
-	sort.Slice(files, func(i, j int) bool {
-		fi, err1 := os.Stat(files[i])
-		fj, err2 := os.Stat(files[j])
-		if err1 != nil || err2 != nil {
-			return files[i] < files[j]
-		}
-		return fi.ModTime().After(fj.ModTime())
-	})
-
-	kept := 0
-	pruned := 0
-	for _, path := range files {
-		if filepath.Clean(path) == protected {
-			continue
-		}
-		if kept < keep {
-			kept++
-			continue
-		}
-		preserve := false
-		for _, extra := range extraProtected {
-			if filepath.Clean(path) == extra {
-				preserve = true
-				break
-			}
-		}
-		if preserve {
-			continue
-		}
-		if err := os.Remove(path); err != nil {
-			return pruned, err
-		}
-		pruned++
-	}
-	return pruned, nil
 }
 
 var scheduleReboot = scheduleRebootWithLogind

@@ -3168,6 +3168,18 @@ func (s *Server) handleMaintenanceRepair(w http.ResponseWriter, r *http.Request)
 	res := s.cfg.Core.GatewayMaintenance(ctx, "", sess.Username)
 	if ok, errMsg := coreResponseStatus(res); ok {
 		sess.Flash("Safe gateway maintenance completed successfully.", "success")
+	} else if res.Error != nil && res.Error.Code == "ROLLBACK_METADATA_UNAVAILABLE" {
+		language := s.displayLanguage(r)
+		message := translateAdmin(language, "Pre-install snapshots were retained because rollback metadata could not be verified. Routine backup and audit retention completed; maintenance remains incomplete.")
+		if progress, ok := res.Result.(map[string]any); ok {
+			if reason, ok := progress["rollback_rotation_reason"].(string); ok && reason != "" {
+				message += " " + reason + "."
+			}
+			if count, ok := progress["pruned_activity_count"].(int64); ok {
+				message += " " + fmt.Sprintf(translateAdmin(language, "Pruned %d backed-up audit rows."), count)
+			}
+		}
+		sess.Flash(message, "danger")
 	} else {
 		if progress, ok := res.Result.(map[string]any); ok {
 			if count, ok := progress["pruned_activity_count"].(int64); ok {

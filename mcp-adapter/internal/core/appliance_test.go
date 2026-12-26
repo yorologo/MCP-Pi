@@ -495,11 +495,11 @@ func TestManagedBackupRetentionProtectsActiveRollbackSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gotProtected := currentRollbackBackup(backupsDir, root)
-	if gotProtected != protected {
+	gotProtected, err := currentRollbackBackup(context.Background(), backupsDir, root)
+	if err != nil || gotProtected != protected {
 		t.Fatalf("protected rollback backup=%q want %q", gotProtected, protected)
 	}
-	pruned, err := pruneManagedBackups(files, 3, gotProtected)
+	pruned, err := pruneManagedBackups(context.Background(), files, 3, gotProtected)
 	if err != nil {
 		t.Fatal(err)
 	}
