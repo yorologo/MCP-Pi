@@ -92,6 +92,18 @@ func classifySSHFailure(stderr string) (bool, string) {
 	return false, "OTHER_ERROR"
 }
 
+// commandTimeout resolves the same requested/default timeout for individual
+// commands and composite observations.
+func (s *SSHTransport) commandTimeout(timeout time.Duration) time.Duration {
+	if timeout > 0 {
+		return timeout
+	}
+	if s.DefaultTimeout > 0 {
+		return s.DefaultTimeout
+	}
+	return defaultTimeout
+}
+
 func (s *SSHTransport) RunCommand(
 	ctx context.Context,
 	target registry.Target,
@@ -111,13 +123,7 @@ func (s *SSHTransport) runCommand(
 	if target.Platform == registry.AndroidADBPlatform {
 		return CommandResult{}, NewError("TRANSPORT_UNSUPPORTED", "Android ADB targets do not support SSH", -1)
 	}
-	timeout := options.Timeout
-	if timeout <= 0 {
-		timeout = s.DefaultTimeout
-		if timeout <= 0 {
-			timeout = defaultTimeout
-		}
-	}
+	timeout := s.commandTimeout(options.Timeout)
 
 	sshBinary := strings.TrimSpace(s.SSHBinary)
 	if sshBinary == "" {

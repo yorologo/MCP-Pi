@@ -133,51 +133,50 @@ func (s *SSHTransport) applyPrivilegeBackendVerification(
 		return
 	}
 
-	if strings.TrimSpace(target.PrivilegeUser) != "" {
-		privilege["backend"] = "privileged-ssh"
-		privilege["backend_ready"] = false
-		privilege["backend_reason"] = "Configured privileged SSH user could not be verified"
-		if level, ready, reason := s.probePrivilegedSSH(ctx, target, timeout); ready {
-			privilege["maximum_level"] = level
-			privilege["backend_ready"] = true
-			privilege["backend_reason"] = nil
-		} else if reason != "" {
-			privilege["backend_reason"] = reason
-		}
+	features, _ := facts["features"].(map[string]any)
+	var backend string
+	var probe func(context.Context, registry.Target, time.Duration) (string, bool, string)
+	switch {
+	case strings.TrimSpace(target.PrivilegeUser) != "":
+		backend, probe = "privileged-ssh", s.probePrivilegedSSH
+	case features["termux"] == true && features["magisk"] == true && privilege["current_level"] != "root":
+		backend, probe = "magisk-su", s.probeMagiskUID
+	case features["termux"] == true && features["shizuku"] == true && privilege["current_level"] != "root":
+		backend, probe = "shizuku", s.probeShizukuUID
+	default:
 		return
+	}
+	privilege["backend"] = backend
+	privilege["backend_ready"] = false
+	if backend != "privileged-ssh" {
+		privilege["shell_can_elevate"] = true
+		privilege["independent_elevator"] = backend
 	}
 
-	features, _ := facts["features"].(map[string]any)
-	if features == nil {
-		return
+	// The base facts and any selected backend share one deadline. Keep
+	// valid observations even if there is no time left to verify elevation.
+	deadline, bounded := ctx.Deadline()
+	remaining := timeout
+	if bounded {
+		remaining = min(remaining, time.Until(deadline))
 	}
-	if features["termux"] == true && features["magisk"] == true && privilege["current_level"] != "root" {
-		level, ready, reason := s.probeMagiskUID(ctx, target, timeout)
-		privilege["backend"] = "magisk-su"
-		privilege["shell_can_elevate"] = true
-		privilege["independent_elevator"] = "magisk-su"
-		privilege["backend_ready"] = ready
-		if ready {
-			privilege["maximum_level"] = level
-			privilege["backend_reason"] = nil
-		} else {
-			privilege["backend_reason"] = reason
-		}
-		return
+	var level, reason string
+	var ready bool
+	if ctx.Err() == nil && remaining > 0 {
+		level, ready, reason = probe(ctx, target, remaining)
 	}
-	if features["termux"] == true && features["shizuku"] == true && privilege["current_level"] != "root" {
-		level, ready, reason := s.probeShizukuUID(ctx, target, timeout)
-		privilege["backend"] = "shizuku"
-		privilege["shell_can_elevate"] = true
-		privilege["independent_elevator"] = "shizuku"
-		if ready {
-			privilege["maximum_level"] = level
-			privilege["backend_ready"] = true
-			privilege["backend_reason"] = nil
-		} else {
-			privilege["backend_ready"] = false
-			privilege["backend_reason"] = reason
-		}
+	switch {
+	case ctx.Err() == context.Canceled:
+		ready, reason = false, "Privilege backend verification cancelled"
+	case ctx.Err() == context.DeadlineExceeded || (bounded && !time.Now().Before(deadline)):
+		ready, reason = false, "Privilege backend verification budget exhausted"
+	}
+	if ready {
+		privilege["maximum_level"] = level
+		privilege["backend_ready"] = true
+		privilege["backend_reason"] = nil
+	} else {
+		privilege["backend_reason"] = reason
 	}
 }
 
@@ -206,6 +205,10 @@ func (s *SSHTransport) ProbePrivilege(
 	includeBootID, verifyPrivilegeBackend bool,
 	timeout time.Duration,
 ) (map[string]any, error) {
+	timeout = s.commandTimeout(timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
 	include := "0"
 	if includeBootID {
 		include = "1"
@@ -316,6 +319,10 @@ func (s *SSHTransport) ProbeFacts(
 	includeBootID, verifyPrivilegeBackend bool,
 	timeout time.Duration,
 ) (map[string]any, error) {
+	timeout = s.commandTimeout(timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
 	include := "0"
 	if includeBootID {
 		include = "1"

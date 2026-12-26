@@ -203,10 +203,10 @@
         </div>
       {% endif %}
 
-      {% if not priv.backend_ready and not priv.transport_already_elevated %}
+      {% if not priv.backend_ready %}
         <div class="rounded-lg border border-amber-800 bg-amber-950/40 p-4 text-sm text-amber-200">
-          {{ tr("No verified elevated backend is ready. Privileged requests will return") }} <code>PRIVILEGE_SETUP_REQUIRED</code> {{ tr("rather than falling back silently.") }}
-          {% if priv.backend_reason %}<div class="mt-2 text-xs text-amber-300">{{ priv.backend_reason }}</div>{% endif %}
+          {{ tr("The selected privilege backend is not verified. Required privilege requests may return") }} <code>PRIVILEGE_SETUP_REQUIRED</code> {{ tr("rather than falling back silently.") }}
+          {% if priv.backend_reason %}<div class="mt-2 text-xs text-amber-300">{{ tr(priv.backend_reason) }}</div>{% endif %}
         </div>
       {% endif %}
 
