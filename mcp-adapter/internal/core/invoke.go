@@ -155,13 +155,18 @@ func (c *Core) Invoke(ctx context.Context, invocation Invocation, toolName strin
 		if !okTarget || !okProject || !okPath || !okContent {
 			return directError(toolName, "INVALID_ARGUMENTS", "Missing or invalid required arguments: 'target', 'project', 'relative_path', and 'content' are required")
 		}
-		expectedSHA, _ := args["expected_sha256"].(string)
+		expectedSHA, okSHA := optionalArgument(args, "expected_sha256", "")
+		dryRun, okDryRun := optionalArgument(args, "dry_run", false)
+		create, okCreate := optionalArgument(args, "create", false)
+		if !okSHA || !okDryRun || !okCreate {
+			return directError(toolName, "INVALID_ARGUMENTS", "expected_sha256 must be a string; dry_run and create must be booleans")
+		}
 		return responseMap(c.WriteFile(ctx, invocation.RequestID, clientID, target, project, writeRequest{
 			Path:           relativePath,
 			Content:        content,
 			ExpectedSHA256: expectedSHA,
-			DryRun:         argTruthy(args["dry_run"]),
-			Create:         argTruthy(args["create"]),
+			DryRun:         dryRun,
+			Create:         create,
 		}))
 
 	case "append_file":
@@ -203,9 +208,9 @@ func (c *Core) Invoke(ctx context.Context, invocation Invocation, toolName strin
 		if !okTarget || !okProject || !okPath {
 			return directError(toolName, "INVALID_ARGUMENTS", "Missing or invalid required arguments: 'target', 'project', and 'path' (or 'relative_path') are required")
 		}
-		parents := true
-		if raw, exists := args["parents"]; exists {
-			parents = argTruthy(raw)
+		parents, okParents := optionalArgument(args, "parents", true)
+		if !okParents {
+			return directError(toolName, "INVALID_ARGUMENTS", "parents must be a boolean")
 		}
 		return responseMap(c.Mkdir(ctx, invocation.RequestID, clientID, target, project, path, parents))
 
@@ -216,17 +221,14 @@ func (c *Core) Invoke(ctx context.Context, invocation Invocation, toolName strin
 		if !okTarget || !okProject || !okPattern {
 			return directError(toolName, "INVALID_ARGUMENTS", "Missing or invalid required arguments: 'target', 'project', and 'pattern' are required")
 		}
-		relativePath := "."
-		if raw, exists := args["relative_path"]; exists && argTruthy(raw) {
-			if value, ok := raw.(string); ok {
-				relativePath = value
-			}
-		} else if raw, exists := args["path"]; exists {
-			if value, ok := raw.(string); ok {
-				relativePath = value
-			}
+		relativePath, okPath := aliasedString(args, "relative_path", "path")
+		isRegex, okRegex := optionalArgument(args, "is_regex", false)
+		if !okPath || !okRegex {
+			return directError(toolName, "INVALID_ARGUMENTS", "relative_path (or path) must be an unambiguous string; is_regex must be a boolean")
 		}
-		isRegex := argTruthy(args["is_regex"])
+		if relativePath == "" {
+			relativePath = "."
+		}
 		if blocked := c.operationalGate(ctx, toolName, invocation.RequestID, target, project); blocked != nil {
 			return blocked
 		}
@@ -241,14 +243,20 @@ func (c *Core) Invoke(ctx context.Context, invocation Invocation, toolName strin
 		if !okTarget || !okProject || !okCmd {
 			return directError(toolName, "INVALID_ARGUMENTS", "Missing or invalid required arguments: 'target', 'project', and 'command' are required")
 		}
-		cwd, _ := args["cwd"].(string)
-		stdin, _ := args["stdin"].(string)
-		privilege, _ := args["privilege"].(string)
-		envMap := map[string]string{}
-		if envRaw, ok := args["env"].(map[string]any); ok {
-			for k, v := range envRaw {
-				envMap[k] = fmt.Sprintf("%v", v)
+		cwd, okCWD := optionalArgument(args, "cwd", "")
+		stdin, okStdin := optionalArgument(args, "stdin", "")
+		privilege, okPrivilege := optionalArgument(args, "privilege", "")
+		envRaw, okEnv := optionalArgument[map[string]any](args, "env", nil)
+		if !okCWD || !okStdin || !okPrivilege || !okEnv {
+			return directError(toolName, "INVALID_ARGUMENTS", "cwd, stdin and privilege must be strings; env must be an object of strings")
+		}
+		envMap := make(map[string]string, len(envRaw))
+		for k, v := range envRaw {
+			value, ok := v.(string)
+			if !ok {
+				return directError(toolName, "INVALID_ARGUMENTS", "env values must be strings")
 			}
+			envMap[k] = value
 		}
 		timeout := 0
 		if raw, exists := args["timeout"]; exists {
@@ -288,8 +296,11 @@ func (c *Core) Invoke(ctx context.Context, invocation Invocation, toolName strin
 		return responseMap(c.GatewayStatus(ctx, invocation.RequestID))
 
 	case "gateway_doctor":
-		checkTargets, _ := args["check_targets"].(bool)
-		verbose, _ := args["verbose"].(bool)
+		checkTargets, okTargets := optionalArgument(args, "check_targets", false)
+		verbose, okVerbose := optionalArgument(args, "verbose", false)
+		if !okTargets || !okVerbose {
+			return directError(toolName, "INVALID_ARGUMENTS", "check_targets and verbose must be booleans")
+		}
 		return responseMap(c.GatewayDoctor(ctx, invocation.RequestID, DoctorOptions{
 			CheckTargets: checkTargets,
 			Verbose:      verbose,
@@ -379,11 +390,34 @@ func requiredTargetProjectPath(args map[string]any) (string, string, string, boo
 	return target, project, relativePath, okTarget && okProject && okPath
 }
 
-func preferredString(args map[string]any, primary, fallback string) (string, bool) {
-	if value, ok := args[primary].(string); ok && value != "" {
-		return value, true
+// Defaults apply only when an optional field is absent. In particular JSON
+// null, strings such as "false", and collections are not booleans.
+func optionalArgument[T any](args map[string]any, key string, fallback T) (T, bool) {
+	raw, exists := args[key]
+	if !exists {
+		return fallback, true
 	}
-	return requiredString(args, fallback)
+	value, ok := raw.(T)
+	return value, ok
+}
+
+// Preserve the legacy path alias, but do not use one member to conceal a
+// malformed or contradictory other member.
+func aliasedString(args map[string]any, primary, fallback string) (string, bool) {
+	a, okA := optionalArgument(args, primary, "")
+	b, okB := optionalArgument(args, fallback, "")
+	if !okA || !okB || (a != "" && b != "" && a != b) {
+		return "", false
+	}
+	if a != "" {
+		return a, true
+	}
+	return b, true
+}
+
+func preferredString(args map[string]any, primary, fallback string) (string, bool) {
+	value, ok := aliasedString(args, primary, fallback)
+	return value, ok && value != ""
 }
 
 func requiredString(args map[string]any, key string) (string, bool) {
@@ -392,33 +426,6 @@ func requiredString(args map[string]any, key string) (string, bool) {
 		return "", false
 	}
 	return value, true
-}
-
-func argTruthy(value any) bool {
-	switch v := value.(type) {
-	case nil:
-		return false
-	case bool:
-		return v
-	case string:
-		return v != ""
-	case float64:
-		return v != 0
-	case float32:
-		return v != 0
-	case int:
-		return v != 0
-	case int64:
-		return v != 0
-	case int32:
-		return v != 0
-	case []any:
-		return len(v) != 0
-	case map[string]any:
-		return len(v) != 0
-	default:
-		return true
-	}
 }
 
 func directError(tool, code, message string) map[string]any {

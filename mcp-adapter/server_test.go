@@ -1102,3 +1102,25 @@ func TestLiveToolCatalogFailsClosedAndRecovers(t *testing.T) {
 		t.Errorf("fresh catalog after repair: %v %v", got, err)
 	}
 }
+
+func TestBridgeRejectsMalformedOptionalToolArguments(t *testing.T) {
+	bridge := getTestBridgeConfig(t)
+	for _, tc := range []struct{ tool, raw string }{
+		{"write_file", `{"target":"fixture","project":"fixture","relative_path":"new.txt","content":"fixture","create":true,"dry_run":null}`},
+		{"search", `{"target":"fixture","project":"fixture","pattern":"fixture","relative_path":42}`},
+		{"run_command", `{"target":"fixture","project":"fixture","command":"fixture","env":{"FIXTURE":false}}`},
+	} {
+		out, isErr, err := bridge.CallBridge(context.Background(), tc.tool, []byte(tc.raw), "fixture-shape")
+		if err != nil || !isErr {
+			t.Fatalf("unexpected bridge result: %v, %s", err, out)
+		}
+		var decoded map[string]any
+		if err = json.Unmarshal(out, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		detail, ok := decoded["error"].(map[string]any)
+		if !ok || detail["code"] != "INVALID_ARGUMENTS" || decoded["request_id"] != "fixture-shape" || detail["recovery"].(map[string]any)["operation_state"] != "not_started" {
+			t.Fatalf("bad pre-dispatch response for %s: %s", tc.tool, out)
+		}
+	}
+}

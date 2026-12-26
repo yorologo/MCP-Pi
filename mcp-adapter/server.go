@@ -885,8 +885,9 @@ func registerToolByName(server *mcp.Server, toolName string, bridge *BridgeConfi
 						"description": "Standard input string to supply to command",
 					},
 					"env": map[string]any{
-						"type":        "object",
-						"description": "Optional environment variables key-value map",
+						"type":                 "object",
+						"description":          "Optional environment variables key-value map (string values)",
+						"additionalProperties": map[string]any{"type": "string"},
 					},
 					"privilege": map[string]any{
 						"type":        "string",

@@ -451,7 +451,10 @@
           "type": "string"
         },
         "env": {
-          "description": "Optional environment variables key-value map",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Optional environment variables key-value map (string values)",
           "type": "object"
         },
         "privilege": {
