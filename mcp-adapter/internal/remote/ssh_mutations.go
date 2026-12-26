@@ -387,6 +387,9 @@ func parseAppendReceipt(result CommandResult) (string, error) {
 	return sha, nil
 }
 
+// Windows PowerShell converts $null to an empty string for File.Replace.
+// NullString preserves the actual null backup-name argument; the Core has
+// already created and verified recovery evidence before requesting overwrite.
 func windowsAtomicWriteScript(destPath, createFlag, expectedSHA256, proposedSHA string, size, maxWriteBytes int) string {
 	return "$ErrorActionPreference='Stop';$dest=" + powerShellQuote(destPath) + ";$create=" + createFlag + ";$expected=" + powerShellQuote(expectedSHA256) + ";$proposed=" + powerShellQuote(proposedSHA) + ";$size=" + strconv.Itoa(size) + ";" +
 		"$parent=Split-Path -Parent $dest;if(-not (Test-Path -LiteralPath $parent)){Write-Output 'MCPERR|NOT_FOUND|Parent directory does not exist';exit 13};" +
@@ -403,7 +406,7 @@ func windowsAtomicWriteScript(destPath, createFlag, expectedSHA256, proposedSHA 
 		"if($bytes.Length -gt " + strconv.Itoa(maxWriteBytes) + "){Write-Output 'MCPERR|FILE_TOO_LARGE|Content exceeds configured limit';exit 22};if($bytes.Length -ne $size){exit 24};" +
 		"$tmp=Join-Path $parent ('.mcp-gateway.'+[Guid]::NewGuid().ToString('N')+'.tmp');" +
 		"try{[IO.File]::WriteAllBytes($tmp,$bytes);$new=(Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant();if($new -ne $proposed){exit 24};" +
-		"if($create -eq 1){[IO.File]::Move($tmp,$dest)}else{$now=(Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant();if($now -ne $expected){Write-Output ('MCPERR|WRITE_CONFLICT|File changed during write: found '+$now);exit 23};[IO.File]::Replace($tmp,$dest,$null)};" +
+		"if($create -eq 1){[IO.File]::Move($tmp,$dest)}else{$now=(Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant();if($now -ne $expected){Write-Output ('MCPERR|WRITE_CONFLICT|File changed during write: found '+$now);exit 23};[IO.File]::Replace($tmp,$dest,[NullString]::Value)};" +
 		"Write-Output ('old_sha256='+$old);Write-Output ('new_sha256='+$new);Write-Output ('bytes='+$bytes.Length)}finally{if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}}"
 }
 
