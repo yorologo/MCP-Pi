@@ -562,7 +562,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (s *Server) handleTargetsList(w http.ResponseWriter, r *http.Request) {
-	targets, err := s.cfg.Store.ListTargets(r.Context())
+	targets, err := s.cfg.Store.ListTargetsWithConfigRevision(r.Context())
 	if s.failStoreRead(w, r, "list_targets", err) {
 		return
 	}
@@ -579,6 +579,7 @@ func (s *Server) handleTargetsList(w http.ResponseWriter, r *http.Request) {
 			"enabled":          t.Enabled,
 			"adb_enabled":      t.ADBEnabled,
 			"project_count":    t.ProjectCount,
+			"target_revision":  t.ConfigRevision,
 		})
 	}
 
@@ -831,7 +832,7 @@ func (s *Server) renderTargetEdit(w http.ResponseWriter, r *http.Request, formTa
 	formTarget.Platform = persistedTarget.Platform
 
 	if persistedTarget.Platform == registry.AndroidADBPlatform {
-		s.renderStatus(w, r, "target_form.html", pongo2.Context{"target": formTarget, "is_edit": true, "section": "targets", "adb_prerequisites": adbPrerequisites(r.Context())}, status)
+		s.renderStatus(w, r, "target_form.html", pongo2.Context{"target": formTarget, "target_revision": persistedTarget.ConfigRevision(), "is_edit": true, "section": "targets", "adb_prerequisites": adbPrerequisites(r.Context())}, status)
 		return true
 	}
 	sshIdent, identErr := s.cfg.Discovery.InspectTargetIdentity(discovery.TargetConfig{
@@ -868,6 +869,7 @@ func (s *Server) renderTargetEdit(w http.ResponseWriter, r *http.Request, formTa
 	s.renderStatus(w, r, "target_form.html", pongo2.Context{
 		"adb_prerequisites":  adbStates,
 		"target":             formTarget,
+		"target_revision":    persistedTarget.ConfigRevision(),
 		"is_edit":            true,
 		"ssh_identity":       identityView,
 		"gateway_public_key": remote.NewSSHTransport().PublicKeySetup(persistedTarget.Platform),
@@ -876,6 +878,45 @@ func (s *Server) renderTargetEdit(w http.ResponseWriter, r *http.Request, formTa
 		"section":            "targets",
 	}, status)
 	return true
+}
+
+// Target configuration controls share a stale-form precondition. It is not
+// an authorization token; authentication, CSRF and separate privilege
+// confirmation remain mandatory.
+func (s *Server) targetConfigConflict(w http.ResponseWriter, r *http.Request, targetID, action, reloadURL string) {
+	s.RecordAudit(r, action, targetID, "", false, "TARGET_CONFIG_CONFLICT", "Target configuration changed before saving", false)
+	getSession(r).Flash("Target configuration changed in another request. Review current values before retrying.", "warning")
+	http.Redirect(w, r, reloadURL, http.StatusFound)
+}
+
+func (s *Server) requireTargetRevision(w http.ResponseWriter, r *http.Request, target registry.Target, action, reloadURL string) (string, bool) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Invalid form data.", http.StatusBadRequest)
+		return "", false
+	}
+	expected := r.PostForm.Get("target_revision")
+	if len(r.PostForm["target_revision"]) != 1 || len(expected) != 64 || strings.ToLower(expected) != expected {
+		http.Error(w, "Target revision required. Refresh Targets before retrying.", http.StatusBadRequest)
+		return "", false
+	}
+	if _, err := hex.DecodeString(expected); err != nil {
+		http.Error(w, "Target revision required. Refresh Targets before retrying.", http.StatusBadRequest)
+		return "", false
+	}
+	if target.ConfigRevision() != expected {
+		s.targetConfigConflict(w, r, target.ID, action, reloadURL)
+		return "", false
+	}
+	return expected, true
+}
+
+func (s *Server) saveTargetConfiguration(w http.ResponseWriter, r *http.Request, target registry.Target, expected, action, reloadURL string, activity registry.Activity) bool {
+	err := s.cfg.Store.UpdateTargetAudited(r.Context(), target, expected, activity)
+	if registry.ErrorCode(err) == "TARGET_CONFIG_CONFLICT" {
+		s.targetConfigConflict(w, r, target.ID, action, reloadURL)
+		return false
+	}
+	return !s.failStoreMutation(w, r, action, target.ID, "", err)
 }
 
 func (s *Server) handleTargetEdit(w http.ResponseWriter, r *http.Request, targetID string) {
@@ -895,6 +936,11 @@ func (s *Server) handleTargetEdit(w http.ResponseWriter, r *http.Request, target
 		return
 	}
 
+	reloadURL := fmt.Sprintf("/targets/%s/edit", targetID)
+	expected, ok := s.requireTargetRevision(w, r, target, "update_target", reloadURL)
+	if !ok {
+		return
+	}
 	updated, err := parseTargetForm(r, targetID)
 	if err != nil {
 		getSession(r).Flash(fmt.Sprintf("Invalid Target configuration: %v", err), "danger")
@@ -922,7 +968,7 @@ func (s *Server) handleTargetEdit(w http.ResponseWriter, r *http.Request, target
 
 	s.RecordAudit(r, "update_target_attempt", targetID, "", true, "", fmt.Sprintf("Update Target security context for '%s'", targetID), true)
 	activity := s.auditEntry(r, "update_target", targetID, "", true, "", fmt.Sprintf("Updated target '%s'", targetID))
-	if s.failStoreMutation(w, r, "update_target", targetID, "", s.cfg.Store.UpdateTargetAudited(r.Context(), updated, activity)) {
+	if !s.saveTargetConfiguration(w, r, updated, expected, "update_target", reloadURL, activity) {
 		return
 	}
 
@@ -976,10 +1022,30 @@ func (s *Server) handleTargetToggle(w http.ResponseWriter, r *http.Request, targ
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	target, err := s.cfg.Store.GetTarget(r.Context(), targetID, true)
+	target, err := s.cfg.Store.GetTargetRecord(r.Context(), targetID, true)
 	if err != nil {
-		http.NotFound(w, r)
+		if registry.ErrorCode(err) == "UNKNOWN_TARGET" {
+			http.NotFound(w, r)
+		} else {
+			s.failStoreRead(w, r, "get_target", err)
+		}
 		return
+	}
+	expected, ok := s.requireTargetRevision(w, r, target, "toggle_target", "/targets")
+	if !ok {
+		return
+	}
+	// A restriction may proceed despite unreadable independent Project/Task
+	// data. Turning the Target on still requires the full existing read.
+	if !target.Enabled {
+		full, err := s.cfg.Store.GetTarget(r.Context(), targetID, true)
+		if s.failStoreRead(w, r, "get_target", err) {
+			return
+		}
+		if full.ConfigRevision() != expected {
+			s.targetConfigConflict(w, r, targetID, "toggle_target", "/targets")
+			return
+		}
 	}
 	target.Enabled = !target.Enabled
 	action := "enabled"
@@ -988,7 +1054,7 @@ func (s *Server) handleTargetToggle(w http.ResponseWriter, r *http.Request, targ
 	}
 	s.RecordAudit(r, "toggle_target_attempt", targetID, "", true, "", fmt.Sprintf("Target '%s' -> %s", targetID, action), true)
 	activity := s.auditEntry(r, "toggle_target", targetID, "", true, "", fmt.Sprintf("Target '%s' %s", targetID, action))
-	if s.failStoreMutation(w, r, "toggle_target", targetID, "", s.cfg.Store.UpdateTargetAudited(r.Context(), target, activity)) {
+	if !s.saveTargetConfiguration(w, r, target, expected, "toggle_target", "/targets", activity) {
 		return
 	}
 	sess := getSession(r)
@@ -1389,9 +1455,10 @@ func (s *Server) handleTargetPrivilegeAlwaysAllow(w http.ResponseWriter, r *http
 
 	if r.Method == http.MethodGet {
 		s.render(w, r, "target_always_allow_confirm.html", pongo2.Context{
-			"target":         target,
-			"current_policy": target.PrivilegePolicy,
-			"section":        "targets",
+			"target":          target,
+			"current_policy":  target.PrivilegePolicy,
+			"target_revision": target.ConfigRevision(),
+			"section":         "targets",
 		})
 		return
 	}
@@ -1401,8 +1468,9 @@ func (s *Server) handleTargetPrivilegeAlwaysAllow(w http.ResponseWriter, r *http
 		return
 	}
 
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "Invalid form data.", http.StatusBadRequest)
+	reloadURL := fmt.Sprintf("/targets/%s/privileges/always-allow", targetID)
+	expected, ok := s.requireTargetRevision(w, r, target, "target_privilege_policy_change", reloadURL)
+	if !ok {
 		return
 	}
 	confirmID := strings.TrimSpace(r.FormValue("confirm_target_id"))
@@ -1430,7 +1498,7 @@ func (s *Server) handleTargetPrivilegeAlwaysAllow(w http.ResponseWriter, r *http
 
 	target.PrivilegePolicy = "always_allow"
 	activity := s.auditEntry(r, "target_privilege_policy_change", targetID, "", true, "", "Enabled always_allow with re-authentication")
-	if s.failStoreMutation(w, r, "target_privilege_policy_change", targetID, "", s.cfg.Store.UpdateTargetAudited(r.Context(), target, activity)) {
+	if !s.saveTargetConfiguration(w, r, target, expected, "target_privilege_policy_change", reloadURL, activity) {
 		return
 	}
 	sess.Flash(fmt.Sprintf("Privilege policy set to always_allow for Target '%s'.", targetID), "warning")

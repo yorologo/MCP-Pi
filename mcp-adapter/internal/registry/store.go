@@ -52,16 +52,20 @@ type Project struct {
 // its stable scope, not independent Task definitions. It is a stale-form
 // precondition, not an authorization token or a monotonic generation number.
 func (p Project) ConfigRevision() string {
-	// Length-delimit the exact stored bytes; JSON can replace invalid UTF-8.
-	// Keep these fields aligned with updateProjectExec and stable scope.
+	return configurationRevision([]string{p.TargetID, p.ID, p.DisplayName, p.Root},
+		[]byte{byte(boolInt(p.Read)), byte(boolInt(p.Write)), byte(boolInt(p.Enabled))})
+}
+
+// Length-delimit exact stored bytes; JSON can replace invalid UTF-8.
+func configurationRevision(fields []string, flags []byte) string {
 	h := sha256.New()
 	var length [8]byte
-	for _, field := range [...]string{p.TargetID, p.ID, p.DisplayName, p.Root} {
+	for _, field := range fields {
 		binary.BigEndian.PutUint64(length[:], uint64(len(field)))
 		_, _ = h.Write(length[:])
 		_, _ = h.Write([]byte(field))
 	}
-	_, _ = h.Write([]byte{byte(boolInt(p.Read)), byte(boolInt(p.Write)), byte(boolInt(p.Enabled))})
+	_, _ = h.Write(flags)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -81,6 +85,15 @@ type Target struct {
 	Projects        map[string]Project `json:"projects"`
 }
 
+// ConfigRevision fingerprints the complete Target configuration, including
+// immutable Android identity and mutable endpoint/privilege fields, but not
+// independent Projects, Tasks or transient approvals.
+func (t Target) ConfigRevision() string {
+	return configurationRevision([]string{t.ID, t.DisplayName, t.Platform, t.Host, strconv.Itoa(t.Port),
+		t.User, t.SSHAlias, t.PrivilegeUser, t.PrivilegePolicy, t.ADBSerial},
+		[]byte{byte(boolInt(t.Enabled)), byte(boolInt(t.ADBEnabled))})
+}
+
 type TargetSummary struct {
 	ADBEnabled      bool     `json:"adb_enabled,omitempty"`
 	ID              string   `json:"id"`
@@ -90,6 +103,13 @@ type TargetSummary struct {
 	Enabled         bool     `json:"enabled"`
 	ProjectCount    int      `json:"project_count"`
 	Projects        []string `json:"projects"`
+}
+
+// TargetAdminSummary is an inventory row plus a private stale-form
+// precondition. It is not part of the MCP inventory response.
+type TargetAdminSummary struct {
+	TargetSummary
+	ConfigRevision string `json:"-"`
 }
 
 type Client struct {
@@ -200,12 +220,24 @@ func (s *Store) Path() string {
 	return s.path
 }
 
-func (s *Store) ListTargets(ctx context.Context) ([]TargetSummary, error) {
-	rows, err := s.db.QueryContext(ctx, `
+const targetInventoryProjection = `
 SELECT t.id, t.display_name, t.platform, t.privilege_policy, t.enabled, t.adb_enabled,
  (SELECT json_group_array(id) FROM (SELECT id FROM projects WHERE target_id = t.id ORDER BY id))
-FROM targets t ORDER BY t.id
-`)
+`
+
+func decodeTargetProjects(item *TargetSummary, projects string) error {
+	if err := json.Unmarshal([]byte(projects), &item.Projects); err != nil {
+		return fmt.Errorf("decode target projects: %w", err)
+	}
+	item.ProjectCount = len(item.Projects)
+	if item.ProjectCount == 0 {
+		item.Projects = nil
+	}
+	return nil
+}
+
+func (s *Store) ListTargets(ctx context.Context) ([]TargetSummary, error) {
+	rows, err := s.db.QueryContext(ctx, targetInventoryProjection+" FROM targets t ORDER BY t.id")
 	if err != nil {
 		return nil, fmt.Errorf("list targets: %w", err)
 	}
@@ -219,17 +251,57 @@ FROM targets t ORDER BY t.id
 			return nil, fmt.Errorf("scan target: %w", err)
 		}
 		item.Enabled = enabled != 0
-		if err := json.Unmarshal([]byte(projects), &item.Projects); err != nil {
-			return nil, fmt.Errorf("decode target projects: %w", err)
-		}
-		item.ProjectCount = len(item.Projects)
-		if item.ProjectCount == 0 {
-			item.Projects = nil
+		if err := decodeTargetProjects(&item, projects); err != nil {
+			return nil, err
 		}
 		out = append(out, item)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate targets: %w", err)
+	}
+	return out, nil
+}
+
+// ListTargetsWithConfigRevision obtains Admin's mutation precondition from
+// the same observation as the visible row. Ordinary inventory (including MCP)
+// does not read endpoint fields or compute a revision.
+func (s *Store) ListTargetsWithConfigRevision(ctx context.Context) ([]TargetAdminSummary, error) {
+	rows, err := s.db.QueryContext(ctx, targetInventoryProjection+`
+, t.host, t.port, t.user, COALESCE(t.ssh_alias, ''), t.privilege_user, t.adb_serial
+FROM targets t ORDER BY t.id
+`)
+	if err != nil {
+		return nil, fmt.Errorf("list target revisions: %w", err)
+	}
+	defer rows.Close()
+	var out []TargetAdminSummary
+	for rows.Next() {
+		var item TargetAdminSummary
+		var enabled int
+		var projects, portText string
+		var config Target
+		if err := rows.Scan(&item.ID, &item.DisplayName, &item.Platform, &item.PrivilegePolicy,
+			&enabled, &item.ADBEnabled, &projects, &config.Host, &portText, &config.User,
+			&config.SSHAlias, &config.PrivilegeUser, &config.ADBSerial); err != nil {
+			return nil, fmt.Errorf("scan target revision: %w", err)
+		}
+		item.Enabled = enabled != 0
+		config.ID, config.DisplayName, config.Platform, config.PrivilegePolicy = item.ID, item.DisplayName, item.Platform, item.PrivilegePolicy
+		config.Enabled, config.ADBEnabled = item.Enabled, item.ADBEnabled
+		// An invalid endpoint field must not hide the inventory. Without
+		// the same complete typed record as GetTargetRecord there is no
+		// usable mutation precondition for this row.
+		if port, err := strconv.Atoi(portText); err == nil {
+			config.Port = port
+			item.ConfigRevision = config.ConfigRevision()
+		}
+		if err := decodeTargetProjects(&item.TargetSummary, projects); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate target revisions: %w", err)
 	}
 	return out, nil
 }
@@ -307,41 +379,38 @@ func (s *Store) GetTarget(ctx context.Context, targetID string, includeDisabled 
 	return t, nil
 }
 
-// GetTargetRecord reads target configuration without hydrating its projects or tasks.
-// Use GetTarget when the full project inventory is required.
-func (s *Store) GetTargetRecord(ctx context.Context, targetID string, includeDisabled bool) (Target, error) {
-	var t Target
-	var enabled int
-	err := s.db.QueryRowContext(ctx, `
+const targetRecordQuery = `
 SELECT id, display_name, platform, host, port, user, COALESCE(ssh_alias, ''),
        privilege_user, privilege_policy, enabled, adb_serial, adb_enabled
 FROM targets
 WHERE id = ?
-`, targetID).Scan(
-		&t.ID,
-		&t.DisplayName,
-		&t.Platform,
-		&t.Host,
-		&t.Port,
-		&t.User,
-		&t.SSHAlias,
-		&t.PrivilegeUser,
-		&t.PrivilegePolicy,
-		&enabled,
-		&t.ADBSerial,
-		&t.ADBEnabled,
-	)
+`
+
+func scanTargetRecord(row scanner) (Target, error) {
+	var t Target
+	var enabled int
+	err := row.Scan(&t.ID, &t.DisplayName, &t.Platform, &t.Host, &t.Port, &t.User,
+		&t.SSHAlias, &t.PrivilegeUser, &t.PrivilegePolicy, &enabled, &t.ADBSerial, &t.ADBEnabled)
+	if err != nil {
+		return Target{}, err
+	}
+	t.Enabled = enabled != 0
+	return t, nil
+}
+
+// GetTargetRecord reads target configuration without hydrating its projects or tasks.
+// Use GetTarget when the full project inventory is required.
+func (s *Store) GetTargetRecord(ctx context.Context, targetID string, includeDisabled bool) (Target, error) {
+	t, err := scanTargetRecord(s.db.QueryRowContext(ctx, targetRecordQuery, targetID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Target{}, &LookupError{Code: "UNKNOWN_TARGET", Message: fmt.Sprintf("Target '%s' is not configured", targetID)}
 	}
 	if err != nil {
 		return Target{}, fmt.Errorf("get target %q: %w", targetID, err)
 	}
-	t.Enabled = enabled != 0
 	if !includeDisabled && !t.Enabled {
 		return Target{}, &LookupError{Code: "TARGET_DISABLED", Message: fmt.Sprintf("Target '%s' is disabled", targetID)}
 	}
-
 	return t, nil
 }
 

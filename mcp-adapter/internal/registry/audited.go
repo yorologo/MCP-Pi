@@ -69,10 +69,18 @@ func (s *Store) AddClientAudited(ctx context.Context, client Client, activity Ac
 	})
 }
 
-// UpdateTargetAudited applies a Target security-context change, revokes cached
-// approvals and records the successful mutation in one SQLite transaction.
-func (s *Store) UpdateTargetAudited(ctx context.Context, target Target, activity Activity) error {
+// UpdateTargetAudited proves the displayed Target configuration is current,
+// then applies the security-context change, revokes cached approvals and
+// records the successful mutation in one SQLite transaction.
+func (s *Store) UpdateTargetAudited(ctx context.Context, target Target, expectedRevision string, activity Activity) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error {
+		current, err := scanTargetRecord(tx.QueryRowContext(ctx, targetRecordQuery, target.ID))
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && current.ConfigRevision() != expectedRevision) {
+			return &LookupError{Code: "TARGET_CONFIG_CONFLICT", Message: "Target configuration changed; reload before retrying"}
+		}
+		if err != nil {
+			return fmt.Errorf("load current target configuration: %w", err)
+		}
 		if err := updateTargetExec(ctx, tx, target); err != nil {
 			return err
 		}

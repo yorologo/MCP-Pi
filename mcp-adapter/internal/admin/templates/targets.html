@@ -63,7 +63,10 @@
             <!-- Toggle enabled -->
             <form method="POST" action="{{ url_for('admin.target_toggle', t.id) }}" class="inline">
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-              {% if t.enabled %}
+              <input type="hidden" name="target_revision" value="{{ t.target_revision }}">
+              {% if not t.target_revision %}
+                <span class="text-xs text-amber-300">{{ tr("Target configuration unavailable. Review Registry diagnostics.") }}</span>
+              {% elif t.enabled %}
                 <button type="submit" class="px-2 py-1 bg-amber-950/60 hover:bg-amber-900 text-amber-300 rounded border border-amber-800 transition" data-confirm="{{ tr("Disable target") }} {{ t.id }}?">
                   {{ tr("Disable") }}
                 </button>

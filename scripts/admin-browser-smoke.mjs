@@ -91,6 +91,28 @@ try {
   assert.equal(await evaluate('new URLSearchParams(location.search).has("sort")'),false);
   await evaluate(`document.querySelector('th[data-sort-key="target"] button').click()`);
   assert.equal(await evaluate(`document.querySelector('th[data-sort-key="target"]').getAttribute("aria-sort")`),"ascending");
+  // Actual Target control: a submitted revision is bound to the visible row
+  // and cannot invert a newer state when replayed from another tab.
+  const targetToggle='form[action="/targets/journey-target/toggle"]';
+  const revisionField=targetToggle+' input[name="target_revision"]';
+  const originalTargetRevision=await evaluate(`document.querySelector(${JSON.stringify(revisionField)}).value`);
+  assert.match(originalTargetRevision,/^[a-f0-9]{64}$/);
+  await evaluate(`document.querySelector(${JSON.stringify(targetToggle)}).requestSubmit()`);
+  await waitFor("/targets",targetToggle+' button:not([data-confirm])',"en");
+  const restrictedTargetRevision=await evaluate(`document.querySelector(${JSON.stringify(revisionField)}).value`);
+  assert.match(restrictedTargetRevision,/^[a-f0-9]{64}$/);
+  assert.notEqual(restrictedTargetRevision,originalTargetRevision);
+  await evaluate(`document.querySelector(${JSON.stringify(revisionField)}).value=${JSON.stringify(originalTargetRevision)};document.querySelector(${JSON.stringify(targetToggle)}).requestSubmit()`);
+  for(let attempt=0;attempt<120;attempt++){
+    if(await evaluate('document.readyState==="complete" && document.body.innerText.includes("Target configuration changed in another request.")'))break;
+    if(attempt===119)throw new Error("stale Target revision did not show conflict");
+    await sleep(50);
+  }
+  assert.equal(await evaluate(`document.querySelector(${JSON.stringify(revisionField)}).value`),restrictedTargetRevision);
+  assert.equal(await evaluate(`!!document.querySelector(${JSON.stringify(targetToggle+' button[data-confirm]')})`),false);
+  await evaluate(`document.querySelector(${JSON.stringify(targetToggle)}).requestSubmit()`);
+  await waitFor("/targets",targetToggle+' button[data-confirm]',"en");
+  console.log("ADMIN_TARGET_REVISION_PASS");
   await navigate("/projects/add","#project-id","en");
   await submitForm('form:has(#project-id)',{target_id:"journey-target",id:"journey-project",display_name:"Journey project",root:"/srv/fixture",read:true,write:false,enabled:true},"/projects",'a[href="/projects/journey-target/journey-project/edit"]');
   await navigate("/clients/add","#client-id","en");

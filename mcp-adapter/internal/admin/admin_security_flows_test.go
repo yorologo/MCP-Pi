@@ -555,6 +555,7 @@ func TestTargetEditRejectsInvalidConfigurationWithoutMutation(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	srv.handleTargetEdit(rec, adminFormRequest(http.MethodPost, "/targets/test-target/edit", url.Values{
+		"target_revision":  {before.ConfigRevision()},
 		"display_name":     {"Broken"},
 		"platform":         {"linux"},
 		"host":             {""},

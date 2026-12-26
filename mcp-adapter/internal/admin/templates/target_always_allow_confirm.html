@@ -25,6 +25,7 @@
 
   <form method="POST" class="card space-y-5 p-4 sm:p-6">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="target_revision" value="{{ target_revision }}">
 
     <div>
       <label for="confirm-target-id" class="field-label">{{ tr("Type the Target ID to confirm") }}</label>

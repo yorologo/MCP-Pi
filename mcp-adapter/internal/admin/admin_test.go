@@ -918,8 +918,12 @@ func TestADBConfigurationOnlyOnAndroidAndIndependentOfTarget(t *testing.T) {
 	if rec.Code != http.StatusFound {
 		t.Fatalf("enable status=%d body=%s", rec.Code, rec.Body.String())
 	}
+	current, err := store.GetTargetRecord(ctx, "android", true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	rec = httptest.NewRecorder()
-	srv.handleTargetEdit(rec, adminPostForm("/targets/android/edit", url.Values{"platform": {"android-termux"}, "host": {"192.0.2.20"}, "port": {"8022"}, "user": {"worker"}, "enabled": {"on"}, "privilege_policy": {"never"}, "display_name": {"Phone"}}), "android")
+	srv.handleTargetEdit(rec, adminPostForm("/targets/android/edit", url.Values{"target_revision": {current.ConfigRevision()}, "platform": {"android-termux"}, "host": {"192.0.2.20"}, "port": {"8022"}, "user": {"worker"}, "enabled": {"on"}, "privilege_policy": {"never"}, "display_name": {"Phone"}}), "android")
 	if rec.Code != http.StatusFound {
 		t.Fatalf("ordinary edit status=%d", rec.Code)
 	}

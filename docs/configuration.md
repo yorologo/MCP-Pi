@@ -85,6 +85,8 @@ Admin → Targets → Edit Target provides the public companion of the SSH trans
 
 References reviewed 2026-12-17: [OpenSSH ssh-keygen](https://man.openbsd.org/ssh-keygen.1) (SHA-256 host fingerprints), [Microsoft OpenSSH key management](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_keymanagement) (standard vs administrator account files and ACLs), [Termux OpenSSH package](https://github.com/termux/termux-packages/tree/master/packages/openssh) (PREFIX-specific paths). These are platform conventions, not proof of each installed server's effective configuration.
 
+Target edits, enabled controls and the separate `always_allow` confirmation require the current complete Target configuration revision (including SSH endpoint and Android selector/enable state). These forms cannot silently overwrite a newer configuration or undo a restriction; conflicts reload with a warning, and mutation, cached approval revocation and outcome audit commit together. The Targets list can disable a Target despite unreadable independent Project/Task data, but enabling still requires the complete inventory read. The revision describes configuration content, not a monotonic generation or authorization token, and does not include Project or Task definitions.
+
 ### Project
 
 A Project defines the authorized root and read/write policy. Project edits and read/write/enabled controls require the displayed configuration revision. A conflicting change causes the operator to reload and review current values instead of overwriting a newer root or restoring revoked access. The revision does not include independent Task definitions and is not an authorization token. `run_command` requires an explicit Project; MCP-Pi does not guess scope.
