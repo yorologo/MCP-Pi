@@ -189,7 +189,7 @@ validate_adapter() {
 
 validate_source() {
     required_source
-    for cmd in grep sed head mktemp rm cp chmod uname; do command -v "$cmd" >/dev/null 2>&1 || fail "$cmd is required"; done
+    for cmd in grep sed head mktemp rm cp chmod uname readlink; do command -v "$cmd" >/dev/null 2>&1 || fail "$cmd is required"; done
     verify_source_integrity
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/mcp-install-check.XXXXXX")
     trap 'rm -rf "$tmp"' 0 HUP INT TERM
@@ -496,7 +496,7 @@ if [ "$MODE" = check ]; then
 fi
 
 [ "$(id -u)" = "0" ] || fail "install.sh must run as root"
-for cmd in systemctl useradd install cp mv rm mktemp touch curl od tr grep sed head find mkdir chmod chown ln cat date uname; do
+for cmd in systemctl useradd install cp mv rm mktemp touch curl od tr grep sed head find mkdir chmod chown ln cat date uname readlink; do
     command -v "$cmd" >/dev/null 2>&1 || fail "$cmd is required"
 done
 if ! command -v runuser >/dev/null 2>&1 && ! command -v sudo >/dev/null 2>&1; then
@@ -680,7 +680,7 @@ echo "[7/9] Starting and verifying Go services..."
 restart_runtime
 
 echo "[8/9] Running Doctor..."
-as_service "$INSTALL_DIR/bin/mcp-gateway" doctor -db "$DB_PATH"
+as_service "$CLI_LINK" doctor -db "$DB_PATH"
 
 echo "[9/9] Initial admin bootstrap..."
 BOOTSTRAP_STATE=complete

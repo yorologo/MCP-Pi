@@ -39,6 +39,7 @@ run_profile(){
       sh -n config/systemd/mcp-gateway-network-recovery
       for f in scripts/*.sh; do bash -n "$f"; done
       scripts/test-release-evidence.sh
+      scripts/test-cli-wrapper.sh
       (cd tailwind && npm ci --no-audit && npm audit --audit-level=moderate)
       node mcp-adapter/internal/admin/app_js_test.mjs
       (cd tailwind && npm run build)
@@ -77,7 +78,7 @@ run_profile(){
         go test -run '^$' -fuzz '^FuzzSelectADBDevice$' -fuzztime=10s -parallel=2 ./internal/remote &&
         go test -run '^$' -fuzz '^FuzzParsePOSIXSearch$' -fuzztime=10s -parallel=2 ./internal/remote &&
         go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...)
-      shellcheck --severity=warning install.sh scripts/*.sh config/systemd/mcp-gateway-network-recovery
+      shellcheck --severity=warning bin/mcp-gateway install.sh scripts/*.sh config/systemd/mcp-gateway-network-recovery
       systemd-analyze verify config/systemd/*.service config/systemd/*.timer config/systemd/*.target
       ;;
     windows)
