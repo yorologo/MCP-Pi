@@ -47,9 +47,9 @@ func TestInstallerRollbackCLIHelper(t *testing.T) {
 }
 
 func TestInstallerRollbackChecksSnapshotBeforeStopping(t *testing.T) {
-	function := installerExcerpt(t, "validate_rollback_preconditions() {", "\nif [ \"$MODE\" = check ]")
+	function := installerExcerpt(t, "standalone_rollback_snapshot() (", "\nif [ \"$MODE\" = check ]")
 	ctx := context.Background()
-	for _, tc := range []string{"valid", "corrupt", "other-supported-schema", "unsupported-schema", "missing-registry-contract", "absent"} {
+	for _, tc := range []string{"valid", "corrupt", "other-supported-schema", "unsupported-schema", "missing-registry-contract", "active-wal", "hardlink", "sidecar-after-stop", "pointer-after-stop", "marker-after-stop", "absent"} {
 		t.Run(tc, func(t *testing.T) {
 			dir := t.TempDir()
 			for _, name := range []string{"current/bin", "previous/bin", "rollback"} {
@@ -74,8 +74,18 @@ func TestInstallerRollbackChecksSnapshotBeforeStopping(t *testing.T) {
 			switch tc {
 			case "absent":
 				err = os.WriteFile(filepath.Join(dir, "rollback/registry.absent"), nil, 0600)
-			case "valid":
+			case "valid", "active-wal", "hardlink", "sidecar-after-stop", "pointer-after-stop", "marker-after-stop":
 				err = registry.MigratePath(ctx, snapshot)
+				if err == nil && tc == "active-wal" {
+					db, openErr := sqliteutil.OpenRaw(ctx, snapshot, false)
+					if openErr != nil {
+						t.Fatal(openErr)
+					}
+					defer db.Close()
+					_, err = db.Exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA wal_checkpoint(TRUNCATE); UPDATE settings SET value='true' WHERE key='shell_enabled'")
+				} else if err == nil && tc == "hardlink" {
+					err = os.Link(snapshot, filepath.Join(dir, "alias.db"))
+				}
 			case "corrupt":
 				err = os.WriteFile(snapshot, []byte("not sqlite"), 0600)
 			default:
@@ -113,7 +123,14 @@ UNIT_BACKUP="$FIXTURE_DIR/rollback"
 DB_PATH="$FIXTURE_DIR/current.db"
 fail() { echo "$*" >&2; exit 1; }
 warn() { echo "$*" >&2; }
-stop_runtime() { echo stop >> "$FIXTURE_DIR/events"; }
+stop_runtime() {
+    echo stop >> "$FIXTURE_DIR/events"
+    case "$FIXTURE_SCENARIO" in
+        sidecar-after-stop) touch "$FIXTURE_DIR/snapshot.db-wal";;
+        pointer-after-stop) printf '%s\n' "$DB_PATH" > "$UNIT_BACKUP/registry-backup.path";;
+        marker-after-stop) touch "$UNIT_BACKUP/registry.absent";;
+    esac
+}
 require_runtime_quiescent() { :; }
 restore_system_files() { :; }
 restart_runtime() { echo restart >> "$FIXTURE_DIR/events"; }
@@ -133,7 +150,7 @@ rollback_runtime
 			if err != nil {
 				t.Fatal(err)
 			}
-			cmd.Env = append(os.Environ(), "FIXTURE_DIR="+dir, "TEST_BINARY="+exe)
+			cmd.Env = append(os.Environ(), "FIXTURE_DIR="+dir, "TEST_BINARY="+exe, "FIXTURE_SCENARIO="+tc)
 			out, runErr := cmd.CombinedOutput()
 			events, _ := os.ReadFile(filepath.Join(dir, "events"))
 			valid := tc == "valid" || tc == "absent"
@@ -160,7 +177,11 @@ rollback_runtime
 				return
 			}
 			after, readErr := os.ReadFile(dest)
-			if runErr == nil || strings.Contains(string(events), "stop\n") || readErr != nil || !bytes.Equal(before, after) {
+			stoppedSafely := !strings.Contains(string(events), "stop\n")
+			if strings.HasSuffix(tc, "-after-stop") {
+				stoppedSafely = string(events) == "preflight\nstop\nrestart\n"
+			}
+			if runErr == nil || !stoppedSafely || readErr != nil || !bytes.Equal(before, after) {
 				t.Errorf("invalid snapshot must fail before stopping or changing Registry: run=%v events=%q unchanged=%v output=%s", runErr, events, readErr == nil && bytes.Equal(before, after), out)
 			}
 			for _, path := range []string{"current/bin/mcp-gateway-adapter", "previous/bin/mcp-gateway-adapter", "rollback/registry-backup.path"} {

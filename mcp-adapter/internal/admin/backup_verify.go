@@ -52,9 +52,9 @@ func (s *Server) handleMaintenanceVerifyBackup(w http.ResponseWriter, r *http.Re
 		http.Error(w, "Required audit unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	result, err := sqliteutil.Inspect(ctx, path)
+	result, err := sqliteutil.InspectBackup(ctx, path)
 	after, statErr := os.Lstat(path)
-	unchanged := statErr == nil && os.SameFile(before, after) && after.Mode().IsRegular() && before.Size() == after.Size() && before.ModTime().Equal(after.ModTime())
+	unchanged := statErr == nil && os.SameFile(before, after) && after.Mode().IsRegular() && before.Mode() == after.Mode() && before.Size() == after.Size() && before.ModTime().Equal(after.ModTime())
 	verified := err == nil && ctx.Err() == nil && unchanged && result.Integrity == "ok"
 	code := ""
 	if !verified {

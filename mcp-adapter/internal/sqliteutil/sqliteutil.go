@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 	msqlite "modernc.org/sqlite"
@@ -148,7 +149,7 @@ func Backup(ctx context.Context, db *sql.DB, destination string) (FileInfo, erro
 	if err := runBackup(ctx, db, temporary, false); err != nil {
 		return FileInfo{}, fmt.Errorf("copy backup pages: %w", err)
 	}
-	info, err := Inspect(ctx, temporary)
+	info, err := InspectBackup(ctx, temporary)
 	if err != nil {
 		return FileInfo{}, fmt.Errorf("inspect copied backup: %w", err)
 	}
@@ -191,7 +192,7 @@ func Restore(ctx context.Context, db *sql.DB, source string) error {
 	if db == nil {
 		return fmt.Errorf("database is nil")
 	}
-	info, err := Inspect(ctx, source)
+	info, err := InspectBackup(ctx, source)
 	if err != nil {
 		return err
 	}
@@ -213,7 +214,41 @@ func (r contextReader) Read(p []byte) (int, error) {
 	return r.r.Read(p)
 }
 
+// Inspect observes a potentially live Registry. Its main-file digest does not
+// describe uncheckpointed WAL contents; use InspectBackup for standalone files.
 func Inspect(ctx context.Context, path string) (FileInfo, error) {
+	return inspect(ctx, path, false)
+}
+
+// InspectBackup verifies the exact standalone file whose digest is reported.
+// A WAL or rollback journal may contain pages not represented by that digest.
+// Never interpret or recover such sidecars as part of a managed backup.
+func InspectBackup(ctx context.Context, path string) (FileInfo, error) {
+	return inspect(ctx, path, true)
+}
+
+func rejectBackupSidecars(path string) error {
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if _, err := os.Lstat(path + suffix); err == nil {
+			return fmt.Errorf("backup is not standalone: %s sidecar exists", suffix)
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("inspect backup %s sidecar: %w", suffix, err)
+		}
+	}
+	return nil
+}
+
+// A hard link can hide the live database's sidecars under another filename.
+// Compare ctime as well as mtime to detect ordinary metadata/content changes.
+func sameBackupFile(before, after os.FileInfo) bool {
+	a, aOK := before.Sys().(*syscall.Stat_t)
+	b, bOK := after.Sys().(*syscall.Stat_t)
+	return aOK && bOK && a.Nlink == 1 && b.Nlink == 1 && a.Ctim == b.Ctim &&
+		os.SameFile(before, after) && before.Size() == after.Size() &&
+		before.Mode() == after.Mode() && before.ModTime().Equal(after.ModTime())
+}
+
+func inspect(ctx context.Context, path string, standalone bool) (FileInfo, error) {
 	path = filepath.Clean(strings.TrimSpace(path))
 	if path == "." || path == "" {
 		return FileInfo{}, fmt.Errorf("database path is required")
@@ -224,6 +259,29 @@ func Inspect(ctx context.Context, path string) (FileInfo, error) {
 	}
 	if err := ctx.Err(); err != nil {
 		return FileInfo{}, err
+	}
+	original := abs
+	var selected os.FileInfo
+	if standalone {
+		// Resolve directory aliases before checking sidecars, but do not
+		// accept a linked backup in place of the selected file.
+		entry, err := os.Lstat(abs)
+		if err != nil {
+			return FileInfo{}, err
+		}
+		entryStat, ok := entry.Sys().(*syscall.Stat_t)
+		if !entry.Mode().IsRegular() || !ok || entryStat.Nlink != 1 {
+			return FileInfo{}, fmt.Errorf("backup must be a regular file without additional links")
+		}
+		resolved, err := filepath.EvalSymlinks(abs)
+		if err != nil {
+			return FileInfo{}, err
+		}
+		selected = entry
+		abs = resolved
+		if err := rejectBackupSidecars(abs); err != nil {
+			return FileInfo{}, err
+		}
 	}
 	before, err := os.Stat(abs)
 	if err != nil {
@@ -242,7 +300,7 @@ func Inspect(ctx context.Context, path string) (FileInfo, error) {
 	if err != nil {
 		return FileInfo{}, errors.Join(err, f.Close())
 	}
-	if !opened.Mode().IsRegular() || !os.SameFile(before, opened) {
+	if !opened.Mode().IsRegular() || !os.SameFile(before, opened) || (standalone && !sameBackupFile(selected, opened)) {
 		return FileInfo{}, errors.Join(fmt.Errorf("database path changed or is not a regular file"), f.Close())
 	}
 	h := sha256.New()
@@ -258,6 +316,10 @@ func Inspect(ctx context.Context, path string) (FileInfo, error) {
 	u := &url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
 	q := u.Query()
 	q.Set("mode", "ro")
+	if standalone {
+		// No locks or sidecar creation: a backup must already be stable.
+		q.Set("immutable", "1")
+	}
 	q.Set("_busy_timeout", "5000")
 	u.RawQuery = q.Encode()
 	db, err := sql.Open("sqlite", u.String())
@@ -273,6 +335,19 @@ func Inspect(ctx context.Context, path string) (FileInfo, error) {
 	}
 	var schemaVersion int
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version;").Scan(&schemaVersion); err != nil {
+		return FileInfo{}, err
+	}
+	if standalone {
+		after, err := os.Lstat(original)
+		resolved, resolveErr := filepath.EvalSymlinks(original)
+		if err != nil || resolveErr != nil || resolved != abs || opened.Size() != size || !sameBackupFile(opened, after) {
+			return FileInfo{}, fmt.Errorf("backup changed during inspection")
+		}
+		if err := rejectBackupSidecars(abs); err != nil {
+			return FileInfo{}, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
 		return FileInfo{}, err
 	}
 	return FileInfo{

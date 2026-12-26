@@ -445,7 +445,7 @@ func cmdRestoreWithQuiescence(args []string, requireQuiescence func(context.Cont
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
-	sourceInfo, err := sqliteutil.Inspect(ctx, backupFile)
+	sourceInfo, err := sqliteutil.InspectBackup(ctx, backupFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[ERROR] Backup inspection failed: %v\n", err)
 		return 1

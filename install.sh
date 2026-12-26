@@ -445,7 +445,21 @@ restart_runtime() {
     systemctl is-active --quiet mcp-gateway-postboot.service || fail "postboot verification is not active"
 }
 
+# The previous runtime may predate standalone-backup verification. Check
+# this inexpensive path boundary before asking that runtime about its schema.
+standalone_rollback_snapshot() (
+    snapshot=$1
+    [ -f "$snapshot" ] && [ ! -L "$snapshot" ] || return 1
+    resolved_snapshot=$(readlink -e -- "$snapshot") || return 1
+    links=$(stat -c '%h' -- "$resolved_snapshot") || return 1
+    [ "$links" = 1 ] || return 1
+    for suffix in -wal -shm -journal; do
+        [ ! -e "$resolved_snapshot$suffix" ] && [ ! -L "$resolved_snapshot$suffix" ] || return 1
+    done
+)
+
 validate_rollback_preconditions() {
+    registry_backup=""
     [ -d "$PREVIOUS_DIR" ] || fail "previous installer-managed runtime is missing: $PREVIOUS_DIR"
     [ -x "$PREVIOUS_DIR/bin/mcp-gateway" ] || fail "previous runtime CLI is missing or not executable: $PREVIOUS_DIR/bin/mcp-gateway"
     [ -x "$PREVIOUS_DIR/bin/mcp-gateway-adapter" ] || fail "previous runtime adapter is missing or not executable: $PREVIOUS_DIR/bin/mcp-gateway-adapter"
@@ -461,11 +475,25 @@ validate_rollback_preconditions() {
     [ -n "$registry_backup" ] || fail "rollback Registry backup path is empty"
     [ -s "$registry_backup" ] || fail "rollback Registry backup is missing: $registry_backup"
     [ -x "$INSTALL_DIR/bin/mcp-gateway-adapter" ] || fail "current Go binary is required to restore Registry"
+    standalone_rollback_snapshot "$registry_backup" ||
+        fail "rollback Registry snapshot is not a standalone regular backup; no rollback mutation performed"
     # The snapshot must be readable by the runtime that will actually consume
     # it. A nonempty file (or a schema supported by the current restore command)
     # does not establish integrity or compatibility with the previous runtime.
     as_service "$PREVIOUS_DIR/bin/mcp-gateway-adapter" status -db "$registry_backup" >/dev/null ||
         fail "rollback Registry snapshot failed previous runtime validation; no rollback mutation performed"
+    standalone_rollback_snapshot "$registry_backup" ||
+        fail "rollback Registry snapshot changed during previous runtime validation; no rollback mutation performed"
+}
+
+rollback_snapshot_still_available() {
+    if [ -z "$registry_backup" ]; then
+        [ -f "$UNIT_BACKUP/registry.absent" ] && [ ! -f "$UNIT_BACKUP/registry-backup.path" ]
+        return
+    fi
+    [ ! -f "$UNIT_BACKUP/registry.absent" ] &&
+        [ "$(cat "$UNIT_BACKUP/registry-backup.path")" = "$registry_backup" ] &&
+        standalone_rollback_snapshot "$registry_backup"
 }
 
 restore_registry_for_rollback() {
@@ -490,6 +518,11 @@ rollback_runtime() {
         restart_runtime
         fail "rollback aborted because runtime services did not stop cleanly"
     fi
+    if ! rollback_snapshot_still_available; then
+        warn "rollback aborted before mutation because the standalone snapshot is no longer available; restoring current lifecycle"
+        restart_runtime
+        fail "rollback Registry snapshot changed after stopping services"
+    fi
     restore_registry_for_rollback
     failed="${SERVICE_HOME}/mcp-gateway.failed-install.$(date -u +%Y%m%dT%H%M%SZ)"
     [ ! -d "$INSTALL_DIR" ] || mv "$INSTALL_DIR" "$failed"
@@ -509,7 +542,7 @@ if [ "$MODE" = check ]; then
 fi
 
 [ "$(id -u)" = "0" ] || fail "install.sh must run as root"
-for cmd in systemctl useradd install cp mv rm mktemp touch curl od tr grep sed head find mkdir chmod chown ln cat date uname readlink; do
+for cmd in systemctl useradd install cp mv rm mktemp touch curl od tr grep sed head find mkdir chmod chown ln cat date uname readlink stat; do
     command -v "$cmd" >/dev/null 2>&1 || fail "$cmd is required"
 done
 if ! command -v runuser >/dev/null 2>&1 && ! command -v sudo >/dev/null 2>&1; then
