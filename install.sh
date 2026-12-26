@@ -364,12 +364,20 @@ require_runtime_quiescent() {
                 echo "Could not query systemd load state for $unit" >&2
                 return 1
             }
-            [ "$load_state" = not-found ] && continue
+            case "$load_state" in
+                loaded|masked|not-found) ;;
+                *) echo "Could not determine runtime unit state for $unit: load=${load_state:-empty}" >&2; return 1 ;;
+            esac
 
             state=$(systemctl show "$unit" -p ActiveState --value 2>/dev/null) || {
                 echo "Could not query systemd active state for $unit" >&2
                 return 1
             }
+            # A missing unit file does not prove an already loaded process stopped.
+            if [ "$load_state" = not-found ] && [ "$state" != inactive ]; then
+                echo "Could not determine runtime unit state for $unit: load=$load_state active=${state:-empty}" >&2
+                return 1
+            fi
             case "$state" in
                 inactive|failed) ;;
                 active|activating|deactivating|reloading|maintenance|refreshing)
@@ -559,6 +567,10 @@ install_exit() {
             rollback_runtime
         elif [ "$ACTIVATED" -eq 1 ]; then
             stop_runtime
+            if ! require_runtime_quiescent; then
+                warn "failed install cleanup aborted: runtime not proven stopped; preserving runtime, Registry and rollback metadata"
+                exit "$rc"
+            fi
             restore_registry_for_rollback
             rm -rf "$INSTALL_DIR"
             [ "$ROLLBACK_SET_PROMOTED" -eq 0 ] || restore_system_files

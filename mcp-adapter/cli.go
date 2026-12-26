@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -179,6 +178,10 @@ func cmdStatus(args []string) int {
 }
 
 func cmdMigrate(args []string) int {
+	return cmdMigrateWithQuiescence(args, core.RequireRegistryQuiescence)
+}
+
+func cmdMigrateWithQuiescence(args []string, requireQuiescence func(context.Context) error) int {
 	fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
 	dbFlag := fs.String("db", "", "Path to SQLite database")
 	if err := fs.Parse(args); err != nil {
@@ -187,12 +190,6 @@ func cmdMigrate(args []string) int {
 	dbPath := resolveDBPath(*dbFlag)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-
-	if active := activeGatewayServices(); len(active) > 0 {
-		fmt.Fprintf(os.Stderr, "[ERROR] Refusing migration while database users are active: %s\n", strings.Join(active, ", "))
-		fmt.Fprintln(os.Stderr, "Stop Admin/MCP/maintenance database users first, then retry migration.")
-		return 1
-	}
 
 	before := 0
 	if _, err := os.Stat(dbPath); err == nil {
@@ -211,6 +208,11 @@ func cmdMigrate(args []string) int {
 		return 1
 	}
 
+	if err := requireQuiescence(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "[ERROR] Refusing migration: %v\n", err)
+		fmt.Fprintln(os.Stderr, "Stop Admin/MCP/maintenance database users first, then retry migration.")
+		return 1
+	}
 	if err := registry.MigratePath(ctx, dbPath); err != nil {
 		fmt.Fprintf(os.Stderr, "[ERROR] Registry migration failed: %v\n", err)
 		return 1
@@ -424,23 +426,11 @@ func cmdBackup(args []string) int {
 	return 0
 }
 
-func activeGatewayServices() []string {
-	if _, err := os.Stat("/run/systemd/system"); err != nil {
-		return nil
-	}
-	if _, err := exec.LookPath("systemctl"); err != nil {
-		return nil
-	}
-	var active []string
-	for _, svc := range core.RegistryQuiescenceServiceUnits() {
-		if err := exec.Command("systemctl", "is-active", "--quiet", svc).Run(); err == nil {
-			active = append(active, svc)
-		}
-	}
-	return active
+func cmdRestore(args []string) int {
+	return cmdRestoreWithQuiescence(args, core.RequireRegistryQuiescence)
 }
 
-func cmdRestore(args []string) int {
+func cmdRestoreWithQuiescence(args []string, requireQuiescence func(context.Context) error) int {
 	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
 	dbFlag := fs.String("db", "", "Path to SQLite database")
 	if err := fs.Parse(args); err != nil {
@@ -468,8 +458,8 @@ func cmdRestore(args []string) int {
 		fmt.Fprintf(os.Stderr, "[ERROR] Unsupported backup schema %d; supported schemas are %v\n", sourceInfo.SchemaVersion, registry.UpgradeFromSchemaVersions())
 		return 1
 	}
-	if active := activeGatewayServices(); len(active) > 0 {
-		fmt.Fprintf(os.Stderr, "[ERROR] Refusing restore while database users are active: %s\n", strings.Join(active, ", "))
+	if err := requireQuiescence(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "[ERROR] Refusing restore: %v\n", err)
 		fmt.Fprintln(os.Stderr, "Stop the listed Registry users/schedulers first, then retry restore.")
 		return 1
 	}
@@ -497,6 +487,11 @@ func cmdRestore(args []string) int {
 			return 1
 		}
 		fmt.Printf("[OK] Pre-restore rollback backup: %s\n", preRestore)
+		// A user/scheduler may have started while the snapshot was copied.
+		if err := requireQuiescence(ctx); err != nil {
+			fmt.Fprintf(os.Stderr, "[ERROR] Refusing restore after backup: %v\n", err)
+			return 1
+		}
 	} else if err != nil && !os.IsNotExist(err) {
 		fmt.Fprintf(os.Stderr, "[ERROR] Could not inspect target database: %v\n", err)
 		return 1

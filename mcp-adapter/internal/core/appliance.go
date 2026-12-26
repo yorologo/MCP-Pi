@@ -1325,12 +1325,16 @@ func getServiceStates(ctx context.Context, services []string) map[string]string 
 }
 
 func observeServiceStates(ctx context.Context, services []string) map[string]string {
-	args := append([]string{"show", "--no-pager", "--property=Id", "--property=ActiveState", "--property=LoadState", "--"}, services...)
-	output, ok := localObservationOutput(ctx, 5*time.Second, serviceObservationLimit, "systemctl", args...)
+	output, ok := queryServiceStates(ctx, services)
 	if !ok {
 		return unknownServiceStates(services)
 	}
 	return parseServiceStates(string(output), services)
+}
+
+func queryServiceStates(ctx context.Context, services []string) ([]byte, bool) {
+	args := append([]string{"show", "--no-pager", "--property=Id", "--property=ActiveState", "--property=LoadState", "--"}, services...)
+	return localObservationOutput(ctx, 5*time.Second, serviceObservationLimit, "systemctl", args...)
 }
 
 func unknownServiceStates(services []string) map[string]string {
@@ -1342,6 +1346,10 @@ func unknownServiceStates(services []string) map[string]string {
 }
 
 func parseServiceStates(output string, services []string) map[string]string {
+	return parseServiceStatesWithQuiescence(output, services, false)
+}
+
+func parseServiceStatesWithQuiescence(output string, services []string, quiescence bool) map[string]string {
 	states := unknownServiceStates(services)
 	seen := make(map[string]bool, len(services))
 	// Parse the three selected properties. Even a damaged record may name
@@ -1397,7 +1405,16 @@ func parseServiceStates(output string, services []string) map[string]string {
 			}
 			continue
 		}
-		if _, wanted := states[id]; !wanted || load != "loaded" {
+		if _, wanted := states[id]; !wanted {
+			continue
+		}
+		// For a destructive Registry operation, absence is safe only with an
+		// independently observed inactive state. Keep health display unchanged.
+		if quiescence && load == "not-found" && active == "inactive" {
+			states[id] = "inactive"
+			continue
+		}
+		if load != "loaded" && !(quiescence && load == "masked") {
 			continue
 		}
 		switch active {

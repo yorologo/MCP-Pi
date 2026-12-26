@@ -130,7 +130,7 @@ For an installer-managed update:
 
     sudo /home/mcp-gateway/mcp-gateway/install.sh --rollback
 
-Rollback first validates that the previous runtime, installer rollback metadata and required Registry snapshot are present. It then stops the control plane, proves runtime quiescence before mutation, restores the matching pre-install Registry snapshot without migration, restores previous runtime/system assets and service state, and requires Doctor before reporting `ROLLBACK_VERIFIED`.
+Rollback first validates that the previous runtime, installer rollback metadata and required Registry snapshot are present. It then stops the control plane, proves runtime quiescence before mutation, restores the matching pre-install Registry snapshot without migration, restores previous runtime/system assets and service state, and requires Doctor before reporting `ROLLBACK_VERIFIED`. Cleanup after a failed first installation also requires proven quiescence. If the manager cannot prove that the runtime stopped, the installer returns failure and preserves the candidate runtime, Registry and rollback metadata instead of deleting or restoring them while a service could remain active.
 
 If an update was interrupted while rollback metadata was being promoted, invoke the canonical installer again rather than reconstructing state manually; it recovers the last complete rollback set before proceeding.
 
@@ -150,7 +150,7 @@ Then:
 
     sudo -u mcp-gateway mcp-gateway restore <backup.db>
 
-Restore verifies the backup and preserves its schema exactly; it does not migrate. It also refuses to proceed while semantic Registry users/schedulers are still active.
+Restore verifies the backup and preserves its schema exactly; it does not migrate. On a systemd host, restore and migration require a complete bounded observation of all Registry users and schedulers, not merely a nonzero `is-active` result. Missing units must be observed inactive; query errors, malformed or partial states and transitions block mutation. Restore rechecks after its pre-restore backup before modifying the destination. Keep the appliance stopped throughout; an observation is not a lock against concurrent service starts.
 
 If the runtime needs a newer directly supported schema, migrate explicitly while the appliance remains stopped:
 
