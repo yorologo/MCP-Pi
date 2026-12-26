@@ -62,7 +62,7 @@ func (s *SSHTransport) probePrivilegedSSH(
 	if err != nil {
 		return "", false, "Configured privileged SSH user could not be verified"
 	}
-	if !result.OK() {
+	if !result.OK() || result.StdoutTruncated {
 		return "", false, "Configured privileged SSH user could not be verified"
 	}
 
@@ -91,10 +91,10 @@ func (s *SSHTransport) probeShizukuUID(
 	result, err := s.RunCommand(
 		ctx,
 		target,
-		`i=0; while [ "$i" -lt 3 ]; do i=$((i+1)); uid=$({ if command -v timeout >/dev/null 2>&1; then timeout -k 1s 1s rish -c 'id -u' 2>/dev/null; fi; } | tr -cd '0-9\n' | tail -n 1); if [ -n "$uid" ]; then printf '%s\n' "$uid"; break; fi; done`,
+		`i=0; while [ "$i" -lt 3 ]; do i=$((i+1)); if uid=$(timeout -k 1s 1s rish -c 'id -u' 2>/dev/null); then case "$uid" in 0|2000) printf '%s\n' "$uid"; break;; esac; fi; done`,
 		CommandOptions{Timeout: probeTimeout},
 	)
-	if err != nil || !result.OK() {
+	if err != nil || !result.OK() || result.StdoutTruncated {
 		return "", false, "Shizuku readiness probe did not complete"
 	}
 	uid := strings.TrimSpace(result.Stdout)
@@ -104,12 +104,7 @@ func (s *SSHTransport) probeShizukuUID(
 	case "2000":
 		return "android_shell", true, ""
 	default:
-		if uid != "" {
-			if _, err := strconv.Atoi(uid); err == nil {
-				return "elevated", true, ""
-			}
-		}
-		return "", false, "Shizuku returned no usable UID"
+		return "", false, "Shizuku did not verify UID 0 or 2000"
 	}
 }
 
@@ -121,7 +116,7 @@ func (s *SSHTransport) probeMagiskUID(ctx context.Context, target registry.Targe
 		probeTimeout = timeout
 	}
 	result, err := s.RunCommand(ctx, target, "if command -v timeout >/dev/null 2>&1; then timeout -k 1s 3s /debug_ramdisk/su -c '/system/bin/id -u' 2>/dev/null; else exit 1; fi", CommandOptions{Timeout: probeTimeout})
-	if err != nil || !result.OK() || strings.TrimSpace(result.Stdout) != "0" {
+	if err != nil || !result.OK() || result.StdoutTruncated || strings.TrimSpace(result.Stdout) != "0" {
 		return "", false, "Magisk did not grant non-interactive UID 0 to the SSH Termux identity"
 	}
 	return "root", true, ""
@@ -186,17 +181,23 @@ func (s *SSHTransport) applyPrivilegeBackendVerification(
 	}
 }
 
+// Keep the Windows probe shared and short enough for OpenSSH's possible
+// cmd.exe command-line boundary. An absent boot observation is optional;
+// an absent effective Administrator observation is not.
+const windowsBootProbe = "$boot='';if($includeBoot){try{$ticks=(Get-CimInstance Win32_OperatingSystem -Property LastBootUpTime -ErrorAction Stop).LastBootUpTime.ToFileTimeUtc();if($ticks -gt 0){$boot='windows:'+$ticks}}catch{}};"
+const windowsAdminProbe = "$isAdmin=$null;try{$principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent());$isAdmin=$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)}catch{exit 1};if($isAdmin -isnot [bool]){exit 1};"
+
 func windowsPrivilegeProbeScript(include string) string {
 	return "$ErrorActionPreference='SilentlyContinue';$includeBoot=" + include + ";" +
 		"function B64([string]$v){if([string]::IsNullOrEmpty($v)){return ''};[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($v))};" +
-		"$boot='';if($includeBoot -eq 1){try{$os=Get-CimInstance -ClassName Win32_OperatingSystem -Property LastBootUpTime;$boot='windows:'+($os.LastBootUpTime.ToFileTimeUtc())}catch{}};" +
-		"$user=[Environment]::UserName;$isAdmin=$false;try{$id=[Security.Principal.WindowsIdentity]::GetCurrent();$principal=New-Object Security.Principal.WindowsPrincipal($id);$isAdmin=$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)}catch{};" +
+		windowsBootProbe +
+		"$user=[Environment]::UserName;" + windowsAdminProbe +
 		"$hasSudo=[bool](Get-Command sudo.exe -ErrorAction SilentlyContinue);$current='standard';$maximum='standard';$backend='';$ready=0;$reason='';$shellElevate=0;$independent='';" +
 		"if($isAdmin){$current='administrator';$maximum='administrator';$backend='direct';$ready=1}elseif($hasSudo){$maximum='administrator';$backend='windows-sudo';$reason='Windows sudo is present but no verified non-interactive MCP-Pi elevation backend is configured'};" +
 		"Write-Output 'probe_status=ok';Write-Output ('boot_id_b64='+(B64 $boot));Write-Output ('identity_user_b64='+(B64 $user));Write-Output 'uid=';Write-Output 'euid=';" +
 		"Write-Output ('current_level='+$current);Write-Output ('maximum_level='+$maximum);Write-Output ('backend='+$backend);Write-Output ('backend_ready='+$ready);Write-Output ('backend_reason_b64='+(B64 $reason));" +
 		"Write-Output ('transport_already_elevated='+([int]$isAdmin));Write-Output ('shell_can_elevate='+$shellElevate);Write-Output ('independent_elevator='+$independent);" +
-		"Write-Output ('feature_sudo='+([int]$hasSudo));Write-Output 'feature_termux=0';Write-Output 'feature_shizuku=0'"
+		"Write-Output ('feature_sudo='+([int]$hasSudo));Write-Output 'feature_termux=0';Write-Output 'feature_shizuku=0';Write-Output 'feature_magisk=0';Write-Output 'probe_complete=1'"
 }
 
 func (s *SSHTransport) ProbePrivilege(
@@ -228,7 +229,7 @@ func (s *SSHTransport) ProbePrivilege(
 			"printf 'probe_status=ok\\n'; printf 'boot_id_b64=%s\\n' \"$(b64 \"$boot\")\"; printf 'identity_user_b64=%s\\n' \"$(b64 \"$user\")\"; " +
 			"printf 'uid=%s\\neuid=%s\\ncurrent_level=%s\\nmaximum_level=%s\\nbackend=%s\\nbackend_ready=%s\\n' \"$uid\" \"$euid\" \"$current\" \"$maximum\" \"$backend\" \"$ready\"; " +
 			"printf 'backend_reason_b64=%s\\n' \"$(b64 \"$reason\")\"; printf 'transport_already_elevated=%s\\nshell_can_elevate=%s\\nindependent_elevator=%s\\n' \"$([ \"$current\" = root ] && printf 1 || printf 0)\" \"$shell_elevate\" \"$independent\"; " +
-			"printf 'feature_sudo=%s\\nfeature_termux=%s\\nfeature_shizuku=%s\\nfeature_magisk=%s\\n' \"$has_sudo\" \"$termux\" \"$has_rish\" \"$has_magisk\""
+			"printf 'feature_sudo=%s\\nfeature_termux=%s\\nfeature_shizuku=%s\\nfeature_magisk=%s\\nprobe_complete=1\\n' \"$has_sudo\" \"$termux\" \"$has_rish\" \"$has_magisk\""
 	}
 
 	result, err := s.RunCommand(ctx, target, command, CommandOptions{Timeout: timeout})
@@ -242,19 +243,19 @@ func (s *SSHTransport) ProbePrivilege(
 		}, nil
 	}
 
-	kv := parseKVLines(result.Stdout)
-	if kv["probe_status"] != "ok" {
+	kv, verified := verifiedFactsFrame(result, isWindowsTarget(target))
+	if !verified {
 		return map[string]any{
 			"probe_status": "unavailable",
-			"reason":       "privilege probe returned an invalid response",
+			"reason":       "privilege probe returned incomplete or inconsistent identity evidence",
 		}, nil
 	}
 
 	identity := map[string]any{"user": factsString(kv, "identity_user_b64")}
-	if uid, err := strconv.Atoi(kv["uid"]); err == nil {
+	if uid, ok := probeUID(kv["uid"]); ok {
 		identity["uid"] = uid
 	}
-	if euid, err := strconv.Atoi(kv["euid"]); err == nil {
+	if euid, ok := probeUID(kv["euid"]); ok {
 		identity["euid"] = euid
 	}
 
@@ -295,8 +296,8 @@ func windowsFactsProbeScript(include string) string {
 		"function B64([string]$v){if([string]::IsNullOrEmpty($v)){return ''};[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($v))};" +
 		"$os='windows';$arch=$env:PROCESSOR_ARCHITECTURE;$shell=$env:COMSPEC;$environment='native';" +
 		"$ram='';try{$cs=Get-CimInstance -ClassName Win32_ComputerSystem -Property TotalPhysicalMemory;$ram=[int64]($cs.TotalPhysicalMemory/1MB)}catch{};" +
-		"$boot='';if($includeBoot -eq 1){try{$osinfo=Get-CimInstance -ClassName Win32_OperatingSystem -Property LastBootUpTime;$boot='windows:'+($osinfo.LastBootUpTime.ToFileTimeUtc())}catch{}};" +
-		"$user=[Environment]::UserName;$home=$HOME;$profile=$env:USERPROFILE;$isAdmin=$false;try{$id=[Security.Principal.WindowsIdentity]::GetCurrent();$principal=New-Object Security.Principal.WindowsPrincipal($id);$isAdmin=$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)}catch{};" +
+		windowsBootProbe +
+		"$user=[Environment]::UserName;$home=$HOME;$profile=$env:USERPROFILE;" + windowsAdminProbe +
 		"$hasSudo=[bool](Get-Command sudo.exe -ErrorAction SilentlyContinue);$current='standard';$maximum='standard';$backend='';$ready=0;$reason='';$shellElevate=0;$independent='';" +
 		"if($isAdmin){$current='administrator';$maximum='administrator';$backend='direct';$ready=1}elseif($hasSudo){$maximum='administrator';$backend='windows-sudo';$reason='Windows sudo is present but no verified non-interactive MCP-Pi elevation backend is configured'};" +
 		"$pm=@();foreach($n in @('winget','choco')){if(Get-Command $n -ErrorAction SilentlyContinue){$pm+=$n}};" +
@@ -305,8 +306,8 @@ func windowsFactsProbeScript(include string) string {
 		"Write-Output ('ram_mb='+$ram);Write-Output ('boot_id_b64='+(B64 $boot));Write-Output ('identity_user_b64='+(B64 $user));Write-Output ('identity_home_b64='+(B64 $home));Write-Output ('identity_profile_b64='+(B64 $profile));Write-Output 'uid=';Write-Output 'euid=';" +
 		"Write-Output ('current_level='+$current);Write-Output ('maximum_level='+$maximum);Write-Output ('backend='+$backend);Write-Output ('backend_ready='+$ready);Write-Output ('backend_reason_b64='+(B64 $reason));" +
 		"Write-Output ('transport_already_elevated='+([int]$isAdmin));Write-Output ('shell_can_elevate='+$shellElevate);Write-Output ('independent_elevator='+$independent);" +
-		"Write-Output ('feature_sudo='+([int]$hasSudo));Write-Output 'feature_termux=0';Write-Output 'feature_shizuku=0';Write-Output 'service_manager=windows-service-control';" +
-		"Write-Output ('package_managers='+($pm -join ','));foreach($n in $runtimes.Keys){Write-Output ('runtime_'+$n+'_b64='+(B64 $runtimes[$n]))};Write-Output 'os_release_id_b64=';Write-Output 'os_release_version_b64='"
+		"Write-Output ('feature_sudo='+([int]$hasSudo));Write-Output 'feature_termux=0';Write-Output 'feature_shizuku=0';Write-Output 'feature_magisk=0';Write-Output 'service_manager=windows-service-control';" +
+		"Write-Output ('package_managers='+($pm -join ','));foreach($n in $runtimes.Keys){Write-Output ('runtime_'+$n+'_b64='+(B64 $runtimes[$n]))};Write-Output 'os_release_id_b64=';Write-Output 'os_release_version_b64=';Write-Output 'probe_complete=1'"
 }
 
 func (s *SSHTransport) ProbeFacts(
@@ -343,7 +344,7 @@ func (s *SSHTransport) ProbeFacts(
 			`pm=''; for n in pkg apt apt-get dnf yum pacman apk brew; do if command -v "$n" >/dev/null 2>&1; then [ -z "$pm" ] && pm=$n || pm="$pm,$n"; fi; done; ` +
 			`nodep=$(command -v node 2>/dev/null || true); gop=$(command -v go 2>/dev/null || true); gitp=$(command -v git 2>/dev/null || true); ` +
 			`osid=''; osver=''; if [ -r /etc/os-release ]; then osid=$(sed -n 's/^ID=//p' /etc/os-release | head -n1 | tr -d '"'); osver=$(sed -n 's/^VERSION_ID=//p' /etc/os-release | head -n1 | tr -d '"'); fi; ` +
-			`printf 'probe_status=ok\nos_b64=%s\narch_b64=%s\nshell_b64=%s\nenvironment=%s\nram_mb=%s\nboot_id_b64=%s\nidentity_user_b64=%s\nuid=%s\neuid=%s\ncurrent_level=%s\nmaximum_level=%s\nbackend=%s\nbackend_ready=%s\nbackend_reason_b64=%s\ntransport_already_elevated=%s\nshell_can_elevate=%s\nindependent_elevator=%s\nfeature_sudo=%s\nfeature_termux=%s\nfeature_shizuku=%s\nfeature_magisk=%s\nservice_manager=%s\npackage_managers=%s\nruntime_node_b64=%s\nruntime_go_b64=%s\nruntime_git_b64=%s\nos_release_id_b64=%s\nos_release_version_b64=%s\n' ` +
+			`printf 'probe_status=ok\nos_b64=%s\narch_b64=%s\nshell_b64=%s\nenvironment=%s\nram_mb=%s\nboot_id_b64=%s\nidentity_user_b64=%s\nuid=%s\neuid=%s\ncurrent_level=%s\nmaximum_level=%s\nbackend=%s\nbackend_ready=%s\nbackend_reason_b64=%s\ntransport_already_elevated=%s\nshell_can_elevate=%s\nindependent_elevator=%s\nfeature_sudo=%s\nfeature_termux=%s\nfeature_shizuku=%s\nfeature_magisk=%s\nservice_manager=%s\npackage_managers=%s\nruntime_node_b64=%s\nruntime_go_b64=%s\nruntime_git_b64=%s\nos_release_id_b64=%s\nos_release_version_b64=%s\nprobe_complete=1\n' ` +
 			`"$(b64 "$os")" "$(b64 "$arch")" "$(b64 "$shell")" "$environment" "$ram" "$(b64 "$boot")" "$(b64 "$user")" "$uid" "$euid" "$current" "$maximum" "$backend" "$ready" "$(b64 "$reason")" ` +
 			`"$([ "$current" = root ] && printf 1 || printf 0)" "$shell_elevate" "$independent" "$has_sudo" "$termux" "$has_rish" "$has_magisk" "$service" "$pm" "$(b64 "$nodep")" "$(b64 "$gop")" "$(b64 "$gitp")" "$(b64 "$osid")" "$(b64 "$osver")"`
 	}
@@ -359,11 +360,11 @@ func (s *SSHTransport) ProbeFacts(
 		}, nil
 	}
 
-	kv := parseKVLines(result.Stdout)
-	if kv["probe_status"] != "ok" {
+	kv, verified := verifiedFactsFrame(result, isWindowsTarget(target))
+	if !verified {
 		return map[string]any{
 			"probe_status": "unavailable",
-			"reason":       "facts probe returned an invalid response",
+			"reason":       "facts probe returned incomplete or inconsistent identity evidence",
 		}, nil
 	}
 
@@ -374,10 +375,10 @@ func (s *SSHTransport) ProbeFacts(
 	if profile := factsString(kv, "identity_profile_b64"); profile != "" {
 		identity["profile"] = profile
 	}
-	if uid, err := strconv.Atoi(kv["uid"]); err == nil {
+	if uid, ok := probeUID(kv["uid"]); ok {
 		identity["uid"] = uid
 	}
-	if euid, err := strconv.Atoi(kv["euid"]); err == nil {
+	if euid, ok := probeUID(kv["euid"]); ok {
 		identity["euid"] = euid
 	}
 
