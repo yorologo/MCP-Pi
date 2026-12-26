@@ -35,8 +35,9 @@ func (c *Core) WriteFile(
 	req writeRequest,
 ) (response Response) {
 	started := time.Now()
+	dispatched := false
 	defer func() {
-		if response.OK || response.Error == nil {
+		if dispatched || response.OK || response.Error == nil {
 			return
 		}
 		c.auditMutationBestEffort(
@@ -214,20 +215,32 @@ func (c *Core) WriteFile(
 		}
 		backupPath = path
 	}
+	auditID := lifecycleRequestID(requestID)
 	if err := c.auditMutationRequired(
-		ctx, actor, requestID, "WRITE_ATTEMPT", targetID, projectID,
-		map[string]any{"path": req.Path, "create": req.Create},
+		ctx, actor, auditID, "WRITE_ATTEMPT", targetID, projectID,
+		map[string]any{"path": req.Path, "create": req.Create, "backup_path": backupPath},
 		durationMS(started),
 	); err != nil {
 		return errorResponse("write_file", "AUDIT_UNAVAILABLE", "Audit sink is unavailable for a critical operation", requestID, targetID, projectID, started)
 	}
 
+	dispatched = true
+	recovery := map[string]any{"path": req.Path, "backup_path": backupPath}
+	defer func() {
+		c.finishContentMutationAudit(ctx, actor, auditID, "WRITE", targetID, projectID, recovery, int64(len(content)), &response, started)
+	}()
+
 	written, err := transport.WriteFileAtomic(
 		ctx, target, safe.DestinationPath, content, req.Create,
 		req.ExpectedSHA256, maxWriteBytes, 20*time.Second,
 	)
+	if err == nil {
+		err = remote.VerifyAtomicWriteResult(written, req.Create, req.ExpectedSHA256, proposedSHA, len(content))
+	}
 	if err != nil {
-		return corePolicyError("write_file", err, requestID, targetID, projectID, started)
+		response = corePolicyError("write_file", err, requestID, targetID, projectID, started)
+		response.Result = recovery
+		return response
 	}
 	result := map[string]any{
 		"path":          req.Path,
@@ -240,17 +253,13 @@ func (c *Core) WriteFile(
 		"atomic":        written.Atomic,
 	}
 	response = successResponse("write_file", result, requestID, targetID, projectID, started)
-	c.auditMutationBestEffort(
-		ctx, actor, requestID, "WRITE", targetID, projectID,
-		true, "", int64(len(content)), result, response.DurationMS,
-	)
 	return response
 }
 
 func (c *Core) AppendFile(
 	ctx context.Context,
 	requestID, actor, targetID, projectID, relativePath, contentText string,
-) Response {
+) (response Response) {
 	started := time.Now()
 	target, project, transport, blocked := c.mutationContext(
 		ctx, "append_file", requestID, targetID, projectID, false, started,
@@ -294,23 +303,32 @@ func (c *Core) AppendFile(
 		return corePolicyError("append_file", err, requestID, targetID, projectID, started)
 	}
 
+	auditID := lifecycleRequestID(requestID)
 	if err := c.auditMutationRequired(
-		ctx, actor, requestID, "APPEND_FILE_ATTEMPT", targetID, projectID,
+		ctx, actor, auditID, "APPEND_FILE_ATTEMPT", targetID, projectID,
 		map[string]any{"path": normPath, "bytes": len(content)}, durationMS(started),
 	); err != nil {
 		return errorResponse("append_file", "AUDIT_UNAVAILABLE", "Audit sink is unavailable for a critical operation", requestID, targetID, projectID, started)
 	}
+	recovery := map[string]any{"path": normPath}
+	defer func() {
+		c.finishContentMutationAudit(ctx, actor, auditID, "APPEND_FILE", targetID, projectID, recovery, int64(len(content)), &response, started)
+	}()
 	newSHA, err := transport.AppendFile(ctx, target, destCanonical, content, maxWriteBytes, 15*time.Second)
+	if err == nil && !remote.ValidSHA256Digest(newSHA) {
+		err = remote.NewError("SSH_FAILED", "Remote append returned invalid evidence; verify current state before repeating", 0)
+	}
 	if err != nil {
-		return corePolicyError("append_file", err, requestID, targetID, projectID, started)
+		response = corePolicyError("append_file", err, requestID, targetID, projectID, started)
+		response.Result = recovery
+		return response
 	}
 	result := map[string]any{
 		"path":           normPath,
 		"bytes_appended": len(content),
 		"new_sha256":     newSHA,
 	}
-	response := successResponse("append_file", result, requestID, targetID, projectID, started)
-	c.auditMutationBestEffort(ctx, actor, requestID, "APPEND_FILE", targetID, projectID, true, "", 0, map[string]any{"path": normPath, "bytes": len(content)}, response.DurationMS)
+	response = successResponse("append_file", result, requestID, targetID, projectID, started)
 	return response
 }
 
@@ -619,6 +637,38 @@ func (c *Core) auditMutationRequired(
 	return nil
 }
 
+// After the intent is durable, neither cancellation nor an uncertain receipt
+// may be represented as a pre-dispatch denial. Only local audit is detached.
+func (c *Core) finishContentMutationAudit(ctx context.Context, actor, auditID, action, targetID, projectID string, recovery map[string]any, transferred int64, response *Response, started time.Time) {
+	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	detail := cloneDetail(recovery)
+	code := ""
+	if response.OK {
+		if result, ok := response.Result.(map[string]any); ok {
+			detail = cloneDetail(result)
+		}
+	} else {
+		transferred = 0
+		detail["operation_state"] = "unknown"
+		code = "INTERNAL_ERROR"
+		if response.Error != nil {
+			code = response.Error.Code
+		}
+	}
+	if err := c.recordMutationOutcome(auditCtx, actor, auditID, action, targetID, projectID, response.OK, code, transferred, detail, durationMS(started)); err != nil {
+		result := cloneDetail(recovery)
+		if prior, ok := response.Result.(map[string]any); ok {
+			result = cloneDetail(prior)
+		}
+		if code != "" {
+			result["operation_error_code"] = code
+		}
+		*response = errorResponseWithResult(response.Tool, "AUDIT_UNAVAILABLE", "Content mutation outcome audit could not be persisted; verify current state before repeating", result, response.RequestID, targetID, projectID, started)
+	}
+	response.DurationMS = durationMS(started)
+}
+
 func (c *Core) auditMutationBestEffort(
 	ctx context.Context,
 	actor, requestID, action, targetID, projectID string,
@@ -628,13 +678,25 @@ func (c *Core) auditMutationBestEffort(
 	detail map[string]any,
 	duration int64,
 ) {
+	_ = c.recordMutationOutcome(ctx, actor, requestID, action, targetID, projectID, success, errorCode, bytesTransferred, detail, duration)
+}
+
+func (c *Core) recordMutationOutcome(
+	ctx context.Context,
+	actor, requestID, action, targetID, projectID string,
+	success bool,
+	errorCode string,
+	bytesTransferred int64,
+	detail map[string]any,
+	duration int64,
+) error {
 	if requestID != "" {
 		detail = cloneDetail(detail)
 		detail["request_id"] = requestID
 	}
 	raw, err := json.Marshal(detail)
 	if err != nil {
-		return
+		return err
 	}
 	target := targetID
 	project := projectID
@@ -648,7 +710,7 @@ func (c *Core) auditMutationBestEffort(
 		value := bytesTransferred
 		bytes = &value
 	}
-	_ = c.store.RecordActivity(ctx, registry.Activity{
+	return c.store.RecordActivity(ctx, registry.Activity{
 		Actor:            nonEmpty(actor, "mcp-local"),
 		Action:           action,
 		TargetID:         &target,

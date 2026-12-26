@@ -2,6 +2,7 @@ package remote
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -314,6 +315,98 @@ func (s *SSHTransport) ResolveSafeDestination(
 	}, nil
 }
 
+// Read the digest from stdin so filenames never affect sha256sum's framing.
+// Do not use a pipeline: a successful formatter cannot attest to a failed hash.
+const posixMutationHash = `hash_file(){ h=$(sha256sum < "$1") || return 1; h=${h%% *}; [ "${#h}" -eq 64 ] || return 1; case "$h" in *[!0-9a-f]*) return 1;; esac; printf '%s' "$h"; }; `
+
+func ValidSHA256Digest(value string) bool {
+	if len(value) != 64 || value != strings.ToLower(value) {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
+func invalidMutationReceipt() error {
+	return NewError("SSH_FAILED", "Remote content mutation returned incomplete or inconsistent evidence; verify current state before repeating", 0)
+}
+
+// VerifyAtomicWriteResult also protects the Core boundary when a different
+// transport implementation supplies a result.
+func VerifyAtomicWriteResult(written AtomicWriteResult, create bool, expectedSHA, proposedSHA string, size int) error {
+	if !written.Atomic || written.Created != create || written.BytesWritten != size ||
+		!ValidSHA256Digest(written.NewSHA256) || written.NewSHA256 != proposedSHA {
+		return invalidMutationReceipt()
+	}
+	if create {
+		if written.OldSHA256 != nil {
+			return invalidMutationReceipt()
+		}
+	} else if written.OldSHA256 == nil || !ValidSHA256Digest(*written.OldSHA256) ||
+		*written.OldSHA256 != strings.ToLower(strings.TrimSpace(expectedSHA)) {
+		return invalidMutationReceipt()
+	}
+	return nil
+}
+
+func parseAtomicWriteReceipt(result CommandResult, create bool, expectedSHA, proposedSHA string, size int) (AtomicWriteResult, error) {
+	if result.StdoutTruncated {
+		return AtomicWriteResult{}, invalidMutationReceipt()
+	}
+	// Both producers emit these three fields in this order, each terminated.
+	parts := strings.Split(result.Stdout, "\n")
+	if len(parts) != 4 || parts[3] != "" {
+		return AtomicWriteResult{}, invalidMutationReceipt()
+	}
+	for i := 0; i < 3; i++ {
+		parts[i] = strings.TrimSuffix(parts[i], "\r")
+	}
+	old, hasOld := strings.CutPrefix(parts[0], "old_sha256=")
+	newSHA, hasNew := strings.CutPrefix(parts[1], "new_sha256=")
+	count, hasCount := strings.CutPrefix(parts[2], "bytes=")
+	n, validSize := parseMetadataInteger(count)
+	if !hasOld || !hasNew || !hasCount || !validSize || n != int64(size) {
+		return AtomicWriteResult{}, invalidMutationReceipt()
+	}
+	written := AtomicWriteResult{Created: create, NewSHA256: newSHA, BytesWritten: size, Atomic: true}
+	if old != "" {
+		written.OldSHA256 = &old
+	}
+	if err := VerifyAtomicWriteResult(written, create, expectedSHA, proposedSHA, size); err != nil {
+		return AtomicWriteResult{}, err
+	}
+	return written, nil
+}
+
+func parseAppendReceipt(result CommandResult) (string, error) {
+	line, rest, complete := strings.Cut(result.Stdout, "\n")
+	sha := strings.TrimSuffix(line, "\r")
+	if result.StdoutTruncated || !complete || rest != "" || !ValidSHA256Digest(sha) {
+		return "", invalidMutationReceipt()
+	}
+	return sha, nil
+}
+
+func windowsAtomicWriteScript(destPath, createFlag, expectedSHA256, proposedSHA string, size, maxWriteBytes int) string {
+	return "$ErrorActionPreference='Stop';$dest=" + powerShellQuote(destPath) + ";$create=" + createFlag + ";$expected=" + powerShellQuote(expectedSHA256) + ";$proposed=" + powerShellQuote(proposedSHA) + ";$size=" + strconv.Itoa(size) + ";" +
+		"$parent=Split-Path -Parent $dest;if(-not (Test-Path -LiteralPath $parent)){Write-Output 'MCPERR|NOT_FOUND|Parent directory does not exist';exit 13};" +
+		"$pi=Get-Item -LiteralPath $parent -Force;if(-not $pi.PSIsContainer){Write-Output 'MCPERR|INVALID_PATH|Parent is not a directory';exit 14};" +
+		"if(($pi.Attributes -band [IO.FileAttributes]::ReparsePoint)-ne 0){Write-Output 'MCPERR|SYMLINK_WRITE_DENIED|Parent is a reparse point';exit 15};" +
+		"$exists=Test-Path -LiteralPath $dest;$old='';" +
+		"if($exists){$di=Get-Item -LiteralPath $dest -Force;if(($di.Attributes -band [IO.FileAttributes]::ReparsePoint)-ne 0){Write-Output 'MCPERR|SYMLINK_WRITE_DENIED|Destination is a reparse point';exit 16};" +
+		"if($di.PSIsContainer){Write-Output 'MCPERR|INVALID_PATH|Destination is a directory';exit 19};$old=(Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant()};" +
+		"if($create -eq 1 -and $exists){Write-Output 'MCPERR|FILE_ALREADY_EXISTS|File already exists';exit 17};" +
+		"if($create -eq 0 -and -not $exists){Write-Output 'MCPERR|NOT_FOUND|File not found';exit 18};" +
+		"if($create -eq 0 -and [string]::IsNullOrWhiteSpace($expected)){Write-Output 'MCPERR|WRITE_CONFLICT|Expected SHA256 is required';exit 20};" +
+		"if($create -eq 0 -and $old -ne $expected){Write-Output ('MCPERR|WRITE_CONFLICT|Hash mismatch: found '+$old);exit 21};" +
+		"$ms=New-Object IO.MemoryStream;[Console]::OpenStandardInput().CopyTo($ms);$bytes=$ms.ToArray();" +
+		"if($bytes.Length -gt " + strconv.Itoa(maxWriteBytes) + "){Write-Output 'MCPERR|FILE_TOO_LARGE|Content exceeds configured limit';exit 22};if($bytes.Length -ne $size){exit 24};" +
+		"$tmp=Join-Path $parent ('.mcp-gateway.'+[Guid]::NewGuid().ToString('N')+'.tmp');" +
+		"try{[IO.File]::WriteAllBytes($tmp,$bytes);$new=(Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant();if($new -ne $proposed){exit 24};" +
+		"if($create -eq 1){[IO.File]::Move($tmp,$dest)}else{$now=(Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant();if($now -ne $expected){Write-Output ('MCPERR|WRITE_CONFLICT|File changed during write: found '+$now);exit 23};[IO.File]::Replace($tmp,$dest,$null)};" +
+		"Write-Output ('old_sha256='+$old);Write-Output ('new_sha256='+$new);Write-Output ('bytes='+$bytes.Length)}finally{if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}}"
+}
+
 func (s *SSHTransport) WriteFileAtomic(
 	ctx context.Context,
 	target registry.Target,
@@ -334,45 +427,29 @@ func (s *SSHTransport) WriteFileAtomic(
 		return AtomicWriteResult{}, NewError("INVALID_ENCODING", "Content must be valid UTF-8 without NUL bytes", -1)
 	}
 	expectedSHA256 = strings.ToLower(strings.TrimSpace(expectedSHA256))
+	proposedSHA := fmt.Sprintf("%x", sha256.Sum256(content))
 	createFlag := "0"
 	if create {
 		createFlag = "1"
 	}
 	var command string
 	if isWindowsTarget(target) {
-		script := "$ErrorActionPreference='Stop';$dest=" + powerShellQuote(destPath) + ";$create=" + createFlag + ";$expected=" + powerShellQuote(expectedSHA256) + ";" +
-			"$parent=Split-Path -Parent $dest;if(-not (Test-Path -LiteralPath $parent)){Write-Output 'MCPERR|NOT_FOUND|Parent directory does not exist';exit 13};" +
-			"$pi=Get-Item -LiteralPath $parent -Force;if(-not $pi.PSIsContainer){Write-Output 'MCPERR|INVALID_PATH|Parent is not a directory';exit 14};" +
-			"if(($pi.Attributes -band [IO.FileAttributes]::ReparsePoint)-ne 0){Write-Output 'MCPERR|SYMLINK_WRITE_DENIED|Parent is a reparse point';exit 15};" +
-			"$exists=Test-Path -LiteralPath $dest;$old='';" +
-			"if($exists){$di=Get-Item -LiteralPath $dest -Force;if(($di.Attributes -band [IO.FileAttributes]::ReparsePoint)-ne 0){Write-Output 'MCPERR|SYMLINK_WRITE_DENIED|Destination is a reparse point';exit 16};" +
-			"if($di.PSIsContainer){Write-Output 'MCPERR|INVALID_PATH|Destination is a directory';exit 19};$old=(Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant()};" +
-			"if($create -eq 1 -and $exists){Write-Output 'MCPERR|FILE_ALREADY_EXISTS|File already exists';exit 17};" +
-			"if($create -eq 0 -and -not $exists){Write-Output 'MCPERR|NOT_FOUND|File not found';exit 18};" +
-			"if($create -eq 0 -and [string]::IsNullOrWhiteSpace($expected)){Write-Output 'MCPERR|WRITE_CONFLICT|Expected SHA256 is required';exit 20};" +
-			"if($create -eq 0 -and $old -ne $expected){Write-Output ('MCPERR|WRITE_CONFLICT|Hash mismatch: found '+$old);exit 21};" +
-			"$ms=New-Object IO.MemoryStream;[Console]::OpenStandardInput().CopyTo($ms);$bytes=$ms.ToArray();" +
-			"if($bytes.Length -gt " + strconv.Itoa(maxWriteBytes) + "){Write-Output 'MCPERR|FILE_TOO_LARGE|Content exceeds configured limit';exit 22};" +
-			"$tmp=Join-Path $parent ('.mcp-gateway.'+[Guid]::NewGuid().ToString('N')+'.tmp');" +
-			"try{[IO.File]::WriteAllBytes($tmp,$bytes);$new=(Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant();" +
-			"if($create -eq 1){[IO.File]::Move($tmp,$dest)}else{$now=(Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant();if($now -ne $expected){Write-Output ('MCPERR|WRITE_CONFLICT|File changed during write: found '+$now);exit 23};[IO.File]::Replace($tmp,$dest,$null)};" +
-			"Write-Output ('old_sha256='+$old);Write-Output ('new_sha256='+$new);Write-Output ('bytes='+$bytes.Length)}finally{if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}}"
-		command = buildPowerShellCommand(script)
+		command = buildPowerShellCommand(windowsAtomicWriteScript(destPath, createFlag, expectedSHA256, proposedSHA, len(content), maxWriteBytes))
 	} else {
-		command = "dest=" + shellQuote(destPath) + "; create=" + createFlag + "; expected=" + shellQuote(expectedSHA256) + "; max=" + strconv.Itoa(maxWriteBytes) + `; ` +
+		command = "dest=" + shellQuote(destPath) + "; create=" + createFlag + "; expected=" + shellQuote(expectedSHA256) + "; max=" + strconv.Itoa(maxWriteBytes) + "; proposed=" + shellQuote(proposedSHA) + "; size=" + strconv.Itoa(len(content)) + `; ` + posixMutationHash +
 			`parent=$(dirname -- "$dest"); [ -d "$parent" ] || { printf 'MCPERR|NOT_FOUND|Parent directory does not exist\n'; exit 13; }; ` +
 			`[ ! -L "$parent" ] || { printf 'MCPERR|SYMLINK_WRITE_DENIED|Parent is a symlink\n'; exit 15; }; ` +
 			`exists=0; old=''; if [ -L "$dest" ]; then printf 'MCPERR|SYMLINK_WRITE_DENIED|Destination is a symlink\n'; exit 16; elif [ -e "$dest" ]; then exists=1; ` +
-			`[ -f "$dest" ] || { printf 'MCPERR|INVALID_PATH|Destination is not a regular file\n'; exit 19; }; old=$(sha256sum -- "$dest" | awk '{print $1}') || exit 24; fi; ` +
+			`[ -f "$dest" ] || { printf 'MCPERR|INVALID_PATH|Destination is not a regular file\n'; exit 19; }; old=$(hash_file "$dest") || exit 24; fi; ` +
 			`if [ "$create" -eq 1 ] && [ "$exists" -eq 1 ]; then printf 'MCPERR|FILE_ALREADY_EXISTS|File already exists\n'; exit 17; fi; ` +
 			`if [ "$create" -eq 0 ] && [ "$exists" -eq 0 ]; then printf 'MCPERR|NOT_FOUND|File not found\n'; exit 18; fi; ` +
 			`if [ "$create" -eq 0 ] && [ -z "$expected" ]; then printf 'MCPERR|WRITE_CONFLICT|Expected SHA256 is required\n'; exit 20; fi; ` +
 			`if [ "$create" -eq 0 ] && [ "$old" != "$expected" ]; then printf 'MCPERR|WRITE_CONFLICT|Hash mismatch: found %s\n' "$old"; exit 21; fi; ` +
 			`tmp=$(mktemp "$parent/.mcp-gateway.XXXXXX") || exit 24; trap 'rm -f -- "$tmp"' EXIT HUP INT TERM; cat > "$tmp" || exit 24; ` +
 			`bytes=$(wc -c < "$tmp") || exit 24; if [ "$bytes" -gt "$max" ]; then printf 'MCPERR|FILE_TOO_LARGE|Content exceeds configured limit\n'; exit 22; fi; ` +
-			`new=$(sha256sum -- "$tmp" | awk '{print $1}') || exit 24; ` +
+			`[ "$bytes" -eq "$size" ] || exit 24; new=$(hash_file "$tmp") || exit 24; [ "$new" = "$proposed" ] || exit 24; ` +
 			`if [ "$create" -eq 1 ]; then chmod 600 "$tmp" || exit 24; mv -n -- "$tmp" "$dest" || { printf 'MCPERR|WRITE_FAILED|Atomic create rename failed\n'; exit 24; }; [ ! -e "$tmp" ] || { printf 'MCPERR|FILE_ALREADY_EXISTS|File appeared during create\n'; exit 17; }; ` +
-			`else now=$(sha256sum -- "$dest" | awk '{print $1}') || exit 24; [ "$now" = "$expected" ] || { printf 'MCPERR|WRITE_CONFLICT|File changed during write: found %s\n' "$now"; exit 23; }; ` +
+			`else now=$(hash_file "$dest") || exit 24; [ "$now" = "$expected" ] || { printf 'MCPERR|WRITE_CONFLICT|File changed during write: found %s\n' "$now"; exit 23; }; ` +
 			`chmod --reference="$dest" "$tmp" 2>/dev/null || chmod 600 "$tmp" || exit 24; mv -f -- "$tmp" "$dest" || exit 24; fi; ` +
 			`trap - EXIT HUP INT TERM; printf 'old_sha256=%s\nnew_sha256=%s\nbytes=%s\n' "$old" "$new" "$bytes"`
 	}
@@ -383,26 +460,16 @@ func (s *SSHTransport) WriteFileAtomic(
 	if !result.OK() {
 		return AtomicWriteResult{}, structuredRemoteError(result, "Atomic write failed")
 	}
-	kv := parseKVLines(result.Stdout)
-	newSHA := strings.TrimSpace(kv["new_sha256"])
-	if len(newSHA) != 64 {
-		return AtomicWriteResult{}, NewError("SSH_FAILED", "Atomic write returned invalid SHA256", 0)
-	}
-	bytesWritten, err := strconv.Atoi(strings.TrimSpace(kv["bytes"]))
-	if err != nil {
-		return AtomicWriteResult{}, NewError("SSH_FAILED", "Atomic write returned invalid byte count", 0)
-	}
-	var old *string
-	if v := strings.TrimSpace(kv["old_sha256"]); v != "" {
-		old = &v
-	}
-	return AtomicWriteResult{
-		Created:      create,
-		OldSHA256:    old,
-		NewSHA256:    newSHA,
-		BytesWritten: bytesWritten,
-		Atomic:       true,
-	}, nil
+	return parseAtomicWriteReceipt(result, create, expectedSHA256, proposedSHA, len(content))
+}
+
+func windowsAppendScript(destPath, proposedSHA string, size, maxWriteBytes int) string {
+	return "$ErrorActionPreference='Stop';$p=" + powerShellQuote(destPath) + ";$proposed=" + powerShellQuote(proposedSHA) + ";$size=" + strconv.Itoa(size) + ";" +
+		"if(-not (Test-Path -LiteralPath $p)){Write-Output 'MCPERR|NOT_FOUND|File not found';exit 2};$i=Get-Item -LiteralPath $p -Force;" +
+		"if($i.PSIsContainer -or (($i.Attributes -band [IO.FileAttributes]::ReparsePoint)-ne 0)){Write-Output 'MCPERR|INVALID_PATH|Append target is not a regular file';exit 3};" +
+		"$ms=New-Object IO.MemoryStream;[Console]::OpenStandardInput().CopyTo($ms);$bytes=$ms.ToArray();if($bytes.Length -gt " + strconv.Itoa(maxWriteBytes) + "){Write-Output 'MCPERR|FILE_TOO_LARGE|Append exceeds configured limit';exit 4};if($bytes.Length -ne $size){exit 5};$hasher=[Security.Cryptography.SHA256]::Create();try{$staged=[BitConverter]::ToString($hasher.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}finally{$hasher.Dispose()};if($staged -ne $proposed){exit 5};" +
+		"$fs=[IO.File]::Open($p,[IO.FileMode]::Append,[IO.FileAccess]::Write,[IO.FileShare]::Read);try{$fs.Write($bytes,0,$bytes.Length);$fs.Flush($true)}finally{$fs.Dispose()};" +
+		"(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()"
 }
 
 func (s *SSHTransport) AppendFile(
@@ -422,21 +489,16 @@ func (s *SSHTransport) AppendFile(
 	if !utf8.Valid(content) || strings.IndexByte(string(content), 0) >= 0 {
 		return "", NewError("INVALID_ENCODING", "Content must be valid UTF-8 without NUL bytes", -1)
 	}
+	proposedSHA := fmt.Sprintf("%x", sha256.Sum256(content))
 	var command string
 	if isWindowsTarget(target) {
-		script := "$ErrorActionPreference='Stop';$p=" + powerShellQuote(destPath) + ";" +
-			"if(-not (Test-Path -LiteralPath $p)){Write-Output 'MCPERR|NOT_FOUND|File not found';exit 2};$i=Get-Item -LiteralPath $p -Force;" +
-			"if($i.PSIsContainer -or (($i.Attributes -band [IO.FileAttributes]::ReparsePoint)-ne 0)){Write-Output 'MCPERR|INVALID_PATH|Append target is not a regular file';exit 3};" +
-			"$ms=New-Object IO.MemoryStream;[Console]::OpenStandardInput().CopyTo($ms);$bytes=$ms.ToArray();if($bytes.Length -gt " + strconv.Itoa(maxWriteBytes) + "){Write-Output 'MCPERR|FILE_TOO_LARGE|Append exceeds configured limit';exit 4};" +
-			"$fs=[IO.File]::Open($p,[IO.FileMode]::Append,[IO.FileAccess]::Write,[IO.FileShare]::Read);try{$fs.Write($bytes,0,$bytes.Length);$fs.Flush($true)}finally{$fs.Dispose()};" +
-			"(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()"
-		command = buildPowerShellCommand(script)
+		command = buildPowerShellCommand(windowsAppendScript(destPath, proposedSHA, len(content), maxWriteBytes))
 	} else {
-		command = "p=" + shellQuote(destPath) + "; max=" + strconv.Itoa(maxWriteBytes) + `; ` +
+		command = "p=" + shellQuote(destPath) + "; max=" + strconv.Itoa(maxWriteBytes) + "; proposed=" + shellQuote(proposedSHA) + "; size=" + strconv.Itoa(len(content)) + `; ` + posixMutationHash +
 			`[ -e "$p" ] || { printf 'MCPERR|NOT_FOUND|File not found\n'; exit 2; }; [ ! -L "$p" ] && [ -f "$p" ] || { printf 'MCPERR|INVALID_PATH|Append target is not a regular file\n'; exit 3; }; ` +
 			`tmp=$(mktemp) || exit 5; trap 'rm -f -- "$tmp"' EXIT HUP INT TERM; cat > "$tmp" || exit 5; bytes=$(wc -c < "$tmp") || exit 5; ` +
-			`[ "$bytes" -le "$max" ] || { printf 'MCPERR|FILE_TOO_LARGE|Append exceeds configured limit\n'; exit 4; }; cat "$tmp" >> "$p" || exit 5; ` +
-			`sha256sum -- "$p" | awk '{print $1}'`
+			`[ "$bytes" -le "$max" ] || { printf 'MCPERR|FILE_TOO_LARGE|Append exceeds configured limit\n'; exit 4; }; [ "$bytes" -eq "$size" ] || exit 5; staged=$(hash_file "$tmp") || exit 5; [ "$staged" = "$proposed" ] || exit 5; cat "$tmp" >> "$p" || exit 5; ` +
+			`new=$(hash_file "$p") || exit 5; printf '%s\n' "$new"`
 	}
 	result, err := s.RunCommand(ctx, target, command, CommandOptions{Stdin: content, Timeout: timeout})
 	if err != nil {
@@ -445,11 +507,7 @@ func (s *SSHTransport) AppendFile(
 	if !result.OK() {
 		return "", structuredRemoteError(result, "Append failed")
 	}
-	sha := lastNonEmptyLine(result.Stdout)
-	if len(sha) != 64 {
-		return "", NewError("SSH_FAILED", "Append returned invalid SHA256", 0)
-	}
-	return strings.ToLower(sha), nil
+	return parseAppendReceipt(result)
 }
 
 func (s *SSHTransport) DeletePath(
