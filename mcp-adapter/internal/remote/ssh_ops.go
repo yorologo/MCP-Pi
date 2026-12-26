@@ -118,11 +118,11 @@ const windowsDirectoryEnd = "MCP_DIRECTORY_END"
 
 func windowsDirectoryListingScript(canonicalPath string, limit int) string {
 	return "$ErrorActionPreference='Stop';$p=" + powerShellQuote(canonicalPath) + ";" +
-		"$limit=" + strconv.Itoa(limit) + ";" +
+		"$limit=" + strconv.Itoa(limit) + ";$utf8=[Text.UTF8Encoding]::new($false,$true);" +
 		"if(-not (Test-Path -LiteralPath $p)){exit 2};" +
 		"$item=Get-Item -LiteralPath $p -Force;if(-not $item.PSIsContainer){exit 3};" +
 		"Get-ChildItem -LiteralPath $p -Force | Sort-Object Name | Select-Object -First $limit | ForEach-Object {" +
-		"$name=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($_.Name));" +
+		"$name=[Convert]::ToBase64String($utf8.GetBytes($_.Name));" +
 		"$type=if(($_.Attributes -band [IO.FileAttributes]::ReparsePoint)-ne 0){'symlink'}elseif($_.PSIsContainer){'directory'}else{'file'};" +
 		"$size=if($_.PSIsContainer){''}else{$_.Length};Write-Output ($name+\"`t\"+$type+\"`t\"+$size)};" +
 		"Write-Output '" + windowsDirectoryEnd + "'"
@@ -213,7 +213,7 @@ func (s *SSHTransport) ListDirectory(
 			// Read one extra field to prove either completion or the entry cap.
 			`(find "$p" -mindepth 1 -maxdepth 1 -printf '%f\0%y\0%s\0' && printf '\000') | head -z -n $((limit * 3 + 1))`
 	}
-	result, err := s.RunCommand(ctx, target, command, CommandOptions{Timeout: timeout})
+	result, err := s.RunCommand(ctx, target, command, CommandOptions{Timeout: timeout, RequireUTF8Output: true})
 	if err != nil {
 		return nil, err
 	}
@@ -252,8 +252,15 @@ func parsePOSIXDirectoryListing(stdout string, limit int) ([]DirectoryEntry, err
 		return invalid()
 	}
 	var entries []DirectoryEntry
+	if count > 0 {
+		entries = make([]DirectoryEntry, 0, count)
+	}
+	validName := func(name string) bool {
+		return name != "" && name != "." && name != ".." && utf8.ValidString(name) &&
+			!strings.ContainsAny(name, "/\x00")
+	}
 	for i := 0; i < len(fields)-1; i += 3 {
-		if fields[i] == "" || len(fields[i+1]) != 1 {
+		if !validName(fields[i]) || len(fields[i+1]) != 1 {
 			return invalid()
 		}
 		size, err := strconv.ParseInt(fields[i+2], 10, 64)
@@ -275,7 +282,18 @@ func parsePOSIXDirectoryListing(stdout string, limit int) ([]DirectoryEntry, err
 		}
 		entries = append(entries, entry)
 	}
+	witness := fields[len(fields)-1]
+	if witness != "" && !validName(witness) {
+		return invalid()
+	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
+	// The existing ordering makes adjacent duplicate detection sufficient,
+	// without a second per-entry map on a memory-constrained appliance.
+	for i, entry := range entries {
+		if entry.Name == witness || (i > 0 && entries[i-1].Name == entry.Name) {
+			return invalid()
+		}
+	}
 	return entries, nil
 }
 
@@ -438,13 +456,13 @@ func windowsSearchScript(projectRoot, searchRoot, pattern string, isRegex bool, 
 	if !isRegex {
 		simple = "$true"
 	}
-	return "$ErrorActionPreference='Stop';" + windowsReparseAncestryFunction + "$root=" + powerShellQuote(projectRoot) + ";$base=" + powerShellQuote(searchRoot) + ";$pattern=" + powerShellQuote(pattern) + ";$limit=" + strconv.Itoa(limit) + ";" +
+	return "$ErrorActionPreference='Stop';" + windowsReparseAncestryFunction + "$root=" + powerShellQuote(projectRoot) + ";$base=" + powerShellQuote(searchRoot) + ";$pattern=" + powerShellQuote(pattern) + ";$limit=" + strconv.Itoa(limit) + ";$utf8=[Text.UTF8Encoding]::new($false,$true);" +
 		`$root=[IO.Path]::GetFullPath($root).TrimEnd([char]92);$base=[IO.Path]::GetFullPath($base);$cmp=[StringComparison]::OrdinalIgnoreCase;` +
 		`if(-not ($base.TrimEnd([char]92).Equals($root,$cmp) -or $base.StartsWith($root+[char]92,$cmp))){exit 6};` +
 		`if(-not (Test-Path -LiteralPath $base -PathType Container)){exit 2};` +
 		`$dir=Get-Item -LiteralPath $base -Force;if(Test-ReparseAncestry $dir){exit 6};` +
 		`function Search-Tree([string]$path){Get-ChildItem -LiteralPath $path | ForEach-Object {if(($_.Attributes -band [IO.FileAttributes]::ReparsePoint)-eq 0){if($_.PSIsContainer){Search-Tree $_.FullName}else{Select-String -LiteralPath $_.FullName -Pattern $pattern -SimpleMatch:` + simple + `}}}};` +
-		"Search-Tree $base | Select-Object -First $limit | ForEach-Object {$p=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($_.Path));$t=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($_.Line));Write-Output ($p+[char]9+$_.LineNumber+[char]9+$t)}"
+		"Search-Tree $base | Select-Object -First $limit | ForEach-Object {$p=[Convert]::ToBase64String($utf8.GetBytes($_.Path));$t=[Convert]::ToBase64String($utf8.GetBytes($_.Line));Write-Output ($p+[char]9+$_.LineNumber+[char]9+$t)}"
 }
 
 func (s *SSHTransport) Search(
@@ -478,7 +496,7 @@ func (s *SSHTransport) Search(
 			// One extra filename proves the cap without scanning the full tree.
 			`{ grep -rHnIZ ` + mode + ` -- "$pattern" "$base"; status=$?; if [ "$status" -eq 0 ] || [ "$status" -eq 1 ]; then printf '\000'; fi; } | head -z -n "$((limit + 1))"`
 	}
-	result, err := s.RunCommand(ctx, target, command, CommandOptions{Timeout: timeout})
+	result, err := s.RunCommand(ctx, target, command, CommandOptions{Timeout: timeout, RequireUTF8Output: true})
 	if err != nil {
 		return nil, err
 	}

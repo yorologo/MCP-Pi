@@ -252,6 +252,22 @@ func TestWindowsSearchResultsWithNativePowerShell(t *testing.T) {
 			}
 		})
 	}
+	// Inject an invalid UTF-16 string in an actual producer result; the
+	// strict encoder must terminate rather than synthesize a different path.
+	for _, field := range []string{"Path", "Line"} {
+		pathExpr, lineExpr := powerShellQuote(filepath.Join(sub, "file.txt")), "'needle'"
+		if field == "Path" {
+			pathExpr = "(" + pathExpr + "+[char]0xD800)"
+		} else {
+			lineExpr = "[string][char]0xD800"
+		}
+		prefix := "function Select-String { param($LiteralPath,$Pattern,[switch]$SimpleMatch); [pscustomobject]@{Path=" + pathExpr + ";LineNumber=1;Line=" + lineExpr + "} };"
+		args := strings.Fields(buildPowerShellCommand(prefix + windowsSearchScript(root, sub, "needle", false, 100)))
+		out, err := exec.Command(args[0], args[1:]...).Output()
+		if _, ok := err.(*exec.ExitError); !ok || len(out) != 0 {
+			t.Fatalf("invalid UTF-16 %s did not fail closed: %q %v", field, out, err)
+		}
+	}
 }
 
 // Compare the legacy parser on unambiguous records to the strict parser on

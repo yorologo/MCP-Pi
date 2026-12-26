@@ -160,6 +160,11 @@ func TestWindowsMetadataWithNativePowerShell(t *testing.T) {
 	if code == 0 || strings.Contains(out, windowsDirectoryEnd) {
 		t.Fatalf("enumeration failure returned completion: exit=%d %q", code, out)
 	}
+	// An injected invalid UTF-16 name cannot be substituted with U+FFFD.
+	out, code = run("function Get-ChildItem { param($LiteralPath,[switch]$Force); [pscustomobject]@{Name=([string][char]0xD800);Attributes=[IO.FileAttributes]::Normal;PSIsContainer=$false;Length=1} };" + windowsDirectoryListingScript(root, 2))
+	if code == 0 || strings.Contains(out, windowsDirectoryEnd) {
+		t.Fatalf("invalid UTF-16 listing emitted completion: exit=%d %q", code, out)
+	}
 	out, code = run("function Get-Item { param($LiteralPath,[switch]$Force); Write-Error 'fixture stat failed' };" + windowsFileStatScript(file))
 	if code == 0 {
 		t.Fatalf("stat failure returned success: %q", out)

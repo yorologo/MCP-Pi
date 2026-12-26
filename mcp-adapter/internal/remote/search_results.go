@@ -39,7 +39,7 @@ func parsePOSIXSearch(stdout, projectRoot, searchRoot string, limit int) ([]Sear
 		number, text, hasNumber := strings.Cut(line, ":")
 		n, validLine := searchLineNumber(number)
 		rel, validPath := searchMatchPath(projectRoot, searchRoot, file, false)
-		if !hasNumber || !validLine || !validPath || len(matches) >= limit {
+		if !hasNumber || !validLine || !validPath || !utf8.ValidString(text) || len(matches) >= limit {
 			return nil, invalidSearchResponse()
 		}
 		matches = append(matches, SearchMatch{File: rel, Line: n, Text: text})
@@ -111,7 +111,7 @@ func searchMatchPath(projectRoot, searchRoot, file string, windows bool) (string
 }
 
 func searchRelative(root, file string, windows bool) (string, bool) {
-	if strings.IndexByte(file, 0) >= 0 {
+	if !utf8.ValidString(file) || strings.IndexByte(file, 0) >= 0 {
 		return "", false
 	}
 	if windows {
