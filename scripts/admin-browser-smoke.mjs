@@ -62,6 +62,30 @@ try {
     await evaluate(`(()=>{const form=document.querySelector(${JSON.stringify(selector)}); if(!form)throw Error("form missing"); for(const [name,value] of Object.entries(${JSON.stringify(values)})){const field=form.elements.namedItem(name); if(!field)throw Error("missing field "+name); if(field.type==="checkbox")field.checked=value;else field.value=value;field.dispatchEvent(new Event("change",{bubbles:true}));} form.requestSubmit();})()`);
     await waitFor(path,expected,"en");
   }
+  // Rendered settings precondition must survive actual browser submission,
+  // and stale input must not undo a more recent safety limit.
+  const settingsForm='form:has(input[name="settings_revision"])';
+  const settingsField=settingsForm+' input[name="settings_revision"]';
+  const oldSettingsRevision=await evaluate(`document.querySelector(${JSON.stringify(settingsField)}).value`);
+  assert.match(oldSettingsRevision,/^[a-f0-9]{64}$/);
+  const originalWriteLimit=await evaluate('document.querySelector("#max-write-bytes").value');
+  await evaluate(`document.querySelector("#max-write-bytes").value="8192";document.querySelector(${JSON.stringify(settingsForm)}).requestSubmit()`);
+  for(let attempt=0;attempt<120;attempt++){
+    if(await evaluate(`document.readyState==="complete" && document.querySelector(${JSON.stringify(settingsField)})?.value!==${JSON.stringify(oldSettingsRevision)} && document.body.innerText.includes("Settings saved successfully.")`))break;
+    if(attempt===119)throw new Error("fresh Settings revision did not commit");
+    await sleep(50);
+  }
+  const restrictedSettingsRevision=await evaluate(`document.querySelector(${JSON.stringify(settingsField)}).value`);
+  assert.equal(await evaluate('document.querySelector("#max-write-bytes").value'),"8192");
+  await evaluate(`document.querySelector(${JSON.stringify(settingsField)}).value=${JSON.stringify(oldSettingsRevision)};document.querySelector("#max-write-bytes").value=${JSON.stringify(originalWriteLimit)};document.querySelector(${JSON.stringify(settingsForm)}).requestSubmit()`);
+  for(let attempt=0;attempt<120;attempt++){
+    if(await evaluate('document.readyState==="complete" && document.body.innerText.includes("Settings changed in another request.")'))break;
+    if(attempt===119)throw new Error("stale Settings revision did not show conflict");
+    await sleep(50);
+  }
+  assert.equal(await evaluate(`document.querySelector(${JSON.stringify(settingsField)}).value`),restrictedSettingsRevision);
+  assert.equal(await evaluate('document.querySelector("#max-write-bytes").value'),"8192");
+  console.log("ADMIN_SETTINGS_REVISION_PASS");
   const targetForm='form:has(#target-id)';
   await navigate("/targets/add","#target-id","en");
   await submitForm(targetForm,{id:"journey-target",display_name:"Journey target",platform:"linux",port:"1",host:"",user:"fixture",privilege_policy:"never"},"/targets/add",'[role="alert"]');

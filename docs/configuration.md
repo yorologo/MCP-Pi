@@ -51,6 +51,8 @@ The Admin signing secret is a regular file with no group or other-user access (f
 
 `admin_timezone` is the Admin Console display time zone and uses an IANA time zone name. Settings offers common zones as suggestions while still accepting any valid IANA name; server-side validation remains authoritative. It changes presentation and date filters only; audit timestamps remain stored in UTC.
 
+The Settings parameters form binds its seven displayed operational values (execution limits, file limits, audit retention and time zone) to one exact snapshot. A stale or ambiguous submission refreshes Settings with a warning instead of restoring older values; the comparison, update and successful audit share one transaction. Security switches and language use their independent controls. Invalid file limits remain explicitly repairable from a fresh form. The revision compares content, including missing settings, not a monotonic generation.
+
 The interface language (`admin_language`) supports English (`en`, default), Spanish (`es`) and Portuguese (`pt`). Choose it during Web setup or on the login page; the pre-authentication selection is session-local and is persisted in the Registry only after successful authentication. Change it afterward under **Settings → Language and display**. The preference survives restarts and is shared by Admin sessions. Localization is local to the binary; technical identifiers and untranslated diagnostic messages retain their original text. It does not change permissions, protocol fields or audit contents.
 
 ## Web administration coverage

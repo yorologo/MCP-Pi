@@ -49,7 +49,7 @@ func TestInvalidFileLimitsCanBeRepairedThroughSettings(t *testing.T) {
 					t.Errorf("missing blank invalid input %s", field)
 				}
 			}
-			form := url.Values{"csrf_token": {csrf}, "default_timeout": {"30"}, "max_output_bytes": {"262144"}, "max_file_read_bytes": {"1048576"}, "max_write_bytes": {"262144"}, "max_diff_bytes": {"65536"}, "activity_retention": {"5000"}, "admin_timezone": {"UTC"}}
+			form := url.Values{"settings_revision": {formSettingsRevision(body)}, "csrf_token": {csrf}, "default_timeout": {"30"}, "max_output_bytes": {"262144"}, "max_file_read_bytes": {"1048576"}, "max_write_bytes": {"262144"}, "max_diff_bytes": {"65536"}, "activity_retention": {"5000"}, "admin_timezone": {"UTC"}}
 			bad := call(http.MethodPost, url.Values{"csrf_token": {"wrong"}})
 			if bad.Code != http.StatusForbidden {
 				t.Fatalf("invalid CSRF=%d", bad.Code)

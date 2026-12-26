@@ -482,9 +482,14 @@ func TestInvalidFormsPreserveSubmittedValues(t *testing.T) {
 	})
 
 	t.Run("settings", func(t *testing.T) {
-		srv, _ := setupTestAdminServer(t)
+		srv, store := setupTestAdminServer(t)
+		snapshot, err := store.OperationalSettings(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
 		rec := httptest.NewRecorder()
 		srv.handleSettings(rec, adminPostForm("/settings", url.Values{
+			"settings_revision":   {snapshot.Revision},
 			"default_timeout":     {"oops"},
 			"max_output_bytes":    {"333333"},
 			"max_file_read_bytes": {"444444"},

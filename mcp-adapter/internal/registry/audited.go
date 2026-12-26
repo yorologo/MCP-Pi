@@ -594,8 +594,25 @@ func (s *Store) SetSwitchAudited(ctx context.Context, key string, expected, desi
 	})
 }
 
-func (s *Store) SetSettingsAudited(ctx context.Context, values map[string]string, activity Activity) error {
+// Compare the exact displayed operational settings within the transaction
+// that writes them and their successful audit; never overwrite newer limits.
+func (s *Store) SetSettingsAudited(ctx context.Context, values map[string]string, expectedRevision string, activity Activity) error {
+	if len(values) != len(operationalSettingKeys) {
+		return fmt.Errorf("incomplete operational settings")
+	}
+	for _, key := range operationalSettingKeys {
+		if _, ok := values[key]; !ok {
+			return fmt.Errorf("incomplete operational settings")
+		}
+	}
 	return s.withTx(ctx, func(tx *sql.Tx) error {
+		current, err := operationalSettingsSnapshot(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if current.Revision != expectedRevision {
+			return &LookupError{Code: "STALE_SETTING", Message: "Operational settings changed; refresh Settings before retrying"}
+		}
 		if err := setSettingsExec(ctx, tx, values); err != nil {
 			return err
 		}

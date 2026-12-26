@@ -21,6 +21,10 @@ func loadAdminLocation(ctx context.Context, store *registry.Store) (*time.Locati
 	if err != nil {
 		return nil, "", err
 	}
+	return storedAdminLocation(name)
+}
+
+func storedAdminLocation(name string) (*time.Location, string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		name = defaultAdminTimezone

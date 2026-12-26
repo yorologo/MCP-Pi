@@ -597,7 +597,12 @@ func TestReservedInternalClientIDCannotBeRegistered(t *testing.T) {
 
 func TestSettingsTimezonePersistsAndRendersEndToEnd(t *testing.T) {
 	srv, store := setupTestAdminServer(t)
+	snapshot, err := store.OperationalSettings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
 	form := url.Values{
+		"settings_revision":   {snapshot.Revision},
 		"default_timeout":     {"30"},
 		"max_output_bytes":    {"262144"},
 		"max_file_read_bytes": {"1048576"},
@@ -649,6 +654,11 @@ func TestSettingsTimezonePersistsAndRendersEndToEnd(t *testing.T) {
 		t.Fatal("activity page did not use persisted time zone")
 	}
 
+	snapshot, err = store.OperationalSettings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	form.Set("settings_revision", snapshot.Revision)
 	form.Set("admin_timezone", "Pacific/Auckland")
 	rec = httptest.NewRecorder()
 	srv.handleSettings(rec, adminFormRequest(http.MethodPost, "/settings", form))
@@ -1111,12 +1121,14 @@ func TestAllPersistedDefaultSettingsHaveWebRepresentation(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if count != len(settings) {
-		t.Fatalf("settings coverage mismatch: %d registry vs %d web", count, len(settings))
+	// The derived revision is a form precondition, not a Registry setting.
+	revision, ok := settings["settings_revision"].(string)
+	if !ok || !validConfigRevision(revision) || count != len(settings)-1 {
+		t.Fatalf("settings coverage mismatch: %d registry vs %d web plus revision", count, len(settings)-1)
 	}
 	rec := httptest.NewRecorder()
 	srv.handleSettings(rec, adminTestRequest(http.MethodGet, "/settings"))
-	for _, field := range []string{"default_timeout", "max_output_bytes", "max_file_read_bytes", "max_write_bytes", "max_diff_bytes", "activity_retention", "admin_timezone", "admin_language"} {
+	for _, field := range []string{"default_timeout", "max_output_bytes", "max_file_read_bytes", "max_write_bytes", "max_diff_bytes", "activity_retention", "admin_timezone", "admin_language", "settings_revision"} {
 		if !strings.Contains(rec.Body.String(), `name="`+field+`"`) {
 			t.Fatalf("missing web input %s", field)
 		}

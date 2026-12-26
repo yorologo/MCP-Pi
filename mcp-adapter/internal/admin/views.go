@@ -177,11 +177,7 @@ func parseBoundedFormInt(r *http.Request, key string, minValue, maxValue int) (i
 	return value, nil
 }
 
-func getIntSetting(ctx context.Context, store *registry.Store, key string, defaultValue int) (int, error) {
-	raw, err := store.GetSetting(ctx, key, strconv.Itoa(defaultValue))
-	if err != nil {
-		return 0, err
-	}
+func parseIntSetting(raw, key string) (int, error) {
 	value, err := strconv.Atoi(raw)
 	if err != nil {
 		return 0, fmt.Errorf("setting %s has invalid integer value %q", key, raw)
@@ -190,17 +186,12 @@ func getIntSetting(ctx context.Context, store *registry.Store, key string, defau
 }
 
 // Invalid persisted file limits must not make the settings form inaccessible.
-// Blank only the affected field, retaining all valid values and kill switches.
-func getFileLimitView(ctx context.Context, store *registry.Store, key string, fallback int) (any, error) {
-	raw, err := store.GetSetting(ctx, key, strconv.Itoa(fallback))
-	if err != nil {
-		return nil, err
-	}
+func fileLimitView(raw string) any {
 	value, valid := registry.ParseFileByteLimit(raw)
 	if !valid {
-		return "", nil
+		return ""
 	}
-	return value, nil
+	return value
 }
 
 func getUptimeSec() int {
@@ -3004,31 +2995,26 @@ func (s *Server) loadSettingsView(ctx context.Context) (map[string]interface{}, 
 	if err != nil {
 		return nil, err
 	}
-	defaultTimeout, err := getIntSetting(ctx, s.cfg.Store, "default_timeout", 30)
+	snapshot, err := s.cfg.Store.OperationalSettings(ctx)
 	if err != nil {
 		return nil, err
 	}
-	maxOutput, err := getIntSetting(ctx, s.cfg.Store, "max_output_bytes", 262144)
+	defaultTimeout, err := parseIntSetting(snapshot.Value("default_timeout", "30"), "default_timeout")
 	if err != nil {
 		return nil, err
 	}
-	maxRead, err := getFileLimitView(ctx, s.cfg.Store, "max_file_read_bytes", 1048576)
+	maxOutput, err := parseIntSetting(snapshot.Value("max_output_bytes", "262144"), "max_output_bytes")
 	if err != nil {
 		return nil, err
 	}
-	maxWrite, err := getFileLimitView(ctx, s.cfg.Store, "max_write_bytes", 262144)
+	maxRead := fileLimitView(snapshot.Value("max_file_read_bytes", "1048576"))
+	maxWrite := fileLimitView(snapshot.Value("max_write_bytes", "262144"))
+	maxDiff := fileLimitView(snapshot.Value("max_diff_bytes", "65536"))
+	retention, err := parseIntSetting(snapshot.Value("activity_retention", "5000"), "activity_retention")
 	if err != nil {
 		return nil, err
 	}
-	maxDiff, err := getFileLimitView(ctx, s.cfg.Store, "max_diff_bytes", 65536)
-	if err != nil {
-		return nil, err
-	}
-	retention, err := getIntSetting(ctx, s.cfg.Store, "activity_retention", 5000)
-	if err != nil {
-		return nil, err
-	}
-	_, adminTimezone, err := loadAdminLocation(ctx, s.cfg.Store)
+	_, adminTimezone, err := storedAdminLocation(snapshot.Value("admin_timezone", defaultAdminTimezone))
 	if err != nil {
 		return nil, err
 	}
@@ -3042,6 +3028,7 @@ func (s *Server) loadSettingsView(ctx context.Context) (map[string]interface{}, 
 	}
 	return map[string]interface{}{
 		"admin_language":      language,
+		"settings_revision":   snapshot.Revision,
 		"gateway_enabled":     gatewayEnabled,
 		"writes_enabled":      writesEnabled,
 		"shell_enabled":       shellEnabled,
@@ -3074,10 +3061,20 @@ func submittedSettingsView(r *http.Request, persisted map[string]interface{}) ma
 	return settings
 }
 
+func (s *Server) settingsConflict(w http.ResponseWriter, r *http.Request) {
+	getSession(r).Flash("Settings changed in another request. Review the current settings before retrying.", "warning")
+	http.Redirect(w, r, "/settings", http.StatusFound)
+}
+
 func (s *Server) renderSettingsValidationError(w http.ResponseWriter, r *http.Request, message string) {
 	settings, err := s.loadSettingsView(r.Context())
 	if err != nil {
 		http.Error(w, "Failed to load settings.", http.StatusInternalServerError)
+		return
+	}
+	expected, valid := postConfigRevision(r, "settings_revision")
+	if !valid || settings["settings_revision"] != expected {
+		s.settingsConflict(w, r)
 		return
 	}
 	getSession(r).Flash(message, "danger")
@@ -3093,6 +3090,11 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "Invalid form data.", http.StatusBadRequest)
+			return
+		}
+		expected, valid := postConfigRevision(r, "settings_revision")
+		if !valid {
+			s.settingsConflict(w, r)
 			return
 		}
 		timeout, err := parseBoundedFormInt(r, "default_timeout", 5, 300)
@@ -3142,7 +3144,12 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			"admin_timezone":      adminTimezone,
 		}
 		activity := s.auditEntry(r, "update_settings", "", "", true, "", "Updated configuration settings")
-		if s.failStoreMutation(w, r, "update_settings", "", "", s.cfg.Store.SetSettingsAudited(ctx, values, activity)) {
+		err = s.cfg.Store.SetSettingsAudited(ctx, values, expected, activity)
+		if registry.ErrorCode(err) == "STALE_SETTING" {
+			s.settingsConflict(w, r)
+			return
+		}
+		if s.failStoreMutation(w, r, "update_settings", "", "", err) {
 			return
 		}
 		getSession(r).Flash("Settings saved successfully.", "success")

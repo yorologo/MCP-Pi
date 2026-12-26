@@ -124,6 +124,7 @@
   <!-- Configuration Limits Form -->
   <form method="POST" action="{{ url_for('admin.settings_view') }}" class="card space-y-5 p-4 sm:p-6">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="settings_revision" value="{{ settings.settings_revision }}">
     <h2 class="text-sm font-semibold text-white uppercase tracking-wider text-slate-400">{{ tr("System Parameters & Display") }}</h2>
 
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">

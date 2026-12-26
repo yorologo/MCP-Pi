@@ -106,9 +106,16 @@ func TestSettingsMutationRollsBackWhenAuditFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := store.SetSettingsAudited(ctx, map[string]string{
-		"writes_enabled": "true",
-	}, Activity{
+	snapshot, err := store.OperationalSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := map[string]string{
+		"default_timeout": "10", "max_output_bytes": "1024", "max_file_read_bytes": "1024",
+		"max_write_bytes": "1024", "max_diff_bytes": "1024", "activity_retention": "100", "admin_timezone": "UTC",
+	}
+	before := snapshot.Value("default_timeout", "30")
+	err = store.SetSettingsAudited(ctx, values, snapshot.Revision, Activity{
 		Actor:   "admin",
 		Action:  "settings_mutation",
 		Success: true,
@@ -117,12 +124,12 @@ func TestSettingsMutationRollsBackWhenAuditFails(t *testing.T) {
 	if err == nil {
 		t.Fatal("settings mutation succeeded despite failed success audit")
 	}
-	value, err := store.GetSetting(ctx, "writes_enabled", "")
+	value, err := store.GetSetting(ctx, "default_timeout", "30")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if value != "false" {
-		t.Fatalf("settings mutation survived failed audit: writes_enabled=%q", value)
+	if value != before {
+		t.Fatalf("settings mutation survived failed audit: default_timeout=%q", value)
 	}
 }
 
