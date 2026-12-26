@@ -284,6 +284,10 @@ func sshContextError(ctx context.Context, timeout time.Duration) error {
 	}
 }
 
+func recoveryContextChanged() error {
+	return NewError("SSH_RECOVERY_CONTEXT_CHANGED", "Target SSH security context changed. No automatic retry was made; review current access.", -1)
+}
+
 func (s *SSHTransport) attemptRecovery(
 	ctx context.Context,
 	target registry.Target,
@@ -293,6 +297,25 @@ func (s *SSHTransport) attemptRecovery(
 ) (CommandResult, error, bool) {
 	if s.Store == nil || s.Discovery == nil || strings.TrimSpace(target.ID) == "" {
 		return CommandResult{}, nil, false
+	}
+
+	expectedContext := options.RecoveryTargetRevision
+	if expectedContext == "" {
+		expectedContext = target.SSHRecoveryRevision()
+	}
+	checkContext := func() (registry.Target, error) {
+		current, err := s.Store.GetTargetRecord(ctx, target.ID, false)
+		if registry.ErrorCode(err) == "TARGET_DISABLED" || registry.ErrorCode(err) == "UNKNOWN_TARGET" ||
+			(err == nil && current.SSHRecoveryRevision() != expectedContext) {
+			return registry.Target{}, recoveryContextChanged()
+		}
+		if err != nil {
+			return registry.Target{}, NewError("SSH_RECOVERY_FAILED", "Target configuration could not be verified safely", -1)
+		}
+		return current, nil
+	}
+	if _, err := checkContext(); err != nil {
+		return CommandResult{}, err, true
 	}
 
 	found, err := s.Discovery.FindMovedTarget(ctx, discovery.TargetConfig{
@@ -333,27 +356,39 @@ func (s *SSHTransport) attemptRecovery(
 		Success:    true,
 		Detail:     string(detailBytes),
 	}
-	if err := s.Store.UpdateTargetEndpointAudited(
+	updateErr := s.Store.UpdateTargetEndpointAudited(
 		ctx,
 		target.ID,
 		target.Host,
 		target.Port,
+		expectedContext,
 		found.NewHost,
 		newPort,
 		activity,
-	); err != nil {
-		current, getErr := s.Store.GetTargetRecord(ctx, target.ID, false)
-		if getErr != nil || current.Host != found.NewHost || current.Port != newPort {
-			return CommandResult{}, NewError(
-				"SSH_RECOVERY_FAILED",
-				fmt.Sprintf("verified Target endpoint could not be persisted safely: %v", err),
-				-1,
-			), true
+	)
+	if registry.ErrorCode(updateErr) == "TARGET_ENDPOINT_CONTEXT_CHANGED" {
+		return CommandResult{}, recoveryContextChanged(), true
+	}
+	// Even when the endpoint CAS succeeded, do not retry using a stale
+	// configured context. Also allow another recovery to have moved the
+	// identical context to the verified endpoint without claiming a new audit.
+	current, contextErr := checkContext()
+	if contextErr != nil {
+		return CommandResult{}, contextErr, true
+	}
+	if current.Host != found.NewHost || current.Port != newPort {
+		message := "Verified Target endpoint changed again before retry; review current endpoint."
+		if updateErr != nil {
+			message = fmt.Sprintf("verified Target endpoint could not be persisted safely: %v", updateErr)
 		}
+		return CommandResult{}, NewError("SSH_RECOVERY_FAILED", message, -1), true
 	}
 
 	if ctx.Err() != nil {
 		return CommandResult{}, nil, false
+	}
+	if options.RecoveryRequiresNewAdmission {
+		return CommandResult{}, NewError("SSH_RECOVERY_REAUTH_REQUIRED", "Verified Target endpoint recovered. No automatic retry was made; submit a fresh authorized request to verify the current boot.", -1), true
 	}
 	target.Host = found.NewHost
 	target.Port = newPort

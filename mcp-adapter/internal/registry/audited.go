@@ -142,13 +142,14 @@ func (s *Store) UpdateTargetAudited(ctx context.Context, target Target, expected
 }
 
 // UpdateTargetEndpointAudited atomically moves only a Target's mutable SSH
-// endpoint when the caller still observes the expected old endpoint. It does
-// not revoke privilege approvals because Target identity/security context is
-// unchanged; the successful mutation and its Activity record commit together.
+// endpoint when both the old endpoint and configured SSH security context
+// still match the observation. It does not revoke privilege approvals because
+// Target identity/security context is unchanged; mutation and audit commit together.
 func (s *Store) UpdateTargetEndpointAudited(
 	ctx context.Context,
 	targetID, expectedHost string,
 	expectedPort int,
+	expectedContext string,
 	newHost string,
 	newPort int,
 	activity Activity,
@@ -167,10 +168,17 @@ func (s *Store) UpdateTargetEndpointAudited(
 	}
 
 	return s.withTx(ctx, func(tx *sql.Tx) error {
+		current, err := scanTargetRecord(tx.QueryRowContext(ctx, targetRecordQuery, targetID))
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && (!current.Enabled || current.Platform == AndroidADBPlatform || current.SSHRecoveryRevision() != expectedContext)) {
+			return &LookupError{Code: "TARGET_ENDPOINT_CONTEXT_CHANGED", Message: "Target security context changed during endpoint recovery"}
+		}
+		if err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx, `
 UPDATE targets
 SET host = ?, port = ?
-WHERE id = ? AND host = ? AND port = ? AND platform <> 'android-adb'
+WHERE id = ? AND host = ? AND port = ? AND platform <> 'android-adb' AND enabled <> 0
 `, newHost, newPort, targetID, expectedHost, expectedPort)
 		if err != nil {
 			return fmt.Errorf("update target endpoint: %w", err)

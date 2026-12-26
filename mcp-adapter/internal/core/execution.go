@@ -487,12 +487,18 @@ func (c *Core) RunCommand(
 	phase = time.Now()
 	timeoutDuration := time.Duration(timeoutSec) * time.Second
 
+	recoveryContext := ""
+	if backendUser != "" {
+		recoveryContext = target.SSHRecoveryRevision()
+	}
 	res, err := transport.RunCommand(ctx, executionTarget, remoteCommand, remote.CommandOptions{
-		CWD:            executionCWD,
-		Env:            executionEnv,
-		Stdin:          []byte(req.Stdin),
-		Timeout:        timeoutDuration,
-		MaxOutputBytes: outputLimit,
+		CWD:                          executionCWD,
+		Env:                          executionEnv,
+		Stdin:                        []byte(req.Stdin),
+		Timeout:                      timeoutDuration,
+		MaxOutputBytes:               outputLimit,
+		RecoveryTargetRevision:       recoveryContext,
+		RecoveryRequiresNewAdmission: privilegeState.Guarded && policyName == "ask_once_per_boot",
 	})
 	trace.ExecutionMS = time.Since(phase).Milliseconds()
 	if err == nil {
@@ -696,9 +702,10 @@ func (c *Core) RunTask(
 	}
 	phase = time.Now()
 	res, err := transport.RunCommand(ctx, target, command, remote.CommandOptions{
-		CWD:            executionCWD,
-		Timeout:        time.Duration(timeoutSec) * time.Second,
-		MaxOutputBytes: outputLimit,
+		CWD:                          executionCWD,
+		Timeout:                      time.Duration(timeoutSec) * time.Second,
+		MaxOutputBytes:               outputLimit,
+		RecoveryRequiresNewAdmission: privilegeState.Guarded && privilegeState.PolicyName == "ask_once_per_boot",
 	})
 	trace.ExecutionMS = time.Since(phase).Milliseconds()
 	if err == nil {

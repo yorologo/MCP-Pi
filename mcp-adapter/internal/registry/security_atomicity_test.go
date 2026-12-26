@@ -261,7 +261,11 @@ func TestTargetEndpointAuditedCASPreservesPrivilegeApproval(t *testing.T) {
 		Success:  true,
 		Detail:   "host-a:22 -> host-b:2222",
 	}
-	if err := store.UpdateTargetEndpointAudited(ctx, "t", "host-a", 22, "host-b", 2222, activity); err != nil {
+	observed, err := store.GetTargetRecord(ctx, "t", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateTargetEndpointAudited(ctx, "t", "host-a", 22, observed.SSHRecoveryRevision(), "host-b", 2222, activity); err != nil {
 		t.Fatal(err)
 	}
 
@@ -292,7 +296,11 @@ func TestTargetEndpointAuditedFailsClosedOnConflict(t *testing.T) {
 	store := newSecurityTestStore(t)
 	ctx := context.Background()
 	targetID := "t"
-	err := store.UpdateTargetEndpointAudited(ctx, "t", "stale-host", 22, "host-b", 22, Activity{
+	observed, err := store.GetTargetRecord(ctx, "t", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = store.UpdateTargetEndpointAudited(ctx, "t", "stale-host", 22, observed.SSHRecoveryRevision(), "host-b", 22, Activity{
 		Actor:    "system",
 		Action:   "target_endpoint_recovered",
 		TargetID: &targetID,
@@ -319,7 +327,11 @@ func TestTargetEndpointAuditedRollsBackWhenAuditFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	targetID := "t"
-	err := store.UpdateTargetEndpointAudited(ctx, "t", "host-a", 22, "host-b", 22, Activity{
+	observed, err := store.GetTargetRecord(ctx, "t", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = store.UpdateTargetEndpointAudited(ctx, "t", "host-a", 22, observed.SSHRecoveryRevision(), "host-b", 22, Activity{
 		Actor:    "system",
 		Action:   "target_endpoint_recovered",
 		TargetID: &targetID,

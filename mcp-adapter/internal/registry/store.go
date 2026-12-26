@@ -101,6 +101,19 @@ func (t Target) ConfigRevision() string {
 		[]byte{byte(boolInt(t.Enabled)), byte(boolInt(t.ADBEnabled))})
 }
 
+// SSHRecoveryRevision binds the configured transport and privilege context
+// without the mutable endpoint or display-only name. Endpoint recovery may
+// move a verified identity, never silently adopt a changed account or policy.
+func (t Target) SSHRecoveryRevision() string {
+	policy := strings.ToLower(strings.TrimSpace(t.PrivilegePolicy))
+	if policy == "" {
+		policy = "never"
+	}
+	return configurationRevision([]string{"ssh-recovery-v1", t.ID, t.Platform, t.User,
+		t.SSHAlias, t.PrivilegeUser, policy, t.ADBSerial},
+		[]byte{byte(boolInt(t.Enabled)), byte(boolInt(t.ADBEnabled))})
+}
+
 type TargetSummary struct {
 	ADBEnabled      bool     `json:"adb_enabled,omitempty"`
 	ID              string   `json:"id"`

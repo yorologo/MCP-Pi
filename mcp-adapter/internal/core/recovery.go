@@ -60,6 +60,12 @@ func errorDetails(code, message string, notStarted bool) map[string]any {
 	case "PATH_NOT_FOUND":
 		action = "check_target"
 		guidance = "Check target reachability and the authorized project path. A connection failure may also prevent path resolution. Verify state before repeating."
+	case "SSH_RECOVERY_CONTEXT_CHANGED":
+		action = "check_access"
+		guidance = "Target configuration changed during SSH recovery. Review current Target and authorization before submitting a new request; no automatic retry was made."
+	case "SSH_RECOVERY_REAUTH_REQUIRED":
+		action = "check_access"
+		guidance = "The pinned Target endpoint was recovered. Verify the current boot and required approval before submitting a new request; no automatic retry was made."
 	case "SSH_TIMEOUT", "SSH_CANCELLED":
 		action = "verify_state"
 		guidance = "Local waiting ended; remote completion is not confirmed. Verify remote state before repeating."

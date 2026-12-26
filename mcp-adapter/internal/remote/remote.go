@@ -35,6 +35,12 @@ type CommandOptions struct {
 	MaxOutputBytes int
 	// Structured identities must not undergo the lossy text conversion.
 	RequireUTF8Output bool
+	// The original configured Target revision when a verified alternate SSH
+	// login is selected. Ordinary operations leave this empty.
+	RecoveryTargetRevision string
+	// Boot-scoped execution needs a fresh admission after an endpoint repair;
+	// the recovered transport must not replay a command on a possibly new boot.
+	RecoveryRequiresNewAdmission bool
 }
 
 type CommandResult struct {

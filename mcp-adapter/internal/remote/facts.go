@@ -58,7 +58,7 @@ func (s *SSHTransport) probePrivilegedSSH(
 		expectedLevel = "administrator"
 	}
 
-	result, err := s.RunCommand(ctx, privilegedTarget, command, CommandOptions{Timeout: timeout})
+	result, err := s.RunCommand(ctx, privilegedTarget, command, CommandOptions{Timeout: timeout, RecoveryTargetRevision: target.SSHRecoveryRevision()})
 	if err != nil {
 		return "", false, "Configured privileged SSH user could not be verified"
 	}
