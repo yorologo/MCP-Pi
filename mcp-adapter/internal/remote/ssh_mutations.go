@@ -319,6 +319,11 @@ func (s *SSHTransport) ResolveSafeDestination(
 // Do not use a pipeline: a successful formatter cannot attest to a failed hash.
 const posixMutationHash = `hash_file(){ h=$(sha256sum < "$1") || return 1; h=${h%% *}; [ "${#h}" -eq 64 ] || return 1; case "$h" in *[!0-9a-f]*) return 1;; esac; printf '%s' "$h"; }; `
 
+// A destination is a file name, never a directory to write into. GNU mv
+// versions differ on no-clobber skip exit status; require consumption of the
+// source and a regular destination, not just exit 0. No retry with -f.
+const posixPublishNewFile = `publish_new_file(){ if mv -n -T -- "$1" "$2"; then if [ ! -e "$1" ] && [ ! -L "$1" ] && [ -f "$2" ] && [ ! -L "$2" ]; then return 0; fi; fi; if { [ -e "$1" ] || [ -L "$1" ]; } && { [ -e "$2" ] || [ -L "$2" ]; }; then printf 'MCPERR|FILE_ALREADY_EXISTS|Destination appeared during publication\n'; return 17; fi; return 24; }; `
+
 func ValidSHA256Digest(value string) bool {
 	if len(value) != 64 || value != strings.ToLower(value) {
 		return false
@@ -439,7 +444,7 @@ func (s *SSHTransport) WriteFileAtomic(
 	if isWindowsTarget(target) {
 		command = buildPowerShellCommand(windowsAtomicWriteScript(destPath, createFlag, expectedSHA256, proposedSHA, len(content), maxWriteBytes))
 	} else {
-		command = "dest=" + shellQuote(destPath) + "; create=" + createFlag + "; expected=" + shellQuote(expectedSHA256) + "; max=" + strconv.Itoa(maxWriteBytes) + "; proposed=" + shellQuote(proposedSHA) + "; size=" + strconv.Itoa(len(content)) + `; ` + posixMutationHash +
+		command = "dest=" + shellQuote(destPath) + "; create=" + createFlag + "; expected=" + shellQuote(expectedSHA256) + "; max=" + strconv.Itoa(maxWriteBytes) + "; proposed=" + shellQuote(proposedSHA) + "; size=" + strconv.Itoa(len(content)) + `; ` + posixMutationHash + posixPublishNewFile +
 			`parent=$(dirname -- "$dest"); [ -d "$parent" ] || { printf 'MCPERR|NOT_FOUND|Parent directory does not exist\n'; exit 13; }; ` +
 			`[ ! -L "$parent" ] || { printf 'MCPERR|SYMLINK_WRITE_DENIED|Parent is a symlink\n'; exit 15; }; ` +
 			`exists=0; old=''; if [ -L "$dest" ]; then printf 'MCPERR|SYMLINK_WRITE_DENIED|Destination is a symlink\n'; exit 16; elif [ -e "$dest" ]; then exists=1; ` +
@@ -451,9 +456,9 @@ func (s *SSHTransport) WriteFileAtomic(
 			`tmp=$(mktemp "$parent/.mcp-gateway.XXXXXX") || exit 24; trap 'rm -f -- "$tmp"' EXIT HUP INT TERM; cat > "$tmp" || exit 24; ` +
 			`bytes=$(wc -c < "$tmp") || exit 24; if [ "$bytes" -gt "$max" ]; then printf 'MCPERR|FILE_TOO_LARGE|Content exceeds configured limit\n'; exit 22; fi; ` +
 			`[ "$bytes" -eq "$size" ] || exit 24; new=$(hash_file "$tmp") || exit 24; [ "$new" = "$proposed" ] || exit 24; ` +
-			`if [ "$create" -eq 1 ]; then chmod 600 "$tmp" || exit 24; mv -n -- "$tmp" "$dest" || { printf 'MCPERR|WRITE_FAILED|Atomic create rename failed\n'; exit 24; }; [ ! -e "$tmp" ] || { printf 'MCPERR|FILE_ALREADY_EXISTS|File appeared during create\n'; exit 17; }; ` +
+			`if [ "$create" -eq 1 ]; then chmod 600 "$tmp" || exit 24; publish_new_file "$tmp" "$dest" || { status=$?; if [ "$status" -ne 17 ]; then printf 'MCPERR|WRITE_FAILED|Atomic create rename failed\n'; fi; exit "$status"; }; ` +
 			`else now=$(hash_file "$dest") || exit 24; [ "$now" = "$expected" ] || { printf 'MCPERR|WRITE_CONFLICT|File changed during write: found %s\n' "$now"; exit 23; }; ` +
-			`chmod --reference="$dest" "$tmp" 2>/dev/null || chmod 600 "$tmp" || exit 24; mv -f -- "$tmp" "$dest" || exit 24; fi; ` +
+			`chmod --reference="$dest" "$tmp" 2>/dev/null || chmod 600 "$tmp" || exit 24; mv -f -T -- "$tmp" "$dest" || exit 24; [ ! -e "$tmp" ] && [ ! -L "$tmp" ] && [ -f "$dest" ] && [ ! -L "$dest" ] || exit 24; fi; ` +
 			`trap - EXIT HUP INT TERM; printf 'old_sha256=%s\nnew_sha256=%s\nbytes=%s\n' "$old" "$new" "$bytes"`
 	}
 	result, err := s.RunCommand(ctx, target, command, CommandOptions{Stdin: content, Timeout: timeout})
@@ -542,6 +547,14 @@ func (s *SSHTransport) DeletePath(
 	return nil
 }
 
+func windowsCopyMoveScript(sourcePath, destPath, moveFlag string) string {
+	return "$ErrorActionPreference='Stop';$src=" + powerShellQuote(sourcePath) + ";$dst=" + powerShellQuote(destPath) + ";$move=" + moveFlag + ";" +
+		"if(-not (Test-Path -LiteralPath $src)){Write-Output 'MCPERR|NOT_FOUND|Source file not found';exit 2};$i=Get-Item -LiteralPath $src -Force;" +
+		"if($i.PSIsContainer){Write-Output 'MCPERR|INVALID_PATH|Source is not a file';exit 3};if(($i.Attributes -band [IO.FileAttributes]::ReparsePoint)-ne 0){Write-Output 'MCPERR|SYMLINK_WRITE_DENIED|Source reparse point denied';exit 4};" +
+		"if(Test-Path -LiteralPath $dst){Write-Output 'MCPERR|FILE_ALREADY_EXISTS|Destination already exists';exit 5};$parent=Split-Path -Parent $dst;if(-not (Test-Path -LiteralPath $parent)){Write-Output 'MCPERR|NOT_FOUND|Destination parent not found';exit 6};" +
+		"if($move -eq 1){[IO.File]::Move($src,$dst)}else{[IO.File]::Copy($src,$dst,$false)|Out-Null}"
+}
+
 func (s *SSHTransport) CopyMovePath(
 	ctx context.Context,
 	target registry.Target,
@@ -555,19 +568,20 @@ func (s *SSHTransport) CopyMovePath(
 	}
 	var command string
 	if isWindowsTarget(target) {
-		script := "$ErrorActionPreference='Stop';$src=" + powerShellQuote(sourcePath) + ";$dst=" + powerShellQuote(destPath) + ";$move=" + moveFlag + ";" +
-			"if(-not (Test-Path -LiteralPath $src)){Write-Output 'MCPERR|NOT_FOUND|Source file not found';exit 2};$i=Get-Item -LiteralPath $src -Force;" +
-			"if($i.PSIsContainer){Write-Output 'MCPERR|INVALID_PATH|Source is not a file';exit 3};if(($i.Attributes -band [IO.FileAttributes]::ReparsePoint)-ne 0){Write-Output 'MCPERR|SYMLINK_WRITE_DENIED|Source reparse point denied';exit 4};" +
-			"if(Test-Path -LiteralPath $dst){Write-Output 'MCPERR|FILE_ALREADY_EXISTS|Destination already exists';exit 5};$parent=Split-Path -Parent $dst;if(-not (Test-Path -LiteralPath $parent)){Write-Output 'MCPERR|NOT_FOUND|Destination parent not found';exit 6};" +
-			"if($move -eq 1){[IO.File]::Move($src,$dst)}else{[IO.File]::Copy($src,$dst,$false)|Out-Null}"
-		command = buildPowerShellCommand(script)
+		command = buildPowerShellCommand(windowsCopyMoveScript(sourcePath, destPath, moveFlag))
 	} else {
-		command = "src=" + shellQuote(sourcePath) + "; dst=" + shellQuote(destPath) + "; move=" + moveFlag + `; ` +
+		command = "src=" + shellQuote(sourcePath) + "; dst=" + shellQuote(destPath) + "; move=" + moveFlag + `; ` + posixPublishNewFile +
 			`if [ -L "$src" ]; then printf 'MCPERR|SYMLINK_WRITE_DENIED|Source symlink denied\n'; exit 4; fi; ` +
 			`[ -f "$src" ] || { printf 'MCPERR|NOT_FOUND|Source file not found or not regular\n'; exit 2; }; ` +
 			`[ ! -e "$dst" ] && [ ! -L "$dst" ] || { printf 'MCPERR|FILE_ALREADY_EXISTS|Destination already exists\n'; exit 5; }; ` +
 			`parent=$(dirname -- "$dst"); [ -d "$parent" ] && [ ! -L "$parent" ] || { printf 'MCPERR|NOT_FOUND|Destination parent not found\n'; exit 6; }; ` +
-			`if [ "$move" -eq 1 ]; then mv -- "$src" "$dst"; else cp -p -- "$src" "$dst"; fi`
+			`if [ "$move" -eq 1 ]; then publish_new_file "$src" "$dst" || exit $?; else ` +
+			// Copy to a private sibling directory, then use the same no-clobber
+			// publication path. In particular, cp must never open a late link.
+			`stage=$(mktemp -d "$parent/.mcp-gateway-copy.XXXXXX") || exit 24; ` +
+			`trap 'rm -f -- "$stage/content"; rmdir -- "$stage"' EXIT HUP INT TERM; ` +
+			`cp -P -p -T -- "$src" "$stage/content" || exit 24; [ -f "$stage/content" ] && [ ! -L "$stage/content" ] || exit 24; ` +
+			`publish_new_file "$stage/content" "$dst" || exit $?; rmdir -- "$stage" || exit 24; trap - EXIT HUP INT TERM; fi`
 	}
 	result, err := s.RunCommand(ctx, target, command, CommandOptions{Timeout: timeout})
 	if err != nil {

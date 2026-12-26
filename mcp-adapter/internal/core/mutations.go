@@ -227,7 +227,7 @@ func (c *Core) WriteFile(
 	dispatched = true
 	recovery := map[string]any{"path": req.Path, "backup_path": backupPath}
 	defer func() {
-		c.finishContentMutationAudit(ctx, actor, auditID, "WRITE", targetID, projectID, recovery, int64(len(content)), &response, started)
+		c.finishPublicationAudit(ctx, actor, auditID, "WRITE", targetID, projectID, recovery, int64(len(content)), &response, started)
 	}()
 
 	written, err := transport.WriteFileAtomic(
@@ -312,7 +312,7 @@ func (c *Core) AppendFile(
 	}
 	recovery := map[string]any{"path": normPath}
 	defer func() {
-		c.finishContentMutationAudit(ctx, actor, auditID, "APPEND_FILE", targetID, projectID, recovery, int64(len(content)), &response, started)
+		c.finishPublicationAudit(ctx, actor, auditID, "APPEND_FILE", targetID, projectID, recovery, int64(len(content)), &response, started)
 	}()
 	newSHA, err := transport.AppendFile(ctx, target, destCanonical, content, maxWriteBytes, 15*time.Second)
 	if err == nil && !remote.ValidSHA256Digest(newSHA) {
@@ -398,7 +398,7 @@ func (c *Core) copyOrMoveFile(
 	ctx context.Context,
 	requestID, actor, tool, targetID, projectID, sourcePath, destPath string,
 	move bool,
-) Response {
+) (response Response) {
 	started := time.Now()
 	target, project, transport, blocked := c.mutationContext(
 		ctx, tool, requestID, targetID, projectID, false, started,
@@ -456,12 +456,18 @@ func (c *Core) copyOrMoveFile(
 		action = "MOVE_FILE"
 	}
 	detail := map[string]any{"source": normSource, "dest": normDest}
-	if err := c.auditMutationRequired(ctx, actor, requestID, attempt, targetID, projectID, detail, durationMS(started)); err != nil {
+	auditID := lifecycleRequestID(requestID)
+	if err := c.auditMutationRequired(ctx, actor, auditID, attempt, targetID, projectID, detail, durationMS(started)); err != nil {
 		return errorResponse(tool, "AUDIT_UNAVAILABLE", "Audit sink is unavailable for a critical operation", requestID, targetID, projectID, started)
 	}
 
+	defer func() {
+		c.finishPublicationAudit(ctx, actor, auditID, action, targetID, projectID, detail, 0, &response, started)
+	}()
 	if err := transport.CopyMovePath(ctx, target, sourceCanonical, safe.DestinationPath, move, 15*time.Second); err != nil {
-		return corePolicyError(tool, err, requestID, targetID, projectID, started)
+		response = corePolicyError(tool, err, requestID, targetID, projectID, started)
+		response.Result = detail
+		return response
 	}
 
 	result := map[string]any{"source": normSource, "dest": normDest}
@@ -470,8 +476,7 @@ func (c *Core) copyOrMoveFile(
 	} else {
 		result["copied"] = true
 	}
-	response := successResponse(tool, result, requestID, targetID, projectID, started)
-	c.auditMutationBestEffort(ctx, actor, requestID, action, targetID, projectID, true, "", 0, detail, response.DurationMS)
+	response = successResponse(tool, result, requestID, targetID, projectID, started)
 	return response
 }
 
@@ -639,7 +644,7 @@ func (c *Core) auditMutationRequired(
 
 // After the intent is durable, neither cancellation nor an uncertain receipt
 // may be represented as a pre-dispatch denial. Only local audit is detached.
-func (c *Core) finishContentMutationAudit(ctx context.Context, actor, auditID, action, targetID, projectID string, recovery map[string]any, transferred int64, response *Response, started time.Time) {
+func (c *Core) finishPublicationAudit(ctx context.Context, actor, auditID, action, targetID, projectID string, recovery map[string]any, transferred int64, response *Response, started time.Time) {
 	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	detail := cloneDetail(recovery)
@@ -664,7 +669,7 @@ func (c *Core) finishContentMutationAudit(ctx context.Context, actor, auditID, a
 		if code != "" {
 			result["operation_error_code"] = code
 		}
-		*response = errorResponseWithResult(response.Tool, "AUDIT_UNAVAILABLE", "Content mutation outcome audit could not be persisted; verify current state before repeating", result, response.RequestID, targetID, projectID, started)
+		*response = errorResponseWithResult(response.Tool, "AUDIT_UNAVAILABLE", "File mutation outcome audit could not be persisted; verify current state before repeating", result, response.RequestID, targetID, projectID, started)
 	}
 	response.DurationMS = durationMS(started)
 }
