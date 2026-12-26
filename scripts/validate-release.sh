@@ -40,6 +40,7 @@ run_profile(){
       for f in scripts/*.sh; do bash -n "$f"; done
       scripts/test-release-evidence.sh
       scripts/test-cli-wrapper.sh
+      scripts/test-deploy-rollback.sh
       (cd tailwind && npm ci --no-audit && npm audit --audit-level=moderate)
       node mcp-adapter/internal/admin/app_js_test.mjs
       (cd tailwind && npm run build)

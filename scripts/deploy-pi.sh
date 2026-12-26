@@ -105,27 +105,86 @@ DEPLOYMENT_STAGE="$STAGE_DIR/.deployment.json"
 mkdir -p "$DIST_DIR" "$EXTRACT_DIR"
 
 REMOTE_UPLOAD_DIR="/tmp/mcp-gateway-deploy-$SHORT_SHA-$STAMP"
+OLD_RUNTIME_IDENTITY=""
 OLD_DEPLOY_SHA=""
+OLD_ADAPTER_SHA=""
 TUNNEL_WAS_ENABLED=0
 GEMINI_WAS_ENABLED=0
 CLOUDFLARED_WAS_ENABLED=0
 NETWORK_RECOVERY_WAS_ENABLED=0
 ACTIVATED=0
+ACTIVATION_STARTED=0
 
 cleanup_local(){ rm -rf "$STAGE_DIR"; }
 cleanup_remote_transfer(){ ssh_pi "sudo rm -rf '$REMOTE_UPLOAD_DIR'" >/dev/null 2>&1 || true; }
 trap cleanup_local EXIT
 
+# The installer owns rollback. Read back exact identity on the pinned remote,
+# never by interpolating a local command substitution or remote-supplied text
+# into a shell command. A manual install may have no deployed Git marker;
+# its executable digest still supplies an independently comparable identity.
+runtime_identity() {
+    local observation
+    observation="$(ssh_pi bash -s -- "$REMOTE_TARGET_DIR" "$1" <<'REMOTE'
+set -euo pipefail
+current="$1"; mode="$2"
+test -d "$current"
+for cmd in sudo systemctl curl tar sha256sum systemd-analyze wc grep cat; do
+    command -v "$cmd" >/dev/null
+done
+adapter="$current/bin/mcp-gateway-adapter"
+test -f "$adapter" && test ! -L "$adapter" && test -x "$adapter" || exit 14
+digest="$(sha256sum < "$adapter")"
+digest="${digest%% *}"
+[[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+marker="$current/.deployed-git-sha"
+commit=absent
+if [ -e "$marker" ] || [ -L "$marker" ]; then
+    test -f "$marker" && test ! -L "$marker" || exit 15
+    bytes="$(wc -c < "$marker")"
+    [ "$bytes" -eq 40 ] || [ "$bytes" -eq 41 ] || exit 15
+    LC_ALL=C grep -aExq '[0-9a-f]{40}' "$marker"
+    commit="$(cat "$marker")"
+    [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+fi
+if [ "$mode" = ready ]; then
+    systemctl is-active --quiet mcp-gateway-admin
+    systemctl is-active --quiet mcp-gateway-mcp
+    curl --max-time 5 -fsS http://127.0.0.1/login >/dev/null
+    curl --max-time 5 -fsS http://127.0.0.1:8090/ready >/dev/null
+fi
+printf '%s %s\n' "$digest" "$commit"
+REMOTE
+)" || return 1
+    [[ "$observation" =~ ^[0-9a-f]{64}\ (absent|[0-9a-f]{40})$ ]] || return 1
+    printf '%s\n' "$observation"
+}
+
 rollback() {
+    local receipt restored
     echo "ROLLBACK: delegating to canonical installed lifecycle..." >&2
     echo "CONTROL_PLANE_RESTART=EXPECTED reason=rollback" >&2
-    ssh_pi "sudo '$REMOTE_TARGET_DIR/install.sh' --rollback"
-    if [ -n "$OLD_DEPLOY_SHA" ]; then
-        ssh_pi "test \"$(cat '$REMOTE_TARGET_DIR/.deployed-git-sha' 2>/dev/null || true)\" = '$OLD_DEPLOY_SHA'"
-    fi
+    # Called from a conditional: never rely on Bash errexit inside this
+    # function. Avoid forwarding an installer marker before independent proof.
+    receipt="$(ssh_pi "sudo '$REMOTE_TARGET_DIR/install.sh' --rollback")" || {
+        echo "ROLLBACK_PROOF_FAILED stage=installer exit=$?" >&2
+        return 1
+    }
+    grep -Fxq 'ROLLBACK_VERIFIED' <<< "$receipt" || {
+        echo "ROLLBACK_PROOF_FAILED stage=installer_receipt" >&2
+        return 1
+    }
+    restored="$(runtime_identity ready)" || {
+        echo "ROLLBACK_PROOF_FAILED stage=remote_identity_or_readiness" >&2
+        return 1
+    }
+    { [ -n "$OLD_RUNTIME_IDENTITY" ] && [ "$restored" = "$OLD_RUNTIME_IDENTITY" ]; } || {
+        echo "ROLLBACK_PROOF_FAILED stage=previous_identity_mismatch" >&2
+        return 1
+    }
     ACTIVATED=0
     echo "CONTROL_PLANE_RESTORED reason=rollback"
-    echo "ROLLBACK_VERIFIED old_sha=${OLD_DEPLOY_SHA:-unknown}"
+    echo "ROLLBACK_VERIFIED old_sha=$OLD_DEPLOY_SHA adapter_sha256=$OLD_ADAPTER_SHA"
 }
 
 on_error() {
@@ -135,9 +194,15 @@ on_error() {
     if [ "$ACTIVATED" -eq 1 ]; then
         rollback || {
             echo "ROLLBACK_FAILED: manual recovery required; runtime=$REMOTE_TARGET_DIR.previous-install state=$REMOTE_DATA_DIR/install-unit-backup" >&2
-            cleanup_remote_transfer
+            echo "TRANSFER_PRESERVED path=$REMOTE_UPLOAD_DIR" >&2
             exit 90
         }
+    elif [ "$ACTIVATION_STARTED" -eq 1 ]; then
+        # The SSH session may have disappeared after the installer began or
+        # even finished. Do not roll back blindly or remove its source files.
+        echo "ACTIVATION_UNVERIFIED: inspect the resumable job and appliance before retrying; no automatic rollback" >&2
+        echo "TRANSFER_PRESERVED path=$REMOTE_UPLOAD_DIR" >&2
+        exit 90
     fi
     cleanup_remote_transfer
     exit "$rc"
@@ -166,8 +231,11 @@ echo "package_sha256=$PACKAGE_SHA"
 echo "adapter_sha256=$LOCAL_ADAPTER_SHA"
 
 echo "[2/8] Remote preflight..."
-ssh_pi "test -d '$REMOTE_TARGET_DIR'; command -v sudo >/dev/null; command -v systemctl >/dev/null; command -v curl >/dev/null; command -v tar >/dev/null; command -v sha256sum >/dev/null; command -v systemd-analyze >/dev/null"
-OLD_DEPLOY_SHA="$(ssh_pi "cat '$REMOTE_TARGET_DIR/.deployed-git-sha' 2>/dev/null || true")"
+OLD_RUNTIME_IDENTITY="$(runtime_identity preflight)" || fail "unable to verify previous runtime identity; no activation performed"
+OLD_ADAPTER_SHA="${OLD_RUNTIME_IDENTITY%% *}"
+OLD_DEPLOY_SHA="${OLD_RUNTIME_IDENTITY#* }"
+echo "previous_adapter_sha256=$OLD_ADAPTER_SHA"
+echo "previous_commit=$OLD_DEPLOY_SHA"
 if ssh_pi "systemctl is-enabled --quiet mcp-gateway-tunnel" >/dev/null 2>&1; then
     TUNNEL_WAS_ENABLED=1
 fi
@@ -209,13 +277,27 @@ REMOTE
 
 echo "[5/8] Activating through canonical installer..."
 echo "CONTROL_PLANE_RESTART=EXPECTED reason=deploy"
-ssh_pi bash -s -- "$REMOTE_UPLOAD_DIR" <<'REMOTE'
+ACTIVATION_STARTED=1
+# A disconnected client or a zero exit without the installer's positive
+# completion receipt cannot establish that activation finished.
+if ACTIVATION_RECEIPT="$(ssh_pi bash -s -- "$REMOTE_UPLOAD_DIR" <<'REMOTE'
 set -euo pipefail
 upload="$1"
 candidate="$(find "$upload/extracted" -mindepth 1 -maxdepth 1 -type d -name 'MCP-Pi-*' -print -quit)"
 test -n "$candidate"
 sudo "$candidate/install.sh" --no-setup
 REMOTE
+)"; then
+    if ! grep -Fxq 'INSTALL_VERIFIED' <<< "$ACTIVATION_RECEIPT"; then
+        echo "Installer did not return INSTALL_VERIFIED" >&2
+        false
+    fi
+    printf '%s\n' "$ACTIVATION_RECEIPT"
+else
+    activation_rc=$?
+    echo "Installer SSH failed rc=$activation_rc" >&2
+    false
+fi
 ACTIVATED=1
 echo "CONTROL_PLANE_RESTORED reason=deploy"
 

@@ -169,7 +169,7 @@ Use `scripts/run-resumable.sh status <job-id>` / `log <job-id>` after a control-
 
 The deployer proves Git/source provenance, builds/transfers/verifies the canonical bundle, validates the candidate and systemd units, delegates activation/rollback to bundled `install.sh`, performs production acceptance and records deployed commit/package/binary evidence.
 
-If acceptance fails after activation, rollback remains the installer's responsibility.
+If acceptance fails after confirmed activation, the maintainer script delegates rollback to the installed canonical installer. It requires the installer's exact rollback receipt, a fresh read-back of the preflight runtime's SHA-256 and optional Git marker (explicitly absent for a manual install), and active Admin/MCP services and ready endpoints before emitting its own `ROLLBACK_VERIFIED` / `CONTROL_PLANE_RESTORED` markers. An absent prior executable or malformed identity aborts before activation; use the canonical installer for an initial installation. A failed or receipt-less activation SSH session is uncertain rather than a proven rollback: the script exits 90, preserves the remote transfer, and directs the operator to inspect the resumable job and appliance. Failed rollback proof also exits 90 and preserves the transfer and installer recovery evidence. Do not retry or roll back blindly. The disposable fake-SSH regression in the portable validation profile verifies these orchestration outcomes; it is not physical rollback acceptance.
 
 ## Production acceptance
 
