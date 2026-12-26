@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/flosch/pongo2/v6"
+	"golang.org/x/sys/unix"
 	"mcp-gateway-adapter/internal/buildinfo"
 	"mcp-gateway-adapter/internal/core"
 	"mcp-gateway-adapter/internal/discovery"
@@ -242,31 +244,50 @@ func safeLocalRedirect(val string) string {
 // Authentication Handlers
 // ---------------------------------------------------------------------------
 
-const bootstrapTokenTTL = 15 * time.Minute
+const (
+	bootstrapTokenTTL      = 15 * time.Minute
+	maxBootstrapTokenBytes = 4096
+)
 
 func (s *Server) readBootstrapToken() (string, error) {
-	info, err := os.Lstat(s.cfg.BootstrapTokenFile)
+	// Like the session signing key, validate the opened inode rather than a
+	// path stat followed by an unbounded read. A substituted FIFO cannot
+	// stall the anonymous setup/login handler.
+	path := s.cfg.BootstrapTokenFile
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return "", err
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() <= 0 {
-		return "", fmt.Errorf("bootstrap token must be a non-empty regular file and not a symlink")
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 ||
+		info.Size() <= 0 || info.Size() > maxBootstrapTokenBytes {
+		return "", errors.New("bootstrap token must be a bounded private regular file")
 	}
-	if info.Mode().Perm()&0o077 != 0 {
-		return "", fmt.Errorf("bootstrap token permissions are too broad")
+	data, err := io.ReadAll(io.LimitReader(f, maxBootstrapTokenBytes+1))
+	if err != nil || int64(len(data)) != info.Size() {
+		return "", errors.New("bootstrap token read incomplete")
 	}
-	if time.Since(info.ModTime()) > bootstrapTokenTTL {
-		return "", fmt.Errorf("bootstrap token expired")
+	// A stable, fresh file must still be present at the configured path.
+	current, err := os.Lstat(path)
+	if err != nil || !os.SameFile(info, current) || info.Mode() != current.Mode() ||
+		info.Size() != current.Size() || !info.ModTime().Equal(current.ModTime()) {
+		return "", errors.New("bootstrap token changed during observation")
 	}
-	data, err := os.ReadFile(s.cfg.BootstrapTokenFile)
-	if err != nil {
-		return "", err
+	age := time.Since(current.ModTime())
+	if age < 0 || age >= bootstrapTokenTTL {
+		return "", errors.New("bootstrap token timestamp is outside its validity window")
 	}
 	token := strings.TrimSpace(string(data))
 	if token == "" {
-		return "", fmt.Errorf("bootstrap token is empty")
+		return "", errors.New("bootstrap token is empty")
 	}
 	return token, nil
+}
+
+func (s *Server) renderBootstrapUnavailable(w http.ResponseWriter, r *http.Request) {
+	s.renderStatus(w, r, "setup.html", pongo2.Context{"bootstrap_unavailable": true}, http.StatusServiceUnavailable)
 }
 
 func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
@@ -283,7 +304,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 
 	expectedToken, err := s.readBootstrapToken()
 	if err != nil {
-		http.Error(w, "Initial setup is unavailable; use the local CLI setup command.", http.StatusServiceUnavailable)
+		s.renderBootstrapUnavailable(w, r)
 		return
 	}
 
@@ -323,6 +344,15 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Failed to prepare Admin credentials.", http.StatusInternalServerError)
 		return
 	}
+	// Password derivation is deliberately expensive. Recheck the credential
+	// before committing so expiry or replacement observed during that work
+	// does not authorize setup with stale evidence.
+	currentToken, err := s.readBootstrapToken()
+	if err != nil || subtle.ConstantTimeCompare([]byte(currentToken), []byte(expectedToken)) != 1 {
+		s.RecordAudit(r, "admin_bootstrap_denied", "", "", false, "INVALID_BOOTSTRAP_TOKEN", "Initial Admin bootstrap token changed or expired", false)
+		s.renderBootstrapUnavailable(w, r)
+		return
+	}
 	activity := s.auditEntry(r, "admin_bootstrap", "", "", true, "", "Initial Admin user configured")
 	if err := s.cfg.Store.BootstrapAdminAudited(r.Context(), hash, activity); err != nil {
 		if errors.Is(err, registry.ErrBootstrapComplete) {
@@ -350,10 +380,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if !hasAdmin {
-				if _, err := s.readBootstrapToken(); err == nil {
-					http.Redirect(w, r, "/setup", http.StatusFound)
-					return
-				}
+				// Setup owns the validity check and local recovery guidance.
+				http.Redirect(w, r, "/setup", http.StatusFound)
+				return
 			}
 		}
 		if sess.Username != "" {

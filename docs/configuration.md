@@ -20,7 +20,7 @@ Admin binds to loopback by default. From a remote workstation use an SSH forward
 
 Replace USER and APPLIANCE with your SSH login and host, keep the tunnel open, and visit `http://127.0.0.1:8080/`. For a fresh Web bootstrap visit `/setup`, privately retrieve the token using the installer's printed command, and choose a password. For an expired token use CLI setup below; do not expose Admin to solve a bootstrap failure.
 
-A fresh non-interactive install exposes `/setup` only while no enabled Admin exists and a valid one-time bootstrap token is present. Successful Web or CLI setup removes the token.
+A fresh non-interactive install exposes the `/setup` credential form only while no enabled Admin exists and a valid one-time bootstrap token is present. The token must be a bounded private regular file, not a symlink, with a modification timestamp within its 15-minute validity window (future timestamps are not valid). When no enabled Admin exists and the token is unavailable or invalid, the setup page shows local CLI recovery instead of a credential form. Successful Web or CLI setup removes the token.
 
 The Web bootstrap commits the initial Admin and its audit in one Registry transaction, conditioned on no enabled Admin existing. A stale submission cannot overwrite a concurrently configured account. Token cleanup follows commit; it is not a filesystem/SQLite transaction. If a response is interrupted, open Login to check the current state instead of repeating setup blindly. System displays residual token metadata without the value. A residual token cannot reopen bootstrap while an enabled Admin exists; review cleanup locally.
 

@@ -10,6 +10,13 @@
     </div>
 
     {% include "locale_picker.html" %}
+    {% if bootstrap_unavailable %}
+    <div role="alert" class="rounded-lg border border-amber-800 p-3 text-sm text-amber-300 space-y-2">
+      <p>{{ tr("Initial setup is unavailable. Use the local CLI setup command.") }}</p>
+      <p><code>sudo -u mcp-gateway mcp-gateway setup</code></p>
+      <a href="/login" class="underline">{{ tr("Sign In") }}</a>
+    </div>
+    {% else %}
     {% if not confidential_access %}
     <p role="alert" class="rounded-lg border border-amber-800 p-3 text-sm text-amber-300">{{ tr("This connection is not verified confidential. Use trusted HTTPS or a trusted local SSH forward before entering credentials.") }}</p>
     {% endif %}
@@ -38,6 +45,7 @@
     <div class="text-center text-xs text-slate-500">
       {{ tr("The bootstrap token expires after 15 minutes and is deleted after successful setup.") }}
     </div>
+    {% endif %}
   </div>
 </div>
 {% endblock %}
