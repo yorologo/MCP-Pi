@@ -277,14 +277,17 @@ func NewGatewayServer(bridge *BridgeConfig, state *AdapterState) *mcp.Server {
 			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 				if method == "tools/list" {
 					allowed, err := bridge.GetAllowedTools(ctx)
-					if err == nil {
-						catalogMu.Lock()
-						if !toolSetsEqual(currentAllowed, allowed) {
-							syncServerTools(server, bridge, state, allowed)
-							currentAllowed = cloneToolSet(allowed)
-						}
-						catalogMu.Unlock()
+					if err != nil {
+						// Never present the last registered tools as a fresh
+						// successful catalog when the Registry scan failed.
+						return nil, fmt.Errorf("Tool catalog unavailable; retry after gateway recovery")
 					}
+					catalogMu.Lock()
+					if !toolSetsEqual(currentAllowed, allowed) {
+						syncServerTools(server, bridge, state, allowed)
+						currentAllowed = cloneToolSet(allowed)
+					}
+					catalogMu.Unlock()
 				}
 				return next(ctx, method, req)
 			}

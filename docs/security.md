@@ -21,7 +21,7 @@ A Grant authorizes one explicit capability at a scope:
 
 Global/wildcard access exists only as a deliberate configuration choice. The Core policy engine is the authority for both discovery and execution; **Check Effective Access** reuses that policy instead of implementing a UI-only approximation.
 
-A global appliance tool requires global scope, a Target operation requires Target scope, and a Project operation requires its Project scope. A capability being present in the catalog does not widen its execution scope.
+A global appliance tool requires global scope, a Target operation requires Target scope, and a Project operation requires its Project scope. A capability being present in the catalog does not widen its execution scope. The catalog evaluates one fresh Client and complete Grant scan per request; it is not an authorization cache. Ordinary and explicit privilege checks also scan the complete typed Grant rows without retaining an inventory. A later unreadable row or Registry error invalidates any earlier match. A live tools/list refresh returns a recoverable error instead of presenting a previously registered catalog as a successful fresh result. Invocation is separately authorized against current state; a catalog observation is not a transaction spanning subsequent actions.
 
 ## Structured writes
 

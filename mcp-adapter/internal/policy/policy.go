@@ -137,26 +137,25 @@ func AuthorizeClient(
 		return deny("CLIENT_DISABLED", fmt.Sprintf("Client '%s' is disabled", clientID)), nil
 	}
 
-	grants, err := store.GetClientGrants(ctx, clientID)
+	// Evaluate matching grants as they stream. Always consume the complete
+	// typed scan: a later unreadable row must invalidate an earlier match.
+	active, matched := false, false
+	err = store.VisitGrants(ctx, clientID, func(grant registry.Grant) {
+		if !grant.Enabled {
+			return
+		}
+		active = true
+		if !matched {
+			matched = grantMatchesTool(grant, allowedCaps, toolName, targetID, projectID, forCatalog)
+		}
+	})
 	if err != nil {
 		return Decision{}, fmt.Errorf("load client grants: %w", err)
 	}
-	if len(grants) == 0 {
+	if !active {
 		return deny("TOOL_NOT_ALLOWED", fmt.Sprintf("Client '%s' has no active grants", clientID)), nil
 	}
 
-	matched := false
-	for _, grant := range grants {
-		// ADB's device-level privilege is never inherited through a generic
-		// wildcard or a Project-scoped grant, even during catalog generation.
-		if toolName == "android_status" && (grant.TargetID == "" || grant.TargetID == "*" || grant.ProjectID != "*") {
-			continue
-		}
-		if grantCapabilityMatches(grant, allowedCaps, toolName != "android_status") && (forCatalog || grantToolScopeMatches(toolName, grant, targetID, projectID)) {
-			matched = true
-			break
-		}
-	}
 	if !matched {
 		return deny("TOOL_NOT_ALLOWED", fmt.Sprintf("Client '%s' lacks grant capability for tool '%s'", clientID, toolName)), nil
 	}
@@ -263,20 +262,32 @@ func AuthorizePrivilegeRequest(
 		return deny("PRIVILEGE_GRANT_REQUIRED", fmt.Sprintf("Client '%s' is disabled", clientID)), nil
 	}
 
-	grants, err := store.GetClientGrants(ctx, clientID)
+	matched := false
+	err = store.VisitGrants(ctx, clientID, func(grant registry.Grant) {
+		if !matched && grantCapabilityMatches(grant, []string{TargetPrivilegeCapability}, false) && grantScopeMatches(grant, targetID, projectID) {
+			matched = true
+		}
+	})
 	if err != nil {
 		return Decision{}, fmt.Errorf("load privilege grants: %w", err)
 	}
-	for _, grant := range grants {
-		if grantCapabilityMatches(grant, []string{TargetPrivilegeCapability}, false) && grantScopeMatches(grant, targetID, projectID) {
-			return allow(), nil
-		}
+	if matched {
+		return allow(), nil
 	}
 
 	return deny(
 		"PRIVILEGE_GRANT_REQUIRED",
 		fmt.Sprintf("Client '%s' requires an explicit %s grant for %s/%s", clientID, TargetPrivilegeCapability, targetID, projectID),
 	), nil
+}
+
+// The same predicate serves catalog and invocation; only the established
+// catalog-mode scope deferral differs. ADB never inherits generic wildcard.
+func grantMatchesTool(grant registry.Grant, allowedCaps []string, toolName, targetID, projectID string, forCatalog bool) bool {
+	if toolName == "android_status" && (grant.TargetID == "" || grant.TargetID == "*" || grant.ProjectID != "*") {
+		return false
+	}
+	return grantCapabilityMatches(grant, allowedCaps, toolName != "android_status") && (forCatalog || grantToolScopeMatches(toolName, grant, targetID, projectID))
 }
 
 func grantCapabilityMatches(
@@ -373,12 +384,50 @@ func CatalogForClient(ctx context.Context, store *registry.Store, clientID strin
 	}
 
 	out := make([]string, 0, len(tools))
+	known := false
 	for _, tool := range tools {
-		decision, err := AuthorizeClient(ctx, store, clientID, "", "", tool, true)
-		if err != nil {
-			return nil, err
+		if _, ok := ToolCapabilities[tool]; ok {
+			known = true
+			break
 		}
-		if decision.Allowed {
+	}
+	// Preserve empty/unknown-only precedence without touching Registry.
+	if !known {
+		return out, nil
+	}
+	clientID = strings.TrimSpace(clientID)
+	client, err := store.GetClient(ctx, clientID)
+	if err != nil {
+		if registry.ErrorCode(err) == "CLIENT_NOT_FOUND" {
+			return out, nil
+		}
+		return nil, fmt.Errorf("load client: %w", err)
+	}
+	if !client.Enabled {
+		return out, nil
+	}
+	// A catalog is one ephemeral grant observation, not a per-tool database
+	// query or persistent authorization cache. Invocation still rechecks.
+	matched := make([]bool, len(tools))
+	err = store.VisitGrants(ctx, clientID, func(grant registry.Grant) {
+		if !grant.Enabled {
+			return
+		}
+		for i, tool := range tools {
+			if matched[i] {
+				continue
+			}
+			if caps, ok := ToolCapabilities[tool]; ok {
+				matched[i] = grantMatchesTool(grant, caps, tool, "", "", true)
+			}
+		}
+	})
+	if err != nil {
+		return nil, fmt.Errorf("load client grants: %w", err)
+	}
+	// Keep caller ordering and duplicates exactly as before.
+	for i, tool := range tools {
+		if matched[i] {
 			out = append(out, tool)
 		}
 	}

@@ -1045,3 +1045,60 @@ func TestHTTPBudgetSurvivesBothProtocolRequestContexts(t *testing.T) {
 		})
 	}
 }
+
+// A live SDK session must not silently present the previous catalog after
+// its complete Grant observation becomes unreadable.
+func TestLiveToolCatalogFailsClosedAndRecovers(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	bridge := getSeededClientBridgeConfig(t, "catalog-fixture", "read", true)
+	store, err := registry.OpenStore(ctx, bridge.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	state := NewAdapterState()
+	state.SetReady(true, "ready", nil)
+	server := NewGatewayServer(bridge, state)
+	a, b := mcp.NewInMemoryTransports()
+	go func() { _ = server.Run(ctx, a) }()
+	client := mcp.NewClient(&mcp.Implementation{Name: "catalog-test", Version: "1"}, nil)
+	session, err := client.Connect(ctx, b, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	got, err := session.ListTools(ctx, nil)
+	if err != nil || got == nil || len(got.Tools) == 0 {
+		t.Fatalf("initial catalog %v %v", got, err)
+	}
+	if _, err := store.DB().ExecContext(ctx, "UPDATE grants SET enabled='malformed' WHERE client_id='catalog-fixture'"); err != nil {
+		t.Fatal(err)
+	}
+	got, err = session.ListTools(ctx, nil)
+	if err == nil || got != nil {
+		t.Errorf("registry failure replayed stale catalog: result present=%v error=%v", got != nil, err)
+	}
+	// The error must not disclose a raw SQLite diagnostic or fixture identity.
+	if err != nil && (strings.Contains(err.Error(), "malformed") || strings.Contains(err.Error(), "catalog-fixture")) {
+		t.Errorf("private error detail: %v", err)
+	}
+	call, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "health", Arguments: map[string]any{}})
+	if err == nil && (call == nil || !call.IsError) {
+		t.Errorf("call bypassed registry failure: %+v %v", call, err)
+	}
+	if _, err := store.DB().ExecContext(ctx, "UPDATE grants SET enabled=0 WHERE client_id='catalog-fixture'"); err != nil {
+		t.Fatal(err)
+	}
+	got, err = session.ListTools(ctx, nil)
+	if err != nil || got == nil || len(got.Tools) != 0 {
+		t.Errorf("revocation after recovery: %v %v", got, err)
+	}
+	if _, err := store.DB().ExecContext(ctx, "UPDATE grants SET enabled=1 WHERE client_id='catalog-fixture'"); err != nil {
+		t.Fatal(err)
+	}
+	got, err = session.ListTools(ctx, nil)
+	if err != nil || got == nil || len(got.Tools) == 0 {
+		t.Errorf("fresh catalog after repair: %v %v", got, err)
+	}
+}
