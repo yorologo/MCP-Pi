@@ -44,7 +44,7 @@ Diagnostic/recovery commands remain available so a disabled gateway can still be
 
 ## Target privilege
 
-Administrative execution is a second authorization gate; [security.md](security.md) is the source for Grants, approvals and privilege-backend semantics. During routine maintenance keep scope narrow and treat Doctor privilege-hygiene warnings as review items. Doctor evaluates configured privilege policies and wildcard scopes with the same whitespace normalization as execution, including legacy Registry values; invalid enabled policies are reported separately. These warnings are not proof of effective Client access or a privilege operation.
+Administrative execution is a second authorization gate; [security.md](security.md) is the source for Grants, approvals and privilege-backend semantics. During routine maintenance keep scope narrow and treat Doctor privilege-hygiene warnings as review items. Doctor evaluates configured privilege policies and wildcard scopes with the same whitespace normalization as execution, including legacy Registry values; invalid enabled policies are reported separately. These warnings are not proof of effective Client access or a privilege operation. Target diagnostics read configured Target metadata and selected reachability probes, not unrelated Project IDs or Task definitions; grant warnings are independently evaluated. Required Registry integrity and relevant Target records still must be readable; a failed grant scan is reported as incomplete rather than using partial results.
 
 A remote command/task that exits non-zero is an execution error. MCP-Pi preserves stdout/stderr/exit code in the structured result rather than treating transport success as command success.
 

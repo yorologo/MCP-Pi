@@ -396,13 +396,17 @@ type DoctorCheck struct {
 }
 
 func (c *Core) privilegeHygieneChecks(ctx context.Context) []DoctorCheck {
-	targets, err := c.store.ListTargets(ctx)
+	return []DoctorCheck{c.targetPrivilegeHygieneCheck(ctx), c.grantPrivilegeHygieneCheck(ctx)}
+}
+
+func (c *Core) targetPrivilegeHygieneCheck(ctx context.Context) DoctorCheck {
+	targets, err := c.store.ListTargetDiagnostics(ctx)
 	if err != nil {
-		return []DoctorCheck{{
+		return DoctorCheck{
 			Name: "Privilege Hygiene: Target Policies", Passed: false,
 			Message:  "unable to inspect Target privilege policies: " + err.Error(),
 			Severity: "warning", Required: false,
-		}}
+		}
 	}
 	var alwaysAllow, invalidPolicies []string
 	for _, target := range targets {
@@ -436,18 +440,21 @@ func (c *Core) privilegeHygieneChecks(ctx context.Context) []DoctorCheck {
 		}
 	}
 
-	grants, err := c.store.ListGrants(ctx, "")
+	return targetCheck
+}
+
+func (c *Core) grantPrivilegeHygieneCheck(ctx context.Context) DoctorCheck {
+	var broadAdmin []string
+	err := c.store.VisitGrants(ctx, "", func(grant registry.Grant) {
+		if targetScope, projectScope, broad := policy.BroadTargetAdminScope(grant); broad {
+			broadAdmin = append(broadAdmin, fmt.Sprintf("%s:%s/%s", grant.ClientID, targetScope, projectScope))
+		}
+	})
 	if err != nil {
-		return append([]DoctorCheck{targetCheck}, DoctorCheck{
+		return DoctorCheck{
 			Name: "Privilege Hygiene: target_admin Scope", Passed: false,
 			Message:  "unable to inspect target_admin grants: " + err.Error(),
 			Severity: "warning", Required: false,
-		})
-	}
-	var broadAdmin []string
-	for _, grant := range grants {
-		if targetScope, projectScope, broad := policy.BroadTargetAdminScope(grant); broad {
-			broadAdmin = append(broadAdmin, fmt.Sprintf("%s:%s/%s", grant.ClientID, targetScope, projectScope))
 		}
 	}
 	sort.Strings(broadAdmin)
@@ -460,7 +467,7 @@ func (c *Core) privilegeHygieneChecks(ctx context.Context) []DoctorCheck {
 	if len(broadAdmin) > 0 {
 		grantCheck.Message = "enabled target_admin grants with wildcard scope: " + strings.Join(broadAdmin, ", ")
 	}
-	return []DoctorCheck{targetCheck, grantCheck}
+	return grantCheck
 }
 
 func (c *Core) GatewayDoctor(ctx context.Context, requestID string, opts DoctorOptions) Response {
@@ -507,7 +514,7 @@ func (c *Core) gatewayDoctor(ctx context.Context, requestID string, opts DoctorO
 	targetStatus := "SKIP"
 	targetMsg := "Target probes not requested"
 	if opts.CheckTargets {
-		targets, err := c.store.ListTargets(ctx)
+		targets, err := c.store.ListTargetDiagnostics(ctx)
 		if err != nil {
 			checks = append(checks, DoctorCheck{
 				Name: "Target Registry", Passed: false, Message: err.Error(), Severity: "error", Required: true,

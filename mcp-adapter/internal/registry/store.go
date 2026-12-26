@@ -105,6 +105,13 @@ type TargetSummary struct {
 	Projects        []string `json:"projects"`
 }
 
+// TargetDiagnosticRecord is the configured metadata needed for privilege
+// hygiene and reachability selection, not a Project or Task inventory.
+type TargetDiagnosticRecord struct {
+	ID, Platform, PrivilegePolicy string
+	Enabled                       bool
+}
+
 // TargetAdminSummary is an inventory row plus a private stale-form
 // precondition. It is not part of the MCP inventory response.
 type TargetAdminSummary struct {
@@ -258,6 +265,33 @@ func (s *Store) ListTargets(ctx context.Context) ([]TargetSummary, error) {
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate targets: %w", err)
+	}
+	return out, nil
+}
+
+// ListTargetDiagnostics deliberately does not hydrate unrelated Project IDs.
+// A reachability probe still obtains the selected Target's full typed record.
+func (s *Store) ListTargetDiagnostics(ctx context.Context) ([]TargetDiagnosticRecord, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT id, platform, privilege_policy, enabled FROM targets ORDER BY id")
+	if err != nil {
+		return nil, fmt.Errorf("list Target diagnostics: %w", err)
+	}
+	defer rows.Close()
+	var out []TargetDiagnosticRecord
+	for rows.Next() {
+		var item TargetDiagnosticRecord
+		var enabled int
+		if err := rows.Scan(&item.ID, &item.Platform, &item.PrivilegePolicy, &enabled); err != nil {
+			return nil, fmt.Errorf("scan Target diagnostics: %w", err)
+		}
+		item.Enabled = enabled != 0
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate Target diagnostics: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -684,6 +718,22 @@ func scanClient(row scanner) (Client, error) {
 }
 
 func (s *Store) ListGrants(ctx context.Context, clientID string) ([]Grant, error) {
+	var out []Grant
+	if err := s.VisitGrants(ctx, clientID, func(grant Grant) {
+		out = append(out, grant)
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// VisitGrants streams the same typed rows and ordering as ListGrants. A visitor
+// must not call back into Store while the rows hold its connection. Treat all
+// observations as incomplete if the method returns an error.
+func (s *Store) VisitGrants(ctx context.Context, clientID string, visit func(Grant)) error {
+	if visit == nil {
+		return fmt.Errorf("grant visitor is required")
+	}
 	query := `
 SELECT id, client_id, target_id, project_id, capability, enabled, created_at
 FROM grants
@@ -698,22 +748,24 @@ FROM grants
 
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("list grants: %w", err)
+		return fmt.Errorf("list grants: %w", err)
 	}
 	defer rows.Close()
 
-	var out []Grant
 	for rows.Next() {
 		grant, err := scanGrant(rows)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		out = append(out, grant)
+		visit(grant)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate grants: %w", err)
+		return fmt.Errorf("iterate grants: %w", err)
 	}
-	return out, nil
+	return ctx.Err()
 }
 
 func (s *Store) GetClientGrants(ctx context.Context, clientID string) ([]Grant, error) {
