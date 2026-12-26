@@ -153,6 +153,18 @@ func GeneratePasswordHash(password string) (string, error) {
 	return fmt.Sprintf("scrypt:32768:8:1$%s$%s", salt, hex.EncodeToString(dk)), nil
 }
 
+// A submitted login identity is not trusted account metadata. Keep audit
+// rows bounded even on already rate-limited requests, and escape control
+// characters in short identities. Large identities remain correlatable
+// without storing input-sized text (or an ambiguous truncated prefix).
+func loginAuditIdentity(value string) string {
+	const maxLiteralBytes = 64
+	if len(value) > maxLiteralBytes {
+		return fmt.Sprintf("sha256:%x (%d bytes)", sha256.Sum256([]byte(value)), len(value))
+	}
+	return strconv.Quote(value)
+}
+
 type loginFailureRecord struct {
 	Count        int
 	LastTime     time.Time

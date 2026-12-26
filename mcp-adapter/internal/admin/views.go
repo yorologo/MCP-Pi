@@ -430,7 +430,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	// Rate limiting
 	if s.loginLimiter.IsRateLimited(ip) || s.loginLimiter.IsRateLimited(username) {
-		s.RecordAudit(r, "admin_login_rate_limited", "", "", false, "RATE_LIMITED", fmt.Sprintf("IP %s or user %s locked out", ip, username), false)
+		s.RecordAudit(r, "admin_login_rate_limited", "", "", false, "RATE_LIMITED", fmt.Sprintf("IP %s or user %s locked out", loginAuditIdentity(ip), loginAuditIdentity(username)), false)
 		sess.Flash("Too many failed login attempts. Please wait 1 minute.", "danger")
 		s.render(w, r, "login.html", pongo2.Context{
 			"error": "Too many failed login attempts. Please wait 1 minute.",
@@ -443,7 +443,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if err != nil || adminUser == nil || !adminUser.Enabled {
 		s.loginLimiter.RecordFailure(ip)
 		s.loginLimiter.RecordFailure(username)
-		s.RecordAudit(r, "admin_login_failed", "", "", false, "AUTH_FAILED", fmt.Sprintf("User '%s' not found or disabled", username), false)
+		s.RecordAudit(r, "admin_login_failed", "", "", false, "AUTH_FAILED", fmt.Sprintf("User %s not found or disabled", loginAuditIdentity(username)), false)
 		s.render(w, r, "login.html", pongo2.Context{
 			"error": "Invalid username or password.",
 			"next":  next,
@@ -458,7 +458,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if len(password) == 0 || len(password) > 1024 || !CheckPasswordHash(adminUser.PasswordHash, password) {
 		s.loginLimiter.RecordFailure(ip)
 		s.loginLimiter.RecordFailure(username)
-		s.RecordAudit(r, "admin_login_failed", "", "", false, "AUTH_FAILED", fmt.Sprintf("Bad password for user '%s'", username), false)
+		s.RecordAudit(r, "admin_login_failed", "", "", false, "AUTH_FAILED", fmt.Sprintf("Bad password for user %s", loginAuditIdentity(username)), false)
 		s.render(w, r, "login.html", pongo2.Context{
 			"error": "Invalid username or password.",
 			"next":  next,
@@ -478,7 +478,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if err := s.cfg.Store.UpdateAdminLogin(r.Context(), username); err != nil {
 		s.RecordAudit(r, "admin_login_metadata", "", "", false, "STORE_ERROR", err.Error(), false)
 	}
-	s.RecordAudit(r, "admin_login_success", "", "", true, "", fmt.Sprintf("Admin '%s' logged in", username), false)
+	s.RecordAudit(r, "admin_login_success", "", "", true, "", fmt.Sprintf("Admin %s logged in", loginAuditIdentity(username)), false)
 	s.persistLoginLanguage(r)
 
 	http.Redirect(w, r, safeLocalRedirect(next), http.StatusFound)
