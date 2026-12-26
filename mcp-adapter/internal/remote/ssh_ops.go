@@ -73,32 +73,85 @@ func (s *SSHTransport) ResolveCanonicalPath(
 	return canonical, nil
 }
 
+// The Windows producer emits a final marker only after successful enumeration.
+// A zero exit with an empty or partial stream is not proof of an empty directory.
+const windowsDirectoryEnd = "MCP_DIRECTORY_END"
+
+func windowsDirectoryListingScript(canonicalPath string, limit int) string {
+	return "$ErrorActionPreference='Stop';$p=" + powerShellQuote(canonicalPath) + ";" +
+		"$limit=" + strconv.Itoa(limit) + ";" +
+		"if(-not (Test-Path -LiteralPath $p)){exit 2};" +
+		"$item=Get-Item -LiteralPath $p -Force;if(-not $item.PSIsContainer){exit 3};" +
+		"Get-ChildItem -LiteralPath $p -Force | Sort-Object Name | Select-Object -First $limit | ForEach-Object {" +
+		"$name=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($_.Name));" +
+		"$type=if(($_.Attributes -band [IO.FileAttributes]::ReparsePoint)-ne 0){'symlink'}elseif($_.PSIsContainer){'directory'}else{'file'};" +
+		"$size=if($_.PSIsContainer){''}else{$_.Length};Write-Output ($name+\"`t\"+$type+\"`t\"+$size)};" +
+		"Write-Output '" + windowsDirectoryEnd + "'"
+}
+
 // Preserve the final tab when a directory or directory symlink has no size.
-func parseWindowsDirectoryListing(stdout string) ([]DirectoryEntry, error) {
+func parseWindowsDirectoryListing(stdout string, limit int) ([]DirectoryEntry, error) {
+	invalid := func() ([]DirectoryEntry, error) {
+		return nil, NewError("SSH_FAILED", "Incomplete or invalid Windows directory listing", 0)
+	}
 	var entries []DirectoryEntry
-	for _, line := range strings.Split(stdout, "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
+	seen := map[string]bool{}
+	for stdout != "" {
+		line, rest, complete := strings.Cut(stdout, "\n")
+		if !complete {
+			return invalid()
 		}
-		parts := strings.SplitN(strings.TrimSuffix(line, "\r"), "\t", 3)
+		line = strings.TrimSuffix(line, "\r")
+		stdout = rest
+		if line == windowsDirectoryEnd {
+			if stdout != "" {
+				return invalid()
+			}
+			return entries, nil
+		}
+		if len(entries) >= limit {
+			return invalid()
+		}
+		parts := strings.Split(line, "\t")
 		if len(parts) != 3 {
-			return nil, NewError("SSH_FAILED", "Invalid Windows directory listing response", 0)
+			return invalid()
 		}
-		nameBytes, err := base64.StdEncoding.DecodeString(parts[0])
-		if err != nil {
-			return nil, NewError("SSH_FAILED", "Invalid Windows directory entry encoding", 0)
+		nameBytes, err := base64.StdEncoding.Strict().DecodeString(parts[0])
+		name := string(nameBytes)
+		if err != nil || !utf8.Valid(nameBytes) || name == "" || name == "." || name == ".." ||
+			strings.ContainsAny(name, "/\\\x00") || seen[name] {
+			return invalid()
 		}
-		entry := DirectoryEntry{Name: string(nameBytes), Type: parts[1]}
+		seen[name] = true
+		entry := DirectoryEntry{Name: name, Type: parts[1]}
+		switch entry.Type {
+		case "file":
+			if parts[2] == "" {
+				return invalid()
+			}
+		case "directory":
+			if parts[2] != "" {
+				return invalid()
+			}
+		case "symlink":
+		default:
+			return invalid()
+		}
 		if parts[2] != "" {
-			size, err := strconv.ParseInt(strings.TrimSpace(parts[2]), 10, 64)
-			if err != nil {
-				return nil, NewError("SSH_FAILED", "Invalid Windows directory entry size", 0)
+			size, ok := parseMetadataInteger(parts[2])
+			if !ok || size < 0 {
+				return invalid()
 			}
 			entry.Size = &size
 		}
 		entries = append(entries, entry)
 	}
-	return entries, nil
+	return invalid()
+}
+
+func parseMetadataInteger(value string) (int64, bool) {
+	n, err := strconv.ParseInt(value, 10, 64)
+	return n, err == nil && strconv.FormatInt(n, 10) == value
 }
 
 func (s *SSHTransport) ListDirectory(
@@ -113,15 +166,7 @@ func (s *SSHTransport) ListDirectory(
 	}
 	var command string
 	if isWindowsTarget(target) {
-		script := "$p=" + powerShellQuote(canonicalPath) + ";" +
-			"$limit=" + strconv.Itoa(limit) + ";" +
-			"if(-not (Test-Path -LiteralPath $p)){exit 2};" +
-			"$item=Get-Item -LiteralPath $p -Force;if(-not $item.PSIsContainer){exit 3};" +
-			"Get-ChildItem -LiteralPath $p -Force | Sort-Object Name | Select-Object -First $limit | ForEach-Object {" +
-			"$name=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($_.Name));" +
-			"$type=if(($_.Attributes -band [IO.FileAttributes]::ReparsePoint)-ne 0){'symlink'}elseif($_.PSIsContainer){'directory'}else{'file'};" +
-			"$size=if($_.PSIsContainer){''}else{$_.Length};Write-Output ($name+\"`t\"+$type+\"`t\"+$size)}"
-		command = buildPowerShellCommand(script)
+		command = buildPowerShellCommand(windowsDirectoryListingScript(canonicalPath, limit))
 	} else {
 		command = "p=" + shellQuote(canonicalPath) + "; limit=" + strconv.Itoa(limit) + `; ` +
 			`if [ ! -e "$p" ]; then exit 2; fi; if [ ! -d "$p" ]; then exit 3; fi; ` +
@@ -147,7 +192,7 @@ func (s *SSHTransport) ListDirectory(
 		return nil, err
 	}
 	if isWindowsTarget(target) {
-		return parseWindowsDirectoryListing(result.Stdout)
+		return parseWindowsDirectoryListing(result.Stdout, limit)
 	}
 	return parsePOSIXDirectoryListing(result.Stdout, limit)
 }
@@ -195,6 +240,39 @@ func parsePOSIXDirectoryListing(stdout string, limit int) ([]DirectoryEntry, err
 	return entries, nil
 }
 
+func windowsFileStatScript(canonicalPath string) string {
+	return "$ErrorActionPreference='Stop';$p=" + powerShellQuote(canonicalPath) + ";" +
+		"if(-not (Test-Path -LiteralPath $p)){exit 2};$i=Get-Item -LiteralPath $p -Force;" +
+		"$type=if(($i.Attributes -band [IO.FileAttributes]::ReparsePoint)-ne 0){'symlink'}elseif($i.PSIsContainer){'directory'}else{'file'};" +
+		"$size=if($i.PSIsContainer){0}else{$i.Length};$mtime=([DateTimeOffset]$i.LastWriteTimeUtc).ToUnixTimeSeconds();" +
+		"Write-Output ($type+\"`t\"+$size+\"`t\"+$mtime)"
+}
+
+func parseFileStat(stdout string) (FileStat, error) {
+	invalid := func() (FileStat, error) {
+		return FileStat{}, NewError("SSH_FAILED", "Incomplete or invalid file stat response", 0)
+	}
+	line, rest, complete := strings.Cut(stdout, "\n")
+	if !complete || rest != "" {
+		return invalid()
+	}
+	parts := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
+	if len(parts) != 3 {
+		return invalid()
+	}
+	switch parts[0] {
+	case "file", "directory", "symlink", "other":
+	default:
+		return invalid()
+	}
+	size, validSize := parseMetadataInteger(parts[1])
+	mtime, validMTime := parseMetadataInteger(parts[2])
+	if !validSize || size < 0 || !validMTime {
+		return invalid()
+	}
+	return FileStat{Exists: true, Type: parts[0], Size: size, MTime: mtime}, nil
+}
+
 func (s *SSHTransport) FileStat(
 	ctx context.Context,
 	target registry.Target,
@@ -203,12 +281,7 @@ func (s *SSHTransport) FileStat(
 ) (FileStat, error) {
 	var command string
 	if isWindowsTarget(target) {
-		script := "$p=" + powerShellQuote(canonicalPath) + ";" +
-			"if(-not (Test-Path -LiteralPath $p)){exit 2};$i=Get-Item -LiteralPath $p -Force;" +
-			"$type=if(($i.Attributes -band [IO.FileAttributes]::ReparsePoint)-ne 0){'symlink'}elseif($i.PSIsContainer){'directory'}else{'file'};" +
-			"$size=if($i.PSIsContainer){0}else{$i.Length};$mtime=([DateTimeOffset]$i.LastWriteTimeUtc).ToUnixTimeSeconds();" +
-			"Write-Output ($type+\"`t\"+$size+\"`t\"+$mtime)"
-		command = buildPowerShellCommand(script)
+		command = buildPowerShellCommand(windowsFileStatScript(canonicalPath))
 	} else {
 		command = "p=" + shellQuote(canonicalPath) + `; if [ ! -e "$p" ] && [ ! -L "$p" ]; then exit 2; fi; ` +
 			`type=other; [ -L "$p" ] && type=symlink || { [ -d "$p" ] && type=directory || { [ -f "$p" ] && type=file || true; }; }; ` +
@@ -227,19 +300,7 @@ func (s *SSHTransport) FileStat(
 	if err := rejectTruncatedRead(result); err != nil {
 		return FileStat{}, err
 	}
-	parts := strings.Split(strings.TrimSpace(result.Stdout), "\t")
-	if len(parts) != 3 {
-		return FileStat{}, NewError("SSH_FAILED", "Invalid file stat response", 0)
-	}
-	size, err := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64)
-	if err != nil {
-		return FileStat{}, NewError("SSH_FAILED", "Invalid file size in stat response", 0)
-	}
-	mtime, err := strconv.ParseInt(strings.TrimSpace(parts[2]), 10, 64)
-	if err != nil {
-		return FileStat{}, NewError("SSH_FAILED", "Invalid mtime in stat response", 0)
-	}
-	return FileStat{Exists: true, Type: parts[0], Size: size, MTime: mtime}, nil
+	return parseFileStat(result.Stdout)
 }
 
 func (s *SSHTransport) ReadFile(

@@ -712,7 +712,7 @@ func TestParseWindowsDirectoryListing(t *testing.T) {
 		{"malformed", "ZGly\tdirectory\r\n", 0, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			entries, err := parseWindowsDirectoryListing(tc.payload)
+			entries, err := parseWindowsDirectoryListing(tc.payload+windowsDirectoryEnd+"\r\n", 20)
 			if tc.wantError {
 				if ErrorCode(err) != "SSH_FAILED" || entries != nil {
 					t.Fatalf("malformed response accepted: %+v %v", entries, err)
@@ -739,7 +739,7 @@ func TestWindowsDirectoryListingPreservesEmptySizeField(t *testing.T) {
 	transport := localSSHShim(t)
 	target := localTarget()
 	target.Platform = "windows"
-	if err := os.WriteFile(transport.SSHBinary, []byte("#!/bin/sh\nprintf '%s' "+shellQuote("ZGly\tdirectory\t\r\n")+"\n"), 0700); err != nil {
+	if err := os.WriteFile(transport.SSHBinary, []byte("#!/bin/sh\nprintf '%s' "+shellQuote("ZGly\tdirectory\t\r\n"+windowsDirectoryEnd+"\r\n")+"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	entries, err := transport.ListDirectory(context.Background(), target, `C:\fixture`, 20, time.Second)
