@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"mcp-gateway-adapter/internal/processcapture"
 	"mcp-gateway-adapter/internal/registry"
 	"mcp-gateway-adapter/internal/sqliteutil"
 )
@@ -1265,32 +1266,66 @@ func getTemperature(path string) any {
 	return round1(val / 1000.0)
 }
 
-func getThrottled(ctx context.Context) string {
-	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+const (
+	firmwareObservationLimit = 128
+	serviceObservationLimit  = 16 * 1024
+	observationStderrLimit   = 4 * 1024
+)
+
+// localObservationOutput requires a complete bounded transcript within the
+// same command context. A direct child exiting is not enough: descendants
+// may still hold its pipes, and successful exit must not mask truncation.
+func localObservationOutput(parent context.Context, timeout time.Duration, stdoutLimit int, name string, args ...string) ([]byte, bool) {
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
-	if _, err := exec.LookPath("vcgencmd"); err == nil {
-		out, err := exec.CommandContext(probe, "vcgencmd", "get_throttled").Output()
-		if err == nil {
-			parts := strings.Split(strings.TrimSpace(string(out)), "=")
-			if len(parts) == 2 {
-				return parts[1]
-			}
-		}
+	cmd := exec.CommandContext(ctx, name, args...)
+	if cmd.Err != nil || ctx.Err() != nil {
+		return nil, false
 	}
-	return "unknown"
+	stdout := processcapture.Buffer{Limit: stdoutLimit, OnTruncate: cancel}
+	stderr := processcapture.Buffer{Limit: observationStderrLimit, OnTruncate: cancel}
+	err := processcapture.Run(ctx, cmd, nil, &stdout, &stderr)
+	if err != nil || ctx.Err() != nil || stdout.Truncated || stderr.Truncated {
+		return nil, false
+	}
+	return stdout.Bytes(), true
+}
+
+func getThrottled(ctx context.Context) string {
+	out, ok := localObservationOutput(ctx, 2*time.Second, firmwareObservationLimit, "vcgencmd", "get_throttled")
+	if !ok {
+		return "unknown"
+	}
+	// vcgencmd emits one named hexadecimal bitfield. Keep the measured
+	// value (including historical flags) without interpreting arbitrary text.
+	raw := string(out)
+	if strings.HasSuffix(raw, "\r\n") {
+		raw = strings.TrimSuffix(raw, "\r\n")
+	} else {
+		raw = strings.TrimSuffix(raw, "\n")
+	}
+	hexDigits, ok := strings.CutPrefix(raw, "throttled=0x")
+	if !ok || len(hexDigits) == 0 || len(hexDigits) > 8 {
+		return "unknown"
+	}
+	if _, err := strconv.ParseUint(hexDigits, 16, 32); err != nil {
+		return "unknown"
+	}
+	return "0x" + hexDigits
 }
 
 func getServiceStates(ctx context.Context, services []string) map[string]string {
-	states := unknownServiceStates(services)
 	if len(services) == 0 || !systemdAvailable() {
-		return states
+		return unknownServiceStates(services)
 	}
-	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
+	return observeServiceStates(ctx, services)
+}
+
+func observeServiceStates(ctx context.Context, services []string) map[string]string {
 	args := append([]string{"show", "--no-pager", "--property=Id", "--property=ActiveState", "--property=LoadState", "--"}, services...)
-	output, err := exec.CommandContext(probe, "systemctl", args...).Output()
-	if err != nil {
-		return states
+	output, ok := localObservationOutput(ctx, 5*time.Second, serviceObservationLimit, "systemctl", args...)
+	if !ok {
+		return unknownServiceStates(services)
 	}
 	return parseServiceStates(string(output), services)
 }
@@ -1305,35 +1340,64 @@ func unknownServiceStates(services []string) map[string]string {
 
 func parseServiceStates(output string, services []string) map[string]string {
 	states := unknownServiceStates(services)
-	seen := map[string]bool{}
-	for _, block := range strings.Split(strings.TrimSpace(output), "\n\n") {
-		fields := map[string]string{}
+	seen := make(map[string]bool, len(services))
+	// Parse the three selected properties. Even a damaged record may name
+	// a unit whose earlier observation must be invalidated. Never break
+	// early before noticing an identity later in that record.
+	output = strings.ReplaceAll(output, "\r\n", "\n")
+	for _, block := range strings.Split(strings.Trim(output, "\n"), "\n\n") {
+		if block == "" {
+			continue
+		}
+		var id, load, active string
+		var idSeen, loadSeen, activeSeen, attributed bool
 		valid := true
 		for _, line := range strings.Split(block, "\n") {
 			key, value, ok := strings.Cut(line, "=")
-			if !ok || key == "" {
+			if !ok || value == "" {
 				valid = false
-				break
+				continue
 			}
-			if _, exists := fields[key]; exists {
+			switch key {
+			case "Id":
+				if _, wanted := states[value]; wanted {
+					attributed = true
+					if seen[value] {
+						valid = false
+					}
+					seen[value] = true
+					states[value] = "unknown"
+				}
+				if idSeen {
+					valid = false
+				}
+				idSeen, id = true, value
+			case "LoadState":
+				if loadSeen {
+					valid = false
+				}
+				loadSeen, load = true, value
+			case "ActiveState":
+				if activeSeen {
+					valid = false
+				}
+				activeSeen, active = true, value
+			default:
 				valid = false
-				break
 			}
-			fields[key] = value
 		}
-		id := fields["Id"]
-		if _, wanted := states[id]; !wanted {
+		if !valid || !idSeen || !loadSeen || !activeSeen {
+			// If a damaged record cannot be attributed to a requested
+			// unit, no previously observed unit can be proven unique.
+			if !attributed {
+				return unknownServiceStates(services)
+			}
 			continue
 		}
-		if seen[id] {
-			states[id] = "unknown"
+		if _, wanted := states[id]; !wanted || load != "loaded" {
 			continue
 		}
-		seen[id] = true
-		if !valid || fields["LoadState"] != "loaded" {
-			continue
-		}
-		switch fields["ActiveState"] {
+		switch active {
 		case "active", "reloading":
 			states[id] = "active"
 		case "failed":

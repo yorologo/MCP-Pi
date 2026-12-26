@@ -619,6 +619,8 @@ func TestMaintenanceExclusiveLock(t *testing.T) {
 func FuzzParseServiceStates(f *testing.F) {
 	f.Add("Id=a.service\nLoadState=loaded\nActiveState=active")
 	f.Add("Id=a.service\nLoadState=not-found\nActiveState=failed")
+	f.Add("Id=a.service\nLoadState=loaded\nActiveState=active\n\ninvalid\nId=a.service")
+	f.Add("Id=a.service\nId=b.service\nLoadState=loaded\nActiveState=active")
 	f.Fuzz(func(t *testing.T, input string) {
 		out := parseServiceStates(input, []string{"a.service", "b.service"})
 		if len(out) != 2 {

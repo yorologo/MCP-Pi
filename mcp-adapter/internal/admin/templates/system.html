@@ -52,7 +52,7 @@
       <div><dt class="text-slate-400">{{ tr("Uptime (seconds)") }}</dt><dd>{% if observation.uptime_seconds != nil %}{{ observation.uptime_seconds }}{% else %}{{ tr("Unknown") }}{% endif %}</dd></div>
       <div><dt class="text-slate-400">{{ tr("CPU load (1 / 5 / 15 min)") }}</dt><dd>{% if observation.cpu_load["1m"] != nil %}{{ observation.cpu_load["1m"]|floatformat:2 }} / {{ observation.cpu_load["5m"]|floatformat:2 }} / {{ observation.cpu_load["15m"]|floatformat:2 }}{% else %}{{ tr("Unknown") }}{% endif %}</dd></div>
       <div><dt class="text-slate-400">{{ tr("Temperature (°C)") }}</dt><dd>{% if observation.temperature_c != nil %}{{ observation.temperature_c|floatformat:1 }}{% else %}{{ tr("Unknown") }}{% endif %}</dd></div>
-      <div><dt class="text-slate-400">{{ tr("Throttling") }}</dt><dd>{{ observation.throttled }}</dd></div>
+      <div><dt class="text-slate-400">{{ tr("Throttling") }}</dt><dd>{% if observation.throttled == "unknown" %}{{ tr("Unknown") }}{% else %}{{ observation.throttled }}{% endif %}</dd></div>
       <div><dt class="text-slate-400">{{ tr("zram0 allocated memory (MiB)") }}</dt><dd>{% if observation.zram.available %}{{ observation.zram.allocated_mib }}{% else %}{{ tr("Unknown") }}{% endif %}</dd></div>
       {% if observation.zram.available %}
       <div><dt class="text-slate-400">{{ tr("zram0 original data (MiB)") }}</dt><dd>{{ observation.zram.original_mib }}</dd></div>
@@ -74,7 +74,7 @@
     <h2 class="text-base font-semibold text-white">{{ tr("Service status") }}</h2>
     <p class="field-help">{{ tr("Active is not end-to-end client readiness. Inactive scheduled one-shot jobs can be normal. Unknown is not verified.") }}</p>
     <dl class="space-y-2 text-sm">
-      {% for unit,state in observation.services %}<div class="flex flex-wrap gap-2 justify-between"><dt class="font-mono break-all">{{ unit }}</dt><dd>{{ state }}</dd></div>{% endfor %}
+      {% for unit,state in observation.services %}<div class="flex flex-wrap gap-2 justify-between"><dt class="font-mono break-all">{{ unit }}</dt><dd>{{ tr(state) }}</dd></div>{% endfor %}
     </dl>
     <p class="field-help">{{ tr("Use") }} <a class="underline" href="/maintenance">{{ tr("Maintenance & Diagnostics") }}</a> {{ tr("for readiness and connector prerequisites. External connectors require provider-issued credentials and a trusted installation; their activation remains an appliance-administrator action.") }}</p>
   </section>
