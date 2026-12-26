@@ -461,6 +461,11 @@ validate_rollback_preconditions() {
     [ -n "$registry_backup" ] || fail "rollback Registry backup path is empty"
     [ -s "$registry_backup" ] || fail "rollback Registry backup is missing: $registry_backup"
     [ -x "$INSTALL_DIR/bin/mcp-gateway-adapter" ] || fail "current Go binary is required to restore Registry"
+    # The snapshot must be readable by the runtime that will actually consume
+    # it. A nonempty file (or a schema supported by the current restore command)
+    # does not establish integrity or compatibility with the previous runtime.
+    as_service "$PREVIOUS_DIR/bin/mcp-gateway-adapter" status -db "$registry_backup" >/dev/null ||
+        fail "rollback Registry snapshot failed previous runtime validation; no rollback mutation performed"
 }
 
 restore_registry_for_rollback() {
