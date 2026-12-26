@@ -22,7 +22,7 @@ import (
 
 // Test configuration must mirror the appliance's 0700 private directory.
 // testing.T.TempDir does not guarantee the permissions of its child directory.
-func privateAdminTempDir(t *testing.T) string {
+func privateAdminTempDir(t testing.TB) string {
 	t.Helper()
 	dir, err := os.MkdirTemp(t.TempDir(), "private-")
 	if err != nil {
@@ -31,7 +31,7 @@ func privateAdminTempDir(t *testing.T) string {
 	return dir
 }
 
-func setupTestAdminServer(t *testing.T) (*Server, *registry.Store) {
+func setupTestAdminServer(t testing.TB) (*Server, *registry.Store) {
 	t.Helper()
 	ctx := context.Background()
 	tempDir := privateAdminTempDir(t)

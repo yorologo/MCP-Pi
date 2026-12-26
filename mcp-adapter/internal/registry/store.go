@@ -345,7 +345,9 @@ WHERE id = ?
 	return t, nil
 }
 
-func (s *Store) ListProjects(ctx context.Context, targetID string) ([]Project, error) {
+// ListProjectRecords returns configured Project metadata in scope, without
+// reading independent Task definitions. Use ListProjects for full inventory.
+func (s *Store) ListProjectRecords(ctx context.Context, targetID string) ([]Project, error) {
 	query := `
 SELECT id, target_id, display_name, root, read_enabled, write_enabled, enabled
 FROM projects
@@ -380,6 +382,14 @@ FROM projects
 		return nil, fmt.Errorf("close project rows: %w", err)
 	}
 
+	return out, nil
+}
+
+func (s *Store) ListProjects(ctx context.Context, targetID string) ([]Project, error) {
+	out, err := s.ListProjectRecords(ctx, targetID)
+	if err != nil {
+		return nil, err
+	}
 	for i := range out {
 		out[i].Tasks, err = s.tasksForProject(ctx, out[i].TargetID, out[i].ID)
 		if err != nil {

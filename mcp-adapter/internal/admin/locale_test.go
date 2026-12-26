@@ -41,7 +41,7 @@ func (f *adminHTTPFixture) request(method, path string, form url.Values, remote 
 func (f *adminHTTPFixture) local(method, path string, form url.Values) *httptest.ResponseRecorder {
 	return f.request(method, path, form, "127.0.0.1:43210", nil)
 }
-func (f *adminHTTPFixture) login(t *testing.T, password string) {
+func (f *adminHTTPFixture) login(t testing.TB, password string) {
 	t.Helper()
 	rec := f.local(http.MethodGet, "/login", nil)
 	csrf := extractCSRFToken(rec.Body.String())

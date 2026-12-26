@@ -567,12 +567,10 @@ func (s *Server) handleTargetsList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The inventory already contains each configured project's count from
+	// the same Registry statement. Do not hydrate tasks just to count rows.
 	var viewTargets []map[string]interface{}
 	for _, t := range targets {
-		projects, err := s.cfg.Store.ListProjects(r.Context(), t.ID)
-		if s.failStoreRead(w, r, "list_target_projects", err) {
-			return
-		}
 		viewTargets = append(viewTargets, map[string]interface{}{
 			"id":               t.ID,
 			"display_name":     t.DisplayName,
@@ -580,7 +578,7 @@ func (s *Server) handleTargetsList(w http.ResponseWriter, r *http.Request) {
 			"privilege_policy": t.PrivilegePolicy,
 			"enabled":          t.Enabled,
 			"adb_enabled":      t.ADBEnabled,
-			"project_count":    len(projects),
+			"project_count":    t.ProjectCount,
 		})
 	}
 
@@ -1459,7 +1457,7 @@ func projectListRows(projects []registry.Project) []projectListRow {
 
 func (s *Server) handleProjectsList(w http.ResponseWriter, r *http.Request) {
 	targetFilter := r.URL.Query().Get("target")
-	projects, err := s.cfg.Store.ListProjects(r.Context(), targetFilter)
+	projects, err := s.cfg.Store.ListProjectRecords(r.Context(), targetFilter)
 	if s.failStoreRead(w, r, "list_projects", err) {
 		return
 	}
@@ -2292,7 +2290,7 @@ func (s *Server) renderClientGrantsStatus(
 	if s.failStoreRead(w, r, "list_targets_for_grants", err) {
 		return false
 	}
-	projects, err := s.cfg.Store.ListProjects(r.Context(), "")
+	projects, err := s.cfg.Store.ListProjectRecords(r.Context(), "")
 	if s.failStoreRead(w, r, "list_projects_for_grants", err) {
 		return false
 	}
