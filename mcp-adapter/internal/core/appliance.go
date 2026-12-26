@@ -2,8 +2,10 @@ package core
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +20,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"mcp-gateway-adapter/internal/processcapture"
 	"mcp-gateway-adapter/internal/registry"
@@ -1571,6 +1574,50 @@ func readDeploymentMetadata(path string, limit int64) ([]byte, error) {
 	return data, nil
 }
 
+// Deployment evidence must have one unambiguous value for every top-level
+// member. The ordinary map decoder silently accepts the last duplicate.
+func decodeDeploymentRecord(data []byte) (map[string]any, error) {
+	if !utf8.Valid(data) {
+		return nil, errors.New("deployment record is not valid UTF-8")
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	first, err := dec.Token()
+	if err != nil || first != json.Delim('{') {
+		return nil, errors.New("deployment record is not a JSON object")
+	}
+	out := make(map[string]any)
+	for dec.More() {
+		token, err := dec.Token()
+		key, ok := token.(string)
+		if err != nil || !ok {
+			return nil, errors.New("deployment record has an invalid member")
+		}
+		if _, exists := out[key]; exists {
+			return nil, errors.New("deployment record contains duplicate members")
+		}
+		var value any
+		if err := dec.Decode(&value); err != nil {
+			return nil, errors.New("deployment record has an invalid value")
+		}
+		out[key] = value
+	}
+	if last, err := dec.Token(); err != nil || last != json.Delim('}') {
+		return nil, errors.New("deployment record is incomplete")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errors.New("deployment record has trailing data")
+	}
+	return out, nil
+}
+
+func validDeploymentHex(value string, size int) bool {
+	if len(value) != size*2 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
 func loadDeploymentProvenance(ctx context.Context) map[string]any {
 	home := os.Getenv("MCP_GATEWAY_HOME")
 	if home == "" {
@@ -1590,10 +1637,12 @@ func loadDeploymentProvenance(ctx context.Context) map[string]any {
 		if err != nil {
 			return map[string]any{"available": false, "verified": false, "verification_message": "deployment record is unreadable or exceeds size limit"}
 		}
-		var out map[string]any
-		if err := json.Unmarshal(data, &out); err != nil || out == nil {
-			return map[string]any{"available": false, "verified": false, "verification_message": "deployment record is not a JSON object"}
+		out, err := decodeDeploymentRecord(data)
+		if err != nil {
+			return map[string]any{"available": false, "verified": false, "verification_message": err.Error()}
 		}
+		// This is a live observation, never a field supplied by the record.
+		delete(out, "live_adapter_sha256")
 		out["available"] = true
 
 		recordedVerified, _ := out["verified"].(bool)
@@ -1605,6 +1654,13 @@ func loadDeploymentProvenance(ctx context.Context) map[string]any {
 		runtimeName, _ := out["runtime"].(string)
 		if !recordedVerified || expectedCommit == "" || expectedAdapter == "" || runtimeName != "go-only" {
 			out["verification_message"] = "deployment record is incomplete or was not previously accepted"
+			return out
+		}
+
+		// The deployer records a full Git SHA-1 and SHA-256, never an
+		// abbreviated commit or malformed expected digest. Reject before hashing.
+		if !validDeploymentHex(expectedCommit, 20) || !validDeploymentHex(expectedAdapter, 32) {
+			out["verification_message"] = "deployment record has an invalid commit or adapter SHA-256"
 			return out
 		}
 

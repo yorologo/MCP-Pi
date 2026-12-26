@@ -125,15 +125,15 @@ func TestLoadDeploymentProvenanceFromRuntime(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(runtimeDir, "bin", "mcp-gateway-adapter"), adapterContent, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(runtimeDir, ".deployed-git-sha"), []byte("abc123\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(runtimeDir, ".deployed-git-sha"), []byte("0123456789abcdef0123456789abcdef01234567\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	content := fmt.Sprintf(`{"commit":"abc123","branch":"develop","deployed_at":"2026-09-27T03:35:13Z","adapter_sha256":%q,"runtime":"go-only","verified":true}`, adapterSHA)
+	content := fmt.Sprintf(`{"commit":"0123456789abcdef0123456789abcdef01234567","branch":"develop","deployed_at":"2026-09-27T03:35:13Z","adapter_sha256":%q,"runtime":"go-only","verified":true}`, adapterSHA)
 	if err := os.WriteFile(filepath.Join(runtimeDir, ".deployment.json"), []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	got := loadDeploymentProvenance(context.Background())
-	if got["available"] != true || got["commit"] != "abc123" || got["branch"] != "develop" || got["verified"] != true {
+	if got["available"] != true || got["commit"] != "0123456789abcdef0123456789abcdef01234567" || got["branch"] != "develop" || got["verified"] != true {
 		t.Fatalf("unexpected deployment provenance: %#v", got)
 	}
 	if got["recorded_verified"] != true || got["live_adapter_sha256"] != adapterSHA {
@@ -151,10 +151,10 @@ func TestLoadDeploymentProvenanceRejectsStaleAcceptedRecord(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(runtimeDir, "bin", "mcp-gateway-adapter"), []byte("changed"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(runtimeDir, ".deployed-git-sha"), []byte("abc123\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(runtimeDir, ".deployed-git-sha"), []byte("0123456789abcdef0123456789abcdef01234567\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	content := `{"commit":"abc123","adapter_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","runtime":"go-only","verified":true}`
+	content := `{"commit":"0123456789abcdef0123456789abcdef01234567","adapter_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","runtime":"go-only","verified":true}`
 	if err := os.WriteFile(filepath.Join(runtimeDir, ".deployment.json"), []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -178,8 +178,8 @@ func TestLoadDeploymentProvenanceBudgetDoesNotReuseRecordedPass(t *testing.T) {
 	sum := sha256.Sum256(payload)
 	for name, data := range map[string][]byte{
 		"bin/mcp-gateway-adapter": payload,
-		".deployed-git-sha":       []byte("fixture\n"),
-		".deployment.json":        []byte(fmt.Sprintf(`{"commit":"fixture","adapter_sha256":%q,"runtime":"go-only","verified":true}`, hex.EncodeToString(sum[:]))),
+		".deployed-git-sha":       []byte("0123456789abcdef0123456789abcdef01234567\n"),
+		".deployment.json":        []byte(fmt.Sprintf(`{"commit":"0123456789abcdef0123456789abcdef01234567","adapter_sha256":%q,"runtime":"go-only","verified":true}`, hex.EncodeToString(sum[:]))),
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
 			t.Fatal(err)
@@ -794,7 +794,7 @@ func TestLoadDeploymentProvenanceInvalidMetadata(t *testing.T) {
 		{name: "directory-with-fallback", directory: true, fallback: true},
 		{name: "missing-primary-fallback", fallback: true, wantAvailable: true, wantVerified: true},
 		{name: "valid-primary", record: "valid", wantAvailable: true, wantVerified: true},
-		{name: "oversized-sha", record: "valid", sha: "fixture" + strings.Repeat(" ", 4096), wantAvailable: true},
+		{name: "oversized-sha", record: "valid", sha: "0123456789abcdef0123456789abcdef01234567" + strings.Repeat(" ", 4096), wantAvailable: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			defer func() {
@@ -814,10 +814,10 @@ func TestLoadDeploymentProvenanceInvalidMetadata(t *testing.T) {
 			}
 			payload := []byte("synthetic-runtime")
 			sum := sha256.Sum256(payload)
-			valid := fmt.Sprintf(`{"commit":"fixture","adapter_sha256":%q,"runtime":"go-only","verified":true}`, hex.EncodeToString(sum[:]))
+			valid := fmt.Sprintf(`{"commit":"0123456789abcdef0123456789abcdef01234567","adapter_sha256":%q,"runtime":"go-only","verified":true}`, hex.EncodeToString(sum[:]))
 			sha := tc.sha
 			if sha == "" {
-				sha = "fixture\n"
+				sha = "0123456789abcdef0123456789abcdef01234567\n"
 			}
 			files := map[string][]byte{
 				filepath.Join(dir, "bin", "mcp-gateway-adapter"): payload,

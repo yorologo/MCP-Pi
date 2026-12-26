@@ -706,8 +706,8 @@ func TestSystemDisplaysUnverifiedEmptyRuntimeAcrossLocales(t *testing.T) {
 	}
 	const emptySHA = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 	for name, data := range map[string]string{
-		".deployment.json":  fmt.Sprintf(`{"commit":"fixture","adapter_sha256":%q,"runtime":"go-only","verified":true}`, emptySHA),
-		".deployed-git-sha": "fixture\n", "bin/mcp-gateway-adapter": "",
+		".deployment.json":  fmt.Sprintf(`{"commit":"0123456789abcdef0123456789abcdef01234567","adapter_sha256":%q,"runtime":"go-only","verified":true,"live_adapter_sha256":"forged-live-hash"}`, emptySHA),
+		".deployed-git-sha": "0123456789abcdef0123456789abcdef01234567\n", "bin/mcp-gateway-adapter": "",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
 			t.Fatal(err)
@@ -724,7 +724,7 @@ func TestSystemDisplaysUnverifiedEmptyRuntimeAcrossLocales(t *testing.T) {
 			body := rec.Body.String()
 			if rec.Code != http.StatusOK || !strings.Contains(body, translateAdmin(lang, "Not verified")) ||
 				!strings.Contains(body, translateAdmin(lang, "Service status")) ||
-				!strings.Contains(body, "live adapter is invalid, changed or could not be hashed") || strings.Contains(body, emptySHA) {
+				!strings.Contains(body, "live adapter is invalid, changed or could not be hashed") || strings.Contains(body, emptySHA) || strings.Contains(body, "forged-live-hash") {
 				t.Fatalf("incorrect system observation: status=%d lang=%s", rec.Code, lang)
 			}
 		})

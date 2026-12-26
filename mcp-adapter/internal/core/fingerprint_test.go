@@ -57,8 +57,8 @@ func deploymentFingerprintFixture(t *testing.T, payload []byte) string {
 		t.Fatal(err)
 	}
 	hash := sha256.Sum256(payload)
-	record := fmt.Sprintf(`{"commit":"fixture","adapter_sha256":%q,"runtime":"go-only","verified":true}`, hex.EncodeToString(hash[:]))
-	for name, contents := range map[string][]byte{".deployment.json": []byte(record), ".deployed-git-sha": []byte("fixture\n")} {
+	record := fmt.Sprintf(`{"commit":"0123456789abcdef0123456789abcdef01234567","adapter_sha256":%q,"runtime":"go-only","verified":true}`, hex.EncodeToString(hash[:]))
+	for name, contents := range map[string][]byte{".deployment.json": []byte(record), ".deployed-git-sha": []byte("0123456789abcdef0123456789abcdef01234567\n")} {
 		if err := os.WriteFile(filepath.Join(dir, name), contents, 0600); err != nil {
 			t.Fatal(err)
 		}
