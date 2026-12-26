@@ -18,6 +18,8 @@
     <a href="/connections/chatgpt" class="btn-secondary">{{ tr("Configure ChatGPT tunnel") }}</a>
   </section>
 
+  <p class="field-help">{{ tr("Only enabled grants are listed. Actual access depends on client status, scope and policy. Use Check Effective Access in Grants.") }}</p>
+
   <div class="table-region" role="region" aria-label="{{ tr("Registered AI clients") }}" tabindex="0">
     <table class="data-table w-full" data-admin-table data-search-label="{{ tr("Filter AI clients...") }}">
       <thead class="text-slate-400 bg-slate-900/60 border-b border-slate-800 uppercase tracking-wider">
@@ -26,7 +28,7 @@
           <th class="py-3 px-4" data-sort-key="provider">{{ tr("Provider") }}</th>
           <th class="py-3 px-4" data-sort-key="protocol">{{ tr("Protocol") }}</th>
           <th class="py-3 px-4" data-sort-key="status">{{ tr("Status") }}</th>
-          <th class="py-3 px-4" data-sort-key="capabilities">{{ tr("Effective Capabilities") }}</th>
+          <th class="py-3 px-4" data-sort-key="capabilities">{{ tr("Configured capabilities") }}</th>
           <th class="py-3 px-4 text-right">{{ tr("Actions") }}</th>
         </tr>
       </thead>
@@ -45,12 +47,10 @@
           </td>
           <td class="py-3 px-4">
             <div class="flex max-w-sm flex-wrap gap-1 text-[10px]">
-              {% if c.grant_summary.structured_read %}<span class="rounded border border-slate-700 px-1.5 py-0.5">{{ tr("Read") }}</span>{% endif %}
-              {% if c.grant_summary.structured_write %}<span class="rounded border border-amber-800 px-1.5 py-0.5 text-amber-300">{{ tr("Write") }}</span>{% endif %}
-              {% if c.grant_summary.tasks %}<span class="rounded border border-indigo-800 px-1.5 py-0.5 text-indigo-300">{{ tr("Tasks") }}</span>{% endif %}
-              {% if c.grant_summary.target_shell %}<span class="rounded border border-rose-800 px-1.5 py-0.5 text-rose-300">{{ tr("Target shell") }}</span>{% endif %}
-              {% if c.grant_summary.target_admin %}<span class="rounded border border-amber-800 px-1.5 py-0.5 text-amber-300">{{ tr("Target admin") }}</span>{% endif %}
-              {% if c.grant_summary.gateway_admin %}<span class="rounded border border-fuchsia-800 px-1.5 py-0.5 text-fuchsia-300">{{ tr("Gateway admin") }}</span>{% endif %}
+              {% for capability in c.configured_grants %}
+                <span class="rounded border px-1.5 py-0.5 font-mono break-all {% if capability == '*' or capability == 'target_admin' or capability == 'target_shell' or capability == 'admin' %}border-amber-800 text-amber-300{% else %}border-slate-700{% endif %}">{{ capability }}</span>
+              {% endfor %}
+              {% if c.unknown_capability %}<span class="rounded border border-amber-800 px-1.5 py-0.5 text-amber-300">{{ tr("Unrecognized capability") }}</span>{% endif %}
               {% if c.grant_count == 0 %}<span class="text-slate-500">{{ tr("No active grants") }}</span>{% endif %}
             </div>
           </td>

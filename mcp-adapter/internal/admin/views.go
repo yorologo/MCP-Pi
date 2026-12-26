@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1927,50 +1928,55 @@ func (s *Server) handleClientsList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var viewClients []map[string]interface{}
-	for _, c := range clients {
-		grants, err := s.cfg.Store.ListGrants(r.Context(), c.ID)
-		if s.failStoreRead(w, r, "list_client_grants", err) {
+	// Display configured enabled grants, not inferred effective authorization.
+	// Stream the complete typed inventory once; a corrupt row invalidates the
+	// entire observation rather than permitting partial or misleading badges.
+	capabilities := policy.GrantCapabilities()
+	type grantSummary struct {
+		enabled int
+		known   map[string]bool
+		unknown bool
+	}
+	summaries := make(map[string]*grantSummary, len(clients))
+	for _, client := range clients {
+		summaries[client.ID] = &grantSummary{known: make(map[string]bool)}
+	}
+	err = s.cfg.Store.VisitGrants(r.Context(), "", func(g registry.Grant) {
+		summary := summaries[g.ClientID]
+		if summary == nil || !g.Enabled {
 			return
 		}
-		summary := map[string]bool{
-			"structured_write": false,
-			"tasks":            false,
-			"target_shell":     false,
-			"target_admin":     false,
-			"gateway_admin":    false,
+		summary.enabled++
+		capability := strings.TrimSpace(g.Capability)
+		if _, found := slices.BinarySearch(capabilities, capability); found {
+			summary.known[capability] = true
+		} else {
+			summary.unknown = true
 		}
-		for _, g := range grants {
-			if !g.Enabled {
-				continue
-			}
-			capability := strings.TrimSpace(g.Capability)
-			if capability == "*" || capability == "write" {
-				summary["structured_write"] = true
-			}
-			if capability == "*" || capability == "tasks" {
-				summary["tasks"] = true
-			}
-			if capability == "*" || capability == "target_shell" {
-				summary["target_shell"] = true
-			}
-			if capability == "target_admin" {
-				summary["target_admin"] = true
-			}
-			if capability == "*" || capability == "admin" {
-				summary["gateway_admin"] = true
+	})
+	if s.failStoreRead(w, r, "list_client_grants", err) {
+		return
+	}
+
+	viewClients := make([]map[string]interface{}, 0, len(clients))
+	for _, c := range clients {
+		summary := summaries[c.ID]
+		var configured []string
+		for _, capability := range capabilities {
+			if summary.known[capability] {
+				configured = append(configured, capability)
 			}
 		}
 		viewClients = append(viewClients, map[string]interface{}{
-			"id":              c.ID,
-			"display_name":    c.DisplayName,
-			"provider":        c.Provider,
-			"protocol":        c.Protocol,
-			"notes":           c.Notes,
-			"enabled":         c.Enabled,
-			"grant_summary":   summary,
-			"client_revision": c.ConfigRevision(),
-			"grant_count":     len(grants),
+			"id":                 c.ID,
+			"display_name":       c.DisplayName,
+			"provider":           c.Provider,
+			"protocol":           c.Protocol,
+			"enabled":            c.Enabled,
+			"configured_grants":  configured,
+			"unknown_capability": summary.unknown,
+			"client_revision":    c.ConfigRevision(),
+			"grant_count":        summary.enabled,
 		})
 	}
 

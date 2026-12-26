@@ -189,10 +189,16 @@ try {
   await evaluate('document.querySelector("#grant-target").value="journey-target";document.querySelector("#grant-target").dispatchEvent(new Event("change",{bubbles:true}));document.querySelector("#grant-project").value="journey-project";document.querySelector("#capability-read").click();document.querySelector("#grant-form").requestSubmit()');
   await waitFor("/clients/journey-client/grants",'form[action$="/status"]',"en");
   await checkRead(true);
+  await navigate("/clients",clientToggle,"en");
+  assert.equal(await evaluate(`document.querySelector('th[data-sort-key="capabilities"]').textContent.trim()`),"Configured capabilities");
+  assert.equal(await evaluate(`document.querySelector(${JSON.stringify(clientToggle)}).closest("tr").cells[4].innerText.trim()`),"read");
   await navigate("/clients/journey-client/grants",'form[action$="/status"]',"en");
   await evaluate(`document.querySelector('form[action$="/status"]').requestSubmit()`);
   await waitFor("/clients/journey-client/grants",'button[role="checkbox"][aria-checked="false"]',"en");
   await checkRead(false);
+  await navigate("/clients",clientToggle,"en");
+  assert.equal(await evaluate(`document.querySelector(${JSON.stringify(clientToggle)}).closest("tr").cells[4].innerText.trim()`),"No active grants");
+  console.log("ADMIN_CLIENT_INVENTORY_PASS");
   await navigate("/maintenance",'form[action="/maintenance/backup"]',"en");
   await evaluate(`document.querySelector('form[action="/maintenance/backup"]').requestSubmit()`);
   await waitFor("/maintenance",'form[action="/maintenance/verify-backup"]',"en");
