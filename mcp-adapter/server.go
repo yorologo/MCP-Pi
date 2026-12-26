@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"log"
 	"net"
@@ -144,8 +145,11 @@ func (b *BridgeConfig) CallBridge(ctx context.Context, toolName string, argsJSON
 		argsJSON = []byte("{}")
 	}
 	var args map[string]any
-	if err := json.Unmarshal(argsJSON, &args); err != nil {
-		return fail("INVALID_ARGUMENTS", "Tool arguments must be a JSON object.")
+	// The raw request must not silently change intent through duplicate
+	// object members, malformed UTF-8 or unpaired Unicode surrogates.
+	// Reuse the same strict standard decoder as stored Task arguments.
+	if err := jsonv2.Unmarshal(argsJSON, &args); err != nil || args == nil {
+		return fail("INVALID_ARGUMENTS", "Tool arguments must be a valid Unicode JSON object with unique member names.")
 	}
 	resp := c.Invoke(ctx, core.Invocation{
 		ClientID:  b.ClientID,
