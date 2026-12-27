@@ -122,7 +122,7 @@ The Grants table presents one access scope per exact Client/Target/Project combi
 
 Selections containing `*` or `target_admin` require explicit **High-impact access** confirmation even for a specific Target and Project. The server repeats this check; JavaScript is only progressive enhancement. `*` covers compatible ordinary capabilities but never grants `target_admin`, and `target_admin` does not grant `target_shell`.
 
-**Check Effective Access** continues to use the real Policy Engine. For `run_command` it also evaluates the live Target privilege gate without consuming a pending one-use approval.
+**Check Effective Access** uses the real Policy Engine and the configuration gates of the selected tool. Gateway-wide tools need no Target or Project; target diagnostics require a concrete Target, and Project tools require both. Wildcard Grants do not establish access to every resource, and read-disabled Projects deny the same structured reading tools as runtime. A positive check is not a connectivity, path, task or execution test. For `run_command` the explicit check also evaluates the live Target privilege gate without consuming a pending one-use approval.
 
 ## Safety defaults
 

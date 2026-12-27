@@ -273,6 +273,23 @@ try {
   await evaluate('document.querySelector("#grant-target").value="journey-target";document.querySelector("#grant-target").dispatchEvent(new Event("change",{bubbles:true}));document.querySelector("#grant-project").value="journey-project";document.querySelector("#capability-read").click();document.querySelector("#grant-form").requestSubmit()');
   await waitFor("/clients/journey-client/grants",'form[action$="/status"]',"en");
   await checkRead(true);
+  assert.ok(await evaluate('document.body.innerText.includes("Reachability and execution are not verified.")'));
+  // Only the actual tool scope is selectable; policy success does not
+  // imply network or path reachability.
+  await evaluate('document.querySelector("#check-tool").value="health";document.querySelector("#check-tool").dispatchEvent(new Event("change",{bubbles:true}))');
+  assert.deepEqual(await evaluate('[document.querySelector("#check-target").disabled,document.querySelector("#check-project").disabled,document.querySelector("#check-privilege").disabled]'),[true,true,true]);
+  await evaluate('document.querySelector("#check-tool").value="target_status";document.querySelector("#check-tool").dispatchEvent(new Event("change",{bubbles:true}))');
+  assert.deepEqual(await evaluate('[document.querySelector("#check-target").disabled,document.querySelector("#check-project").disabled,document.querySelector("#check-privilege").disabled]'),[false,true,true]);
+  await navigate(taskPage,'#read',"en");
+  await submitForm('form:has(#read)',{read:false},taskPage,'#read:not([checked])');
+  await navigate("/clients/journey-client/grants","#grant-form","en");
+  await checkRead(false);
+  assert.ok(await evaluate('document.body.innerText.includes("Read capability is disabled for this project")'));
+  await navigate(taskPage,'#read',"en");
+  await submitForm('form:has(#read)',{read:true},taskPage,'#read[checked]');
+  await navigate("/clients/journey-client/grants","#grant-form","en");
+  await checkRead(true);
+  console.log("ADMIN_EFFECTIVE_ACCESS_PARITY_PASS");
   await navigate("/clients",clientToggle,"en");
   assert.equal(await evaluate(`document.querySelector('th[data-sort-key="capabilities"]').textContent.trim()`),"Configured capabilities");
   assert.equal(await evaluate(`document.querySelector(${JSON.stringify(clientToggle)}).closest("tr").cells[4].innerText.trim()`),"read");

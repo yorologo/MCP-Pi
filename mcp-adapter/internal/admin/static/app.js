@@ -164,6 +164,22 @@ function setupDataTable(table) {
   apply();
 }
 
+function setupEffectiveAccess(form) {
+  const tool = form.querySelector('#check-tool');
+  const target = form.querySelector('#check-target');
+  const project = form.querySelector('#check-project');
+  const privilege = form.querySelector('#check-privilege');
+  if (!tool || !target || !project || !privilege) return;
+  const apply = () => {
+    const scope = tool.options[tool.selectedIndex]?.dataset?.toolScope;
+    target.disabled = scope === 'gateway';
+    project.disabled = scope !== 'project';
+    privilege.disabled = tool.value !== 'run_command';
+  };
+  tool.addEventListener('change', apply);
+  apply();
+}
+
 function setupProjectScope(targetSelect) {
   const projectSelectId = targetSelect?.dataset?.projectSelect;
   if (!projectSelectId) return;
@@ -444,6 +460,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   document.querySelectorAll('[data-project-select]').forEach(setupProjectScope);
+  document.querySelectorAll('[data-access-check]').forEach(setupEffectiveAccess);
   document.querySelectorAll('table[data-admin-table]').forEach(setupDataTable);
   document.querySelectorAll('[data-grant-builder]').forEach(setupGrantBuilder);
   document.querySelectorAll('[data-tooltip-trigger]').forEach(setupTooltip);

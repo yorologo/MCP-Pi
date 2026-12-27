@@ -679,7 +679,7 @@ func TestSettingsTimezonePersistsAndRendersEndToEnd(t *testing.T) {
 	}
 }
 
-func TestEffectiveAccessWildcardMeansNoScopeConstraint(t *testing.T) {
+func TestEffectiveAccessWildcardDoesNotRepresentConcreteRequest(t *testing.T) {
 	srv, _ := setupTestAdminServer(t)
 	rec := httptest.NewRecorder()
 	srv.handleClientSubroutes(rec, adminFormRequest(http.MethodPost, "/clients/test-client/grants/check", url.Values{
@@ -691,8 +691,8 @@ func TestEffectiveAccessWildcardMeansNoScopeConstraint(t *testing.T) {
 		t.Fatalf("access check returned %d: %s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	if strings.Contains(body, "TARGET_NOT_FOUND") || !strings.Contains(body, "ALLOWED") {
-		t.Fatalf("wildcard access check was interpreted as a literal Target: %s", body)
+	if strings.Contains(body, "TARGET_NOT_FOUND") || !strings.Contains(body, "CONCRETE_SCOPE_REQUIRED") || !strings.Contains(body, ">DENIED</div>") {
+		t.Fatalf("wildcard access check did not require a concrete scope: %s", body)
 	}
 }
 

@@ -142,6 +142,7 @@ run_profile(){
       grep -Fq "ADMIN_OPERATOR_JOURNEY_PASS" "$dir/admin-browser.log"
       grep -Fq "ADMIN_CLIENT_TASK_REVISION_PASS" "$dir/admin-browser.log"
       grep -Fq "ADMIN_CLIENT_INVENTORY_PASS" "$dir/admin-browser.log"
+      grep -Fq "ADMIN_EFFECTIVE_ACCESS_PARITY_PASS" "$dir/admin-browser.log"
       grep -Fq "ADMIN_SETTINGS_REVISION_PASS" "$dir/admin-browser.log"
       grep -Fq "ADMIN_ACTIVITY_PAGINATION_PASS" "$dir/admin-browser.log"
       grep -Fq "ADMIN_ACTIVITY_DETAIL_PASS" "$dir/admin-browser.log"

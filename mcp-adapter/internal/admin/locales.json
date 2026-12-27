@@ -1,5 +1,15 @@
 {
   "es": {
+    "Gateway": "Gateway",
+    "Checks current configuration and required scope; it does not verify connection, paths, tasks or execution. For": "Comprueba la configuración actual y el alcance requerido; no verifica la conexión, rutas, tareas ni ejecución. Para",
+    "No Target selected": "Ningún dispositivo seleccionado",
+    "No Project selected": "Ningún proyecto seleccionado",
+    "Select a specific Target for this tool.": "Selecciona un dispositivo concreto para esta herramienta.",
+    "Select a specific Target and Project for this tool.": "Selecciona un dispositivo y un proyecto concretos para esta herramienta.",
+    "Tool is not in the gateway catalog.": "La herramienta no está en el catálogo del gateway.",
+    "Read capability is disabled for this project": "La lectura está deshabilitada para este proyecto",
+    "Allowed by current policy and Target privilege gate. Execution is not verified.": "Permitido por la política actual y el control de privilegios del dispositivo. La ejecución no está verificada.",
+    "Allowed by current configuration gates. Reachability and execution are not verified.": "Permitido por los controles de configuración actuales. La conectividad y la ejecución no están verificadas.",
     "Activity detail": "Detalle de actividad",
     "Byte range": "Intervalo de bytes",
     "Download these exact bytes": "Descargar estos bytes exactos",
@@ -783,6 +793,16 @@
     "🔨 Run Safe Maintenance": "🔨 Ejecutar mantenimiento seguro"
   },
   "pt": {
+    "Gateway": "Gateway",
+    "Checks current configuration and required scope; it does not verify connection, paths, tasks or execution. For": "Verifica a configuração atual e o escopo necessário; não verifica conexão, caminhos, tarefas nem execução. Para",
+    "No Target selected": "Nenhum dispositivo selecionado",
+    "No Project selected": "Nenhum projeto selecionado",
+    "Select a specific Target for this tool.": "Selecione um dispositivo específico para esta ferramenta.",
+    "Select a specific Target and Project for this tool.": "Selecione um dispositivo e um projeto específicos para esta ferramenta.",
+    "Tool is not in the gateway catalog.": "A ferramenta não está no catálogo do gateway.",
+    "Read capability is disabled for this project": "A leitura está desabilitada para este projeto",
+    "Allowed by current policy and Target privilege gate. Execution is not verified.": "Permitido pela política atual e pelo controle de privilégios do dispositivo. A execução não foi verificada.",
+    "Allowed by current configuration gates. Reachability and execution are not verified.": "Permitido pelos controles de configuração atuais. A conectividade e a execução não foram verificadas.",
     "Activity detail": "Detalhes da atividade",
     "Byte range": "Intervalo de bytes",
     "Download these exact bytes": "Baixar estes bytes exatos",

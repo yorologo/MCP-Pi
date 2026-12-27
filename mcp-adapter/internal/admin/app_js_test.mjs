@@ -37,6 +37,14 @@ const targetSelect = {
   addEventListener: (event, callback) => { targetHandlers[event] = callback; },
 };
 
+const accessHandlers = {};
+const accessTool = {
+  options: [{dataset:{toolScope:'gateway'}},{dataset:{toolScope:'target'}},{dataset:{toolScope:'project'}},{dataset:{toolScope:'project'}}],
+  selectedIndex: 0, value: 'health',
+  addEventListener: (event, callback) => { accessHandlers[event] = callback; },
+};
+const accessTarget = {}, accessProject = {}, accessPrivilege = {};
+const accessForm = {querySelector: selector => ({'#check-tool':accessTool,'#check-target':accessTarget,'#check-project':accessProject,'#check-privilege':accessPrivilege})[selector]};
 const tooltipHandlers = {};
 const tooltip = {
   hidden: true,
@@ -58,6 +66,7 @@ globalThis.document = {
   querySelector: () => navButton,
   querySelectorAll: selector => {
     if (selector === '[data-project-select]') return [targetSelect];
+    if (selector === '[data-access-check]') return [accessForm];
     if (selector === '[data-tooltip-trigger]') return [tooltipTrigger];
     return [];
   },
@@ -67,6 +76,11 @@ await import('./static/app.js');
 listeners.DOMContentLoaded();
 listeners.keydown({ key: 'Escape' });
 
+assert.deepEqual([accessTarget.disabled,accessProject.disabled,accessPrivilege.disabled],[true,true,true]);
+for (const [index,value,expected] of [[1,'target_status',[false,true,true]],[2,'read_file',[false,false,true]],[3,'run_command',[false,false,false]]]) {
+  accessTool.selectedIndex=index; accessTool.value=value; accessHandlers.change();
+  assert.deepEqual([accessTarget.disabled,accessProject.disabled,accessPrivilege.disabled],expected);
+}
 assert.equal(typeof tooltipHandlers.focus, 'function', 'Tooltip supports keyboard focus');
 assert.equal(typeof tooltipHandlers.click, 'function', 'Tooltip supports touch/click activation');
 assert.equal(typeof tooltipHandlers.mouseenter, 'function', 'Tooltip supports hover activation');

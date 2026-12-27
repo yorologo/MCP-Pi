@@ -2682,12 +2682,18 @@ func (s *Server) renderClientGrantsStatus(
 		}
 	}
 
+	type toolChoice struct{ Name, Scope string }
+	toolNames := core.CatalogTools()
+	toolChoices := make([]toolChoice, 0, len(toolNames))
+	for _, tool := range toolNames {
+		toolChoices = append(toolChoices, toolChoice{Name: tool, Scope: core.ToolAccessScope(tool)})
+	}
 	s.renderStatus(w, r, "client_grants.html", pongo2.Context{
 		"client":                client,
 		"grant_scopes":          grantScopeRows(grants),
 		"targets":               targets,
 		"projects":              projects,
-		"tool_names":            core.CatalogTools(),
+		"tool_choices":          toolChoices,
 		"grant_capability_rows": grantCapabilityRows(r, scopeCapabilities),
 		"grant_presets":         grantPresetRows(),
 		"editing_grant":         editingGrant,
@@ -2754,52 +2760,42 @@ func (s *Server) handleClientGrants(w http.ResponseWriter, r *http.Request, clie
 		if privilegeRequest == "" {
 			privilegeRequest = "standard"
 		}
-		evalTargetID := targetID
-		evalProjectID := projectID
-		if evalTargetID == "*" {
-			evalTargetID = ""
-		}
-		if evalProjectID == "*" {
-			evalProjectID = ""
-		}
-
-		allowed := false
-		code := ""
-		message := ""
-		var privilege map[string]any
+		evalTargetID, evalProjectID := core.AccessCheckScope(toolName, targetID, projectID)
+		check, err := s.cfg.Core.CheckToolAccess(r.Context(), client.ID, evalTargetID, evalProjectID, toolName, privilegeRequest)
+		action := "check_effective_access"
 		if toolName == "run_command" {
-			check, err := s.cfg.Core.CheckRunCommandAccess(r.Context(), client.ID, evalTargetID, evalProjectID, privilegeRequest)
-			if s.failStoreRead(w, r, "check_effective_run_command_access", err) {
-				return
+			action = "check_effective_run_command_access"
+		}
+		if s.failStoreRead(w, r, action, err) {
+			return
+		}
+		message := check.Reason
+		if check.Allowed && message == "" {
+			if toolName == "run_command" {
+				message = "Allowed by current policy and Target privilege gate. Execution is not verified."
+			} else {
+				message = "Allowed by current configuration gates. Reachability and execution are not verified."
 			}
-			allowed = check.Allowed
-			code = check.Code
-			message = check.Reason
-			privilege = check.Privilege
-			if allowed && message == "" {
-				message = "Allowed by current policy and Target privilege gate."
-			}
-		} else {
-			res, err := policy.AuthorizeClient(r.Context(), s.cfg.Store, client.ID, evalTargetID, evalProjectID, toolName, false)
-			if s.failStoreRead(w, r, "check_effective_access", err) {
-				return
-			}
-			allowed = res.Allowed
-			code = res.Code
-			message = res.Reason
-			if allowed && message == "" {
-				message = "Allowed by current policy."
-			}
+		}
+		message = translateAdmin(s.displayLanguage(r), message)
+		// The displayed scope is the one actually evaluated, not an unused
+		// selection from a previous tool.
+		targetID, projectID = evalTargetID, evalProjectID
+		if targetID == "" {
+			targetID = "*"
+		}
+		if projectID == "" {
+			projectID = "*"
 		}
 
 		accessResult := map[string]interface{}{
-			"allowed":           allowed,
-			"code":              code,
+			"allowed":           check.Allowed,
+			"code":              check.Code,
 			"tool_name":         toolName,
 			"target_id":         targetID,
 			"project_id":        projectID,
 			"privilege_request": privilegeRequest,
-			"privilege":         privilege,
+			"privilege":         check.Privilege,
 			"message":           message,
 		}
 		s.renderClientGrants(w, r, client, nil, accessResult)
