@@ -31,7 +31,7 @@
             <div class="font-medium text-white">{% if t.display_name %}{{ t.display_name }}{% else %}{{ t.id }}{% endif %}</div>
             <div class="text-[11px] font-mono text-slate-500">{{ t.id }}</div>
           </td>
-          <td class="py-3 px-4">{{ t.platform }}{% if t.platform == 'android-termux' or t.platform == 'android-adb' %}<div class="text-xs text-slate-400">ADB: {% if t.adb_enabled and t.enabled %}{{ tr("enabled") }}{% else %}{{ tr("disabled") }}{% endif %}</div>{% endif %}</td>
+          <td class="py-3 px-4">{{ t.platform }}{% if t.platform == 'android-termux' or t.platform == 'android-adb' %}<div class="text-xs text-slate-400">ADB: {% if not t.enabled %}{{ tr("Blocked by disabled Target") }}{% elif t.adb_enabled %}{{ tr("Enabled — connection not verified") }}{% else %}{{ tr("Disabled") }}{% endif %}</div>{% endif %}</td>
           <td class="py-3 px-4" data-sort-value="{{ t.project_count }}">
             {% if t.platform == 'android-adb' %}{{ tr("Not applicable") }}{% else %}
             <a href="{{ url_for('admin.projects_list', t.id) }}" class="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 font-mono text-[11px] hover:bg-slate-700">

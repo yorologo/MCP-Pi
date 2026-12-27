@@ -1132,7 +1132,7 @@ func (s *Server) handleADBInventory(w http.ResponseWriter, r *http.Request, targ
 	// if the operator's Target or the gateway was disabled during the read.
 	current, targetErr := s.cfg.Store.GetTarget(r.Context(), targetID, false)
 	enabled, settingErr := s.cfg.Store.GetRequiredBoolSetting(r.Context(), "gateway_enabled")
-	if targetErr != nil || !registry.IsAndroidPlatform(current.Platform) || current.ADBSerial != "" || settingErr != nil || !enabled {
+	if targetErr != nil || !registry.IsAndroidPlatform(current.Platform) || current.ADBSerial != "" || current.ConfigRevision() != target.ConfigRevision() || settingErr != nil || !enabled {
 		err = remote.NewError("ADB_ACCESS_CHANGED", "Inventory access no longer verified", -1)
 	}
 	code := ""
@@ -1147,7 +1147,7 @@ func (s *Server) handleADBInventory(w http.ResponseWriter, r *http.Request, targ
 		return
 	}
 	if code != "" {
-		s.renderStatus(w, r, "target_adb_inventory.html", pongo2.Context{"target": target, "inventory_failed": true, "identity_ambiguous": code == "ADB_IDENTITY_AMBIGUOUS", "section": "targets"}, http.StatusServiceUnavailable)
+		s.renderStatus(w, r, "target_adb_inventory.html", pongo2.Context{"target": target, "inventory_failed": true, "identity_ambiguous": code == "ADB_IDENTITY_AMBIGUOUS", "access_changed": code == "ADB_ACCESS_CHANGED", "section": "targets"}, http.StatusServiceUnavailable)
 		return
 	}
 	// Candidate structs are rendered through existing template conversion.
@@ -1159,7 +1159,7 @@ func (s *Server) handleADBInventory(w http.ResponseWriter, r *http.Request, targ
 		}
 		choices = append(choices, map[string]string{"selector": item.Selector, "model": item.Model})
 	}
-	s.render(w, r, "target_adb_inventory.html", pongo2.Context{"target": target, "choices": choices, "section": "targets"})
+	s.render(w, r, "target_adb_inventory.html", pongo2.Context{"target": target, "choices": choices, "target_revision": target.ConfigRevision(), "section": "targets"})
 }
 
 func (s *Server) handleTargetADB(w http.ResponseWriter, r *http.Request, targetID string) {
@@ -1167,7 +1167,7 @@ func (s *Server) handleTargetADB(w http.ResponseWriter, r *http.Request, targetI
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	target, err := s.cfg.Store.GetTarget(r.Context(), targetID, true)
+	target, err := s.cfg.Store.GetTargetRecord(r.Context(), targetID, true)
 	if s.failStoreRead(w, r, "load_adb_target", err) {
 		return
 	}
@@ -1175,8 +1175,9 @@ func (s *Server) handleTargetADB(w http.ResponseWriter, r *http.Request, targetI
 		http.Error(w, "ADB is available only for Android Targets", http.StatusBadRequest)
 		return
 	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "Invalid ADB configuration", http.StatusBadRequest)
+	reloadURL := fmt.Sprintf("/targets/%s/edit", targetID)
+	expected, ok := s.requireTargetRevision(w, r, target, "configure_adb", reloadURL)
+	if !ok {
 		return
 	}
 	selector := strings.TrimSpace(r.PostForm.Get("adb_serial"))
@@ -1186,12 +1187,29 @@ func (s *Server) handleTargetADB(w http.ResponseWriter, r *http.Request, targetI
 		s.renderTargetEdit(w, r, target, target, http.StatusUnprocessableEntity)
 		return
 	}
+	// A revocation must remain possible if unrelated Project/Task data is
+	// damaged. Preserve the pre-existing full read for enabling or linking.
+	if enabled || (selector != "" && target.ADBSerial == "") {
+		full, err := s.cfg.Store.GetTarget(r.Context(), targetID, true)
+		if s.failStoreRead(w, r, "load_adb_target", err) {
+			return
+		}
+		if full.ConfigRevision() != expected {
+			s.targetConfigConflict(w, r, targetID, "configure_adb", reloadURL)
+			return
+		}
+	}
 	detail := "ADB access disabled; selector retained if configured"
 	if enabled {
 		detail = "ADB access enabled for registered selector"
 	}
 	activity := s.auditEntry(r, "configure_adb", targetID, "", true, "", detail)
-	if s.failStoreMutation(w, r, "configure_adb", targetID, "", s.cfg.Store.ConfigureADBAudited(r.Context(), targetID, selector, enabled, activity)) {
+	err = s.cfg.Store.ConfigureADBAudited(r.Context(), targetID, selector, enabled, expected, activity)
+	if registry.ErrorCode(err) == "TARGET_CONFIG_CONFLICT" {
+		s.targetConfigConflict(w, r, targetID, "configure_adb", reloadURL)
+		return
+	}
+	if s.failStoreMutation(w, r, "configure_adb", targetID, "", err) {
 		return
 	}
 	getSession(r).Flash(detail+". This does not start or stop the underlying ADB daemon.", "success")

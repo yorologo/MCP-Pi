@@ -109,6 +109,37 @@ try {
   assert.equal(await evaluate('!!document.querySelector("input[name=pairing_code]")'),false);
   await assertLayout(390,"adb-guide","en");
   console.log("ADMIN_CONNECTION_GUIDE_PASS");
+  // ADB configuration is an independent, revision-bound operation.
+  // This selector is synthetic; no daemon, pairing or device is involved.
+  const adbForm='form[action="/targets/journey-adb/adb"]';
+  const adbField=adbForm+' input[name="target_revision"]';
+  const initialADBRevision=await evaluate(`document.querySelector(${JSON.stringify(adbField)}).value`);
+  assert.match(initialADBRevision,/^[a-f0-9]{64}$/);
+  await submitForm(adbForm,{adb_serial:"adb-BrowserFixture._adb-tls-connect._tcp",adb_enabled:true},"/targets/journey-adb/edit","#adb-heading");
+  for(let i=0;i<120;i++){
+    if(await evaluate(`document.readyState==="complete" && document.querySelector(${JSON.stringify(adbField)})?.value!==${JSON.stringify(initialADBRevision)} && document.querySelector("#target-adb-enabled")?.checked`))break;
+    if(i===119)throw Error("fresh ADB save not observed");
+    await sleep(50);
+  }
+  const enabledADBRevision=await evaluate(`document.querySelector(${JSON.stringify(adbField)}).value`);
+  await submitForm(adbForm,{adb_enabled:false},"/targets/journey-adb/edit","#adb-heading");
+  for(let i=0;i<120;i++){
+    if(await evaluate(`document.readyState==="complete" && document.querySelector(${JSON.stringify(adbField)})?.value!==${JSON.stringify(enabledADBRevision)} && document.querySelector("#target-adb-enabled")?.checked===false`))break;
+    if(i===119)throw Error("fresh ADB disable not observed");
+    await sleep(50);
+  }
+  const revokedADBRevision=await evaluate(`document.querySelector(${JSON.stringify(adbField)}).value`);
+  await submitForm(adbForm,{target_revision:enabledADBRevision,adb_enabled:true},"/targets/journey-adb/edit","#adb-heading");
+  for(let i=0;i<120;i++){
+    if(await evaluate('document.readyState==="complete" && document.body.innerText.includes("Target configuration changed in another request.")'))break;
+    if(i===119)throw Error("stale ADB save did not show conflict");
+    await sleep(50);
+  }
+  assert.equal(await evaluate(`document.querySelector(${JSON.stringify(adbField)}).value`),revokedADBRevision);
+  assert.equal(await evaluate('document.querySelector("#target-adb-enabled").checked'),false);
+  assert.equal(await evaluate('document.querySelector("#target-adb-serial").value'),"adb-BrowserFixture._adb-tls-connect._tcp");
+  console.log("ADMIN_ADB_REVISION_PASS");
+
   // Invalid sort preferences in a shared URL must not disable the table UI.
   await call("Page.navigate",{url:origin+"/targets?sort=%22&dir=asc"});
   await waitFor("/targets",'input[type="search"]',"en");

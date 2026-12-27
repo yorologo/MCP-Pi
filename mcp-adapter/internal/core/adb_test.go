@@ -155,14 +155,22 @@ func TestAndroidTermuxADBDisableBlocksProbeWithoutDisablingSSH(t *testing.T) {
 	if r.OK || r.Error.Code != "ADB_DISABLED" || calls != 0 {
 		t.Fatalf("disabled probe %+v calls=%d", r, calls)
 	}
-	if err := c.store.ConfigureADBAudited(ctx, target.ID, selector, true, event); err != nil {
+	before, err := c.store.GetTargetRecord(ctx, target.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.ConfigureADBAudited(ctx, target.ID, selector, true, before.ConfigRevision(), event); err != nil {
 		t.Fatal(err)
 	}
 	if r := c.androidStatus(ctx, "req", "client", target.ID, probe); !r.OK || calls != 1 {
 		t.Fatalf("enabled probe %+v calls=%d", r, calls)
 	}
 	r = c.androidStatus(ctx, "req", "client", target.ID, func(context.Context, string) (map[string]any, error) {
-		if err := c.store.ConfigureADBAudited(ctx, target.ID, selector, false, event); err != nil {
+		current, err := c.store.GetTargetRecord(ctx, target.ID, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.store.ConfigureADBAudited(ctx, target.ID, selector, false, current.ConfigRevision(), event); err != nil {
 			t.Fatal(err)
 		}
 		return map[string]any{"reachable": true}, nil

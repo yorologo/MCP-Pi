@@ -153,7 +153,7 @@ func TestAndroidTermuxADBIndependentAuditedConfiguration(t *testing.T) {
 	}
 	const selector = "adb-SERIAL1-Abc123._adb-tls-connect._tcp"
 	event := Activity{Actor: "operator", Action: "configure_adb", Success: true}
-	if err := store.ConfigureADBAudited(ctx, target.ID, selector, true, event); err != nil {
+	if err := store.ConfigureADBAudited(ctx, target.ID, selector, true, adbTestRevision(t, store, ctx, target.ID), event); err != nil {
 		t.Fatal(err)
 	}
 	got, err := store.GetTarget(ctx, target.ID, false)
@@ -163,16 +163,16 @@ func TestAndroidTermuxADBIndependentAuditedConfiguration(t *testing.T) {
 	if err := store.AddProject(ctx, Project{ID: "workspace", TargetID: target.ID, Root: "/data/local/tmp"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.ConfigureADBAudited(ctx, target.ID, "adb-OTHER._adb-tls-connect._tcp", true, event); ErrorCode(err) != "TARGET_IDENTITY_CHANGE" {
+	if err := store.ConfigureADBAudited(ctx, target.ID, "adb-OTHER._adb-tls-connect._tcp", true, adbTestRevision(t, store, ctx, target.ID), event); ErrorCode(err) != "TARGET_IDENTITY_CHANGE" {
 		t.Fatalf("identity change err=%v", err)
 	}
-	if err := store.ConfigureADBAudited(ctx, "t", selector, true, event); ErrorCode(err) != "TRANSPORT_UNSUPPORTED" {
+	if err := store.ConfigureADBAudited(ctx, "t", selector, true, adbTestRevision(t, store, ctx, "t"), event); ErrorCode(err) != "TRANSPORT_UNSUPPORTED" {
 		t.Fatalf("non-Android err=%v", err)
 	}
 	if _, err := store.DB().Exec("CREATE TRIGGER reject_adb_config BEFORE INSERT ON activity WHEN NEW.action='configure_adb' BEGIN SELECT RAISE(ABORT,'audit unavailable'); END"); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.ConfigureADBAudited(ctx, target.ID, selector, false, event); err == nil {
+	if err := store.ConfigureADBAudited(ctx, target.ID, selector, false, adbTestRevision(t, store, ctx, target.ID), event); err == nil {
 		t.Fatal("accepted unaudited disable")
 	}
 	got, err = store.GetTarget(ctx, target.ID, false)
@@ -182,7 +182,7 @@ func TestAndroidTermuxADBIndependentAuditedConfiguration(t *testing.T) {
 	if _, err := store.DB().Exec("DROP TRIGGER reject_adb_config"); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.ConfigureADBAudited(ctx, target.ID, selector, false, event); err != nil {
+	if err := store.ConfigureADBAudited(ctx, target.ID, selector, false, adbTestRevision(t, store, ctx, target.ID), event); err != nil {
 		t.Fatal(err)
 	}
 	got, err = store.GetTarget(ctx, target.ID, false)
@@ -201,4 +201,13 @@ func TestAndroidTermuxADBIndependentAuditedConfiguration(t *testing.T) {
 	if _, err := store.DB().Exec("UPDATE targets SET adb_enabled=1 WHERE id='t'"); err == nil {
 		t.Fatal("database accepted non-Android ADB")
 	}
+}
+
+func adbTestRevision(t *testing.T, store *Store, ctx context.Context, id string) string {
+	t.Helper()
+	current, err := store.GetTargetRecord(ctx, id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return current.ConfigRevision()
 }

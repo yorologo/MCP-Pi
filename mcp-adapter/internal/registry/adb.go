@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"regexp"
 )
@@ -39,16 +40,19 @@ func ValidateADBTarget(target Target) error {
 
 // ConfigureADBAudited changes only the independent channel. A previously
 // approved selector is immutable; existing grants never follow a new device.
-func (s *Store) ConfigureADBAudited(ctx context.Context, id, selector string, enabled bool, activity Activity) error {
+func (s *Store) ConfigureADBAudited(ctx context.Context, id, selector string, enabled bool, expectedRevision string, activity Activity) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error {
-		var platform, old string
-		if err := tx.QueryRowContext(ctx, "SELECT platform,adb_serial FROM targets WHERE id=?", id).Scan(&platform, &old); err != nil {
-			return err
+		current, err := scanTargetRecord(tx.QueryRowContext(ctx, targetRecordQuery, id))
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && current.ConfigRevision() != expectedRevision) {
+			return &LookupError{Code: "TARGET_CONFIG_CONFLICT", Message: "Target configuration changed; reload before retrying"}
 		}
-		if !IsAndroidPlatform(platform) {
+		if err != nil {
+			return fmt.Errorf("load current target configuration: %w", err)
+		}
+		if !IsAndroidPlatform(current.Platform) {
 			return &LookupError{Code: "TRANSPORT_UNSUPPORTED", Message: "ADB is available only for Android Targets"}
 		}
-		if old != "" && old != selector {
+		if current.ADBSerial != "" && current.ADBSerial != selector {
 			return &LookupError{Code: "TARGET_IDENTITY_CHANGE", Message: "ADB selector is immutable; register a separate Target for a different device"}
 		}
 		if (selector != "" && !ValidADBSerial(selector)) || (enabled && selector == "") {

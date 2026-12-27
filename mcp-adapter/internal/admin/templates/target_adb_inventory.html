@@ -10,11 +10,14 @@
     <p class="text-sm text-slate-300">{{ tr("Target:") }} {{ target.id }}{{ tr(". Confirm the intended phone using Android Wireless debugging and the trusted local ADB daemon. This list is transient and does not verify TLS or peer identity. Choosing a selector does not enable access or grant permissions.") }}</p>
     {% if identity_ambiguous %}
       <p class="text-sm text-rose-300">{{ tr("ADB inventory contains conflicting transport identities. No devices are shown; review the trusted local daemon.") }}</p>
+    {% elif access_changed %}
+      <p class="text-sm text-rose-300">{{ tr("ADB inventory access changed. Review the current Target and gateway status before retrying.") }}</p>
     {% elif inventory_failed %}
       <p class="text-sm text-rose-300">{{ tr("ADB inventory unavailable. Check the local daemon and the phone's pairing from the trusted appliance terminal.") }}</p>
     {% elif choices %}
       <form method="POST" action="{{ url_for('admin.target_adb', target.id) }}" class="space-y-3">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="target_revision" value="{{ target_revision }}">
         <label for="adb-choice" class="field-label">{{ tr("Connected Wi-Fi inventory selector") }}</label>
         <select id="adb-choice" name="adb_serial" required class="field font-mono">
           <option value="" selected>{{ tr("Select explicitly") }}</option>

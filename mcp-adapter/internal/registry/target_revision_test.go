@@ -65,7 +65,7 @@ func TestTargetInventoryRevisionUsesSameRecordWithoutChangingMCPJSON(t *testing.
 	if err := store.AddTarget(ctx, Target{ID: "phone", DisplayName: "Fixture Android", Platform: AndroidADBPlatform, User: "shell", PrivilegePolicy: "never", Enabled: false}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.ConfigureADBAudited(ctx, "phone", "adb-fixture-123._adb-tls-connect._tcp", true, Activity{Action: "fixture", Success: true}); err != nil {
+	if err := store.ConfigureADBAudited(ctx, "phone", "adb-fixture-123._adb-tls-connect._tcp", true, adbTestRevision(t, store, ctx, "phone"), Activity{Action: "fixture", Success: true}); err != nil {
 		t.Fatal(err)
 	}
 	verify := func() {

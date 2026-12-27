@@ -876,7 +876,7 @@ func TestADBTargetOnboardingUsesSeparateIdentityAndNoSSHActions(t *testing.T) {
 		t.Fatalf("add status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	rec = httptest.NewRecorder()
-	srv.handleTargetADB(rec, adminPostForm("/targets/phone/adb", url.Values{"adb_serial": {"adb-SERIAL1-Abc123._adb-tls-connect._tcp"}, "adb_enabled": {"on"}}), "phone")
+	srv.handleTargetADB(rec, adminPostForm("/targets/phone/adb", url.Values{"adb_serial": {"adb-SERIAL1-Abc123._adb-tls-connect._tcp"}, "adb_enabled": {"on"}, "target_revision": {adbTestTargetRevision(t, store, "phone")}}), "phone")
 	if rec.Code != http.StatusFound {
 		t.Fatalf("configure status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -928,7 +928,7 @@ func TestADBConfigurationOnlyOnAndroidAndIndependentOfTarget(t *testing.T) {
 		t.Fatalf("non-Android configure status=%d", rec.Code)
 	}
 	rec = httptest.NewRecorder()
-	srv.handleTargetSubroutes(rec, adminPostForm("/targets/android/adb", url.Values{"adb_serial": {selector}, "adb_enabled": {"on"}}))
+	srv.handleTargetSubroutes(rec, adminPostForm("/targets/android/adb", url.Values{"adb_serial": {selector}, "adb_enabled": {"on"}, "target_revision": {adbTestTargetRevision(t, store, "android")}}))
 	if rec.Code != http.StatusFound {
 		t.Fatalf("enable status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -946,7 +946,7 @@ func TestADBConfigurationOnlyOnAndroidAndIndependentOfTarget(t *testing.T) {
 		t.Fatalf("ordinary edit lost ADB %+v %v", got, err)
 	}
 	rec = httptest.NewRecorder()
-	srv.handleTargetSubroutes(rec, adminPostForm("/targets/android/adb", url.Values{"adb_serial": {selector}}))
+	srv.handleTargetSubroutes(rec, adminPostForm("/targets/android/adb", url.Values{"adb_serial": {selector}, "target_revision": {adbTestTargetRevision(t, store, "android")}}))
 	if rec.Code != http.StatusFound {
 		t.Fatalf("disable status=%d", rec.Code)
 	}
@@ -1007,6 +1007,7 @@ func TestADBConfigurationRequiresAuthenticationAndCSRF(t *testing.T) {
 		t.Fatal("authenticated form unavailable")
 	}
 	form.Set("csrf_token", csrf)
+	form.Set("target_revision", formTargetRevision(rec.Body.String()))
 	rec = request(http.MethodPost, "/targets/phone/adb", form, authCookie)
 	if rec.Code != http.StatusFound {
 		t.Fatalf("authorized request status=%d", rec.Code)

@@ -134,6 +134,7 @@
     {% endif %}
     <form method="POST" action="{{ url_for('admin.target_adb', target.id) }}" class="space-y-3">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="target_revision" value="{{ target_revision }}">
       <label for="target-adb-serial" class="field-label">{{ tr("Paired Wi-Fi service selector") }}</label>
       <input id="target-adb-serial" type="text" name="adb_serial" value="{{ target.adb_serial }}" {% if target.adb_serial %}readonly{% endif %} class="field font-mono" maxlength="128" aria-describedby="adb-selector-help">
       <p id="adb-selector-help" class="field-help">{{ tr("Use the exact adb-…._adb-tls-connect._tcp name from the local adb devices -l inventory. Once registered it cannot be replaced; a different device needs a new Target and grants.") }}</p>

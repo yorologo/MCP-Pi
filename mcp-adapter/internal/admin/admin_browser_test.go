@@ -50,7 +50,7 @@ func TestAdminBrowserSmoke(t *testing.T) {
 	}
 	cmd := exec.CommandContext(ctx, "node", script, debugger, server.URL)
 	output, err := cmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(output), "ADMIN_BROWSER_PASS 84 ") || !strings.Contains(string(output), "ADMIN_LIVE_VISIBILITY_PASS") || !strings.Contains(string(output), "ADMIN_LIVE_RECOVERY_PASS") || !strings.Contains(string(output), "ADMIN_OPERATOR_JOURNEY_PASS") || !strings.Contains(string(output), "ADMIN_ACTIVITY_PAGINATION_PASS") || !strings.Contains(string(output), "ADMIN_CONNECTION_GUIDE_PASS") || !strings.Contains(string(output), "ADMIN_CLIENT_TASK_REVISION_PASS") {
+	if err != nil || !strings.Contains(string(output), "ADMIN_BROWSER_PASS 84 ") || !strings.Contains(string(output), "ADMIN_LIVE_VISIBILITY_PASS") || !strings.Contains(string(output), "ADMIN_LIVE_RECOVERY_PASS") || !strings.Contains(string(output), "ADMIN_OPERATOR_JOURNEY_PASS") || !strings.Contains(string(output), "ADMIN_ACTIVITY_PAGINATION_PASS") || !strings.Contains(string(output), "ADMIN_CONNECTION_GUIDE_PASS") || !strings.Contains(string(output), "ADMIN_CLIENT_TASK_REVISION_PASS") || !strings.Contains(string(output), "ADMIN_ADB_REVISION_PASS") {
 		t.Fatalf("browser acceptance failed: %v\n%s", err, output)
 	}
 	t.Log(strings.TrimSpace(string(output)))
@@ -65,6 +65,14 @@ func TestAdminBrowserSmoke(t *testing.T) {
 	target, err := store.GetTarget(ctx, "journey-target", true)
 	if err != nil || target.Port != 1 || target.PrivilegePolicy != "never" {
 		t.Fatalf("browser Target not persisted: %v", err)
+	}
+	adbTarget, err := store.GetTargetRecord(ctx, "journey-adb", true)
+	if err != nil || adbTarget.ADBEnabled || adbTarget.ADBSerial != "adb-BrowserFixture._adb-tls-connect._tcp" {
+		t.Fatalf("browser stale ADB save changed revocation: %+v %v", adbTarget, err)
+	}
+	var adbConflicts int
+	if err := store.DB().QueryRowContext(ctx, "SELECT count(*) FROM activity WHERE action='configure_adb' AND success=0 AND error_code='TARGET_CONFIG_CONFLICT'").Scan(&adbConflicts); err != nil || adbConflicts != 1 {
+		t.Fatalf("browser ADB conflict audit count %d: %v", adbConflicts, err)
 	}
 	project, err := store.GetProject(ctx, "journey-target", "journey-project", true)
 	if err != nil || !project.Read || project.Write {
