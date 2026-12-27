@@ -638,7 +638,10 @@ trap 'exit 130' HUP INT TERM
 
 echo "[2/9] Staging Go-only release tree..."
 chmod 0755 "$STAGE"
-mkdir -p "$STAGE/bin"
+# The staged adapter runs under the service identity for the preflight and
+# final Registry backups, before the activated tree's permission normalization.
+# Neither a restrictive nor an overly permissive caller umask may control it.
+install -d -m 0755 "$STAGE/bin"
 cp -a "$SOURCE_DIR/config" "$STAGE/"
 cp "$SOURCE_DIR/bin/mcp-gateway" "$SOURCE_DIR/bin/mcp-gateway-client-stdio" "$STAGE/bin/"
 cp "$SOURCE_DIR/compatibility.json" "$SOURCE_DIR/manifest.json" "$SOURCE_DIR/install.sh" "$STAGE/"
