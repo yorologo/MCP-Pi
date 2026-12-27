@@ -121,6 +121,38 @@ try {
   await navigate("/targets/journey-target/edit","#privilege-heading","en");
   assert.ok(await evaluate('document.body.innerText.includes("Connection and privilege state not checked.")'));
   console.log("ADMIN_TARGET_EXPLICIT_DIAGNOSTICS_PASS");
+  // Explicit SSH trust confirmation binds both displayed revisions. A
+  // synthetic keyscan on a documentation address is supplied by the Go fixture.
+  await navigate("/targets/add","#target-id","en");
+  await submitForm(targetForm,{id:"journey-trust",display_name:"Journey SSH trust",platform:"linux",port:"22",host:"192.0.2.101",user:"fixture",privilege_policy:"never",enabled:false},"/targets/journey-trust/edit","#ssh-identity-heading");
+  const trustPage="/targets/journey-trust/edit";
+  const trustInspect='form[action="/targets/journey-trust/ssh/inspect"]';
+  const trustForm='form[action="/targets/journey-trust/ssh/trust"]';
+  const untrustForm='form[action="/targets/journey-trust/ssh/untrust"]';
+  await submitForm(trustInspect,{},"/targets/journey-trust/ssh/inspect","#presented-fingerprint");
+  const oldTrust=await evaluate(`Object.fromEntries(new FormData(document.querySelector(${JSON.stringify(trustForm)})))`);
+  assert.equal(oldTrust.replace,"1");
+  assert.match(oldTrust.target_revision,/^[a-f0-9]{64}$/);
+  assert.match(oldTrust.pin_revision,/^[a-f0-9]{64}$/);
+  await submitForm(untrustForm,{},trustPage,"#ssh-identity-heading");
+  for(let i=0;i<120;i++){
+    if(await evaluate('document.readyState==="complete" && document.body.innerText.includes("No local SSH host key is pinned.")'))break;
+    if(i===119)throw Error("local untrust was not reflected");
+    await sleep(50);
+  }
+  await evaluate(`(()=>{const stale=${JSON.stringify(oldTrust)};stale.csrf_token=document.querySelector('input[name="csrf_token"]').value;const form=document.createElement('form'); form.method='POST'; form.action='/targets/journey-trust/ssh/trust'; for(const [name,value] of Object.entries(stale)){const field=document.createElement('input');field.type='hidden';field.name=name;field.value=value;form.append(field);} document.body.append(form);form.requestSubmit();})()`);
+  for(let i=0;i<120;i++){
+    if(await evaluate('document.readyState==="complete" && document.body.innerText.includes("Pinned SSH identities changed since inspection.")'))break;
+    if(i===119)throw Error("stale SSH confirmation did not show conflict");
+    await sleep(50);
+  }
+  assert.ok(await evaluate('document.body.innerText.includes("No local SSH host key is pinned.") && !document.querySelector("#presented-fingerprint")'));
+  await submitForm(trustInspect,{},"/targets/journey-trust/ssh/inspect","#presented-fingerprint");
+  const freshlyReviewedFingerprint=await evaluate('document.querySelector("#presented-fingerprint").value');
+  await submitForm(trustForm,{},trustPage,"#pinned-key-1");
+  assert.equal(await evaluate('document.querySelector("#pinned-key-1").value'),freshlyReviewedFingerprint);
+  console.log("ADMIN_SSH_TRUST_REVISION_PASS");
+
 
   await navigate("/targets/add","#target-id","en");
   await submitForm(targetForm,{id:"journey-adb",display_name:"Journey Android",platform:"android-adb",enabled:true},"/targets/journey-adb/edit","#adb-heading");

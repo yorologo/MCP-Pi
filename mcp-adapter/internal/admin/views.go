@@ -1416,9 +1416,6 @@ func (s *Server) handleTargetSSHTrust(w http.ResponseWriter, r *http.Request, ta
 		http.Error(w, "Invalid form data.", http.StatusBadRequest)
 		return
 	}
-	fingerprint := strings.TrimSpace(r.FormValue("fingerprint"))
-	replace := r.FormValue("replace") == "1"
-
 	target, err := s.cfg.Store.GetTarget(r.Context(), targetID, true)
 	sess := getSession(r)
 	if err != nil {
@@ -1426,25 +1423,61 @@ func (s *Server) handleTargetSSHTrust(w http.ResponseWriter, r *http.Request, ta
 		http.Redirect(w, r, "/targets", http.StatusFound)
 		return
 	}
+	reloadURL := fmt.Sprintf("/targets/%s/edit", targetID)
+	expectedTarget, ok := s.requireTargetRevision(w, r, target, "trust_target_ssh_identity", reloadURL)
+	if !ok {
+		return
+	}
+	expectedPins, ok := postConfigRevision(r, "pin_revision")
+	if !ok {
+		http.Error(w, "SSH pin revision required. Check SSH Host Identity before retrying.", http.StatusBadRequest)
+		return
+	}
+	fingerprint := strings.TrimSpace(r.PostForm.Get("fingerprint"))
+	replaceValue := r.PostForm.Get("replace")
+	if len(r.PostForm["fingerprint"]) != 1 || !discovery.ValidSHA256Fingerprint(fingerprint) || len(r.PostForm["replace"]) > 1 || (replaceValue != "" && replaceValue != "1") {
+		http.Error(w, "Invalid or ambiguous SSH trust confirmation.", http.StatusBadRequest)
+		return
+	}
+	replace := replaceValue == "1"
+	checkTarget := func() error {
+		current, err := s.cfg.Store.GetTargetRecord(r.Context(), targetID, true)
+		if registry.ErrorCode(err) == "UNKNOWN_TARGET" || (err == nil && current.ConfigRevision() != expectedTarget) {
+			return &registry.LookupError{Code: "TARGET_CONFIG_CONFLICT", Message: "Target configuration changed before pinning the reviewed SSH identity."}
+		}
+		return err
+	}
 
 	if !s.RecordAudit(r, "trust_target_ssh_identity_attempt", targetID, "", true, "", fmt.Sprintf("Pin host fingerprint %s (replace=%v)", fingerprint, replace), false) {
 		http.Error(w, "Required audit unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	result, err := s.cfg.Discovery.TrustPresentedKey(discovery.TargetConfig{
-		ID:       target.ID,
-		Host:     target.Host,
-		Port:     target.Port,
-		SSHAlias: target.SSHAlias,
-	}, fingerprint, replace)
+	result, err := s.cfg.Discovery.TrustPresentedKey(r.Context(), targetDiscoveryConfig(target), fingerprint, replace, expectedPins, checkTarget)
 
 	if err != nil {
-		if !s.RecordAudit(r, "trust_target_ssh_identity", targetID, "", false, "SSH_TRUST_FAILED", err.Error(), false) {
+		code := "SSH_TRUST_FAILED"
+		pinChanged := errors.Is(err, discovery.ErrPinRevisionChanged)
+		targetChanged := registry.ErrorCode(err) == "TARGET_CONFIG_CONFLICT"
+		if pinChanged {
+			code = "SSH_PIN_CONFLICT"
+		}
+		if targetChanged {
+			code = "TARGET_CONFIG_CONFLICT"
+		}
+		if !s.RecordAudit(r, "trust_target_ssh_identity", targetID, "", false, code, err.Error(), false) {
 			http.Error(w, "Final audit unavailable; check current SSH identity before retrying.", http.StatusServiceUnavailable)
 			return
 		}
 		if result != nil && result.Written {
-			sess.Flash("SSH pin was published, but local verification failed. Review the identity before retrying.", "danger")
+			if targetChanged || pinChanged {
+				sess.Flash("SSH pin was published, but the configuration changed. Review the current identity before retrying.", "danger")
+			} else {
+				sess.Flash("SSH pin was published, but local verification failed. Review the identity before retrying.", "danger")
+			}
+		} else if pinChanged {
+			sess.Flash(discovery.ErrPinRevisionChanged.Error(), "danger")
+		} else if targetChanged {
+			sess.Flash("Target configuration changed in another request. Review current values before retrying.", "danger")
 		} else {
 			sess.Flash(fmt.Sprintf("Failed to pin host key: %v", err), "danger")
 		}
@@ -1455,7 +1488,7 @@ func (s *Server) handleTargetSSHTrust(w http.ResponseWriter, r *http.Request, ta
 		}
 		sess.Flash("SSH host identity verified locally. Check Connection to verify reachability.", "success")
 	}
-	http.Redirect(w, r, fmt.Sprintf("/targets/%s/edit", targetID), http.StatusFound)
+	http.Redirect(w, r, reloadURL, http.StatusFound)
 }
 
 func (s *Server) handleTargetSSHUntrust(w http.ResponseWriter, r *http.Request, targetID string) {

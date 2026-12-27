@@ -286,7 +286,7 @@
     {% if ssh_identity and ssh_identity.ok %}
       {% set ident = ssh_identity.result %}
       {% if ssh_identity.error %}
-        <p class="text-sm text-amber-300">{{ tr("SSH identity inspection is unavailable") }}: {{ ssh_identity.error.message }}</p>
+        <p class="text-sm text-amber-300">{{ tr("SSH identity inspection is unavailable") }}: {{ tr(ssh_identity.error.message) }}</p>
       {% endif %}
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
@@ -335,6 +335,8 @@
           <form method="POST" action="{{ url_for('admin.target_ssh_trust', target.id) }}" class="mt-4">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <input type="hidden" name="fingerprint" value="{{ ident.presented_key.fingerprint }}">
+            <input type="hidden" name="target_revision" value="{{ target_revision }}">
+            <input type="hidden" name="pin_revision" value="{{ ident.pin_revision }}">
             {% if ident.status == 'CHANGED' %}
               <input type="hidden" name="replace" value="1">
               <button type="submit" class="btn-primary" data-confirm="{{ tr("Replace the pinned SSH host key for") }} {{ target.id }} {{ tr("only after verifying the new fingerprint on the Target?") }}">{{ tr("Replace Trusted Key") }}</button>
@@ -358,7 +360,7 @@
       {% endif %}
     {% else %}
       <div class="rounded-lg border border-slate-800 bg-slate-950/40 p-4 text-sm text-slate-400">
-        {{ tr("SSH identity inspection is unavailable") }}{% if ssh_identity and ssh_identity.error %}: {{ ssh_identity.error.message }}{% endif %}.
+        {{ tr("SSH identity inspection is unavailable") }}{% if ssh_identity and ssh_identity.error %}: {{ tr(ssh_identity.error.message) }}{% endif %}.
       </div>
     {% endif %}
 

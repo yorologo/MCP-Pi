@@ -40,7 +40,7 @@ func TestSSHTrustSeparatesLocalPinAndAuditFromReachability(t *testing.T) {
 		{"intent-unavailable", other, fp, "", "trust_target_ssh_identity_attempt", other, 503, 0, 0, 0, false},
 		{"outcome-unavailable-after-pin", other, fp, "", "trust_target_ssh_identity", other + pin, 503, 1, 1, 0, false},
 		{"outcome-unavailable-after-rejection", other, oldFP, "", "trust_target_ssh_identity", other, 503, 1, 1, 0, false},
-		{"marked-rule", "@revoked " + pin + other, fp, "1", "", "@revoked " + pin + other, 302, 1, 1, 1, false},
+		{"marked-rule", "@revoked " + pin + other, fp, "1", "", "@revoked " + pin + other, 302, 0, 1, 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, store := setupTestAdminServer(t)
@@ -84,8 +84,13 @@ func TestSSHTrustSeparatesLocalPinAndAuditFromReachability(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			target := targetFixture(t, store)
+			pins := strings.Repeat("0", 64)
+			if local, err := srv.cfg.Discovery.InspectPinnedIdentity(targetDiscoveryConfig(target)); err == nil {
+				pins = local.PinRevision
+			}
 			request := func(token string) (rec *httptest.ResponseRecorder, panicValue any) {
-				req := httptest.NewRequest(http.MethodPost, "/targets/test-target/ssh/trust", strings.NewReader(url.Values{"csrf_token": {token}, "fingerprint": {tc.fingerprint}, "replace": {tc.replace}}.Encode()))
+				req := httptest.NewRequest(http.MethodPost, "/targets/test-target/ssh/trust", strings.NewReader(url.Values{"csrf_token": {token}, "fingerprint": {tc.fingerprint}, "replace": {tc.replace}, "target_revision": {target.ConfigRevision()}, "pin_revision": {pins}}.Encode()))
 				req.Host = "127.0.0.1:8080"
 				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 				req.AddCookie(&http.Cookie{Name: DefaultSessionCookie, Value: value})

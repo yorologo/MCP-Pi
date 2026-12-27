@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"golang.org/x/crypto/ssh"
+	"mcp-gateway-adapter/internal/discovery"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -34,6 +35,21 @@ func TestAdminBrowserSmoke(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Synthetic keyscan only for a reserved documentation address. No
+	// external device or real host key is involved in the trust journey.
+	trustDir := t.TempDir()
+	trustPath, trustProbe := filepath.Join(trustDir, "known_hosts"), filepath.Join(trustDir, "probes")
+	trustOld, trustNew := syntheticSSHKey(1), syntheticSSHKey(3)
+	if err := os.WriteFile(trustPath, []byte("journey-trust ssh-ed25519 "+trustOld+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	shim := "#!/bin/sh\nfor last; do :; done\nif [ \"$last\" = 192.0.2.101 ]; then printf x >> '" + trustProbe + "'; printf '%s\\n' '192.0.2.101 ssh-ed25519 " + trustNew + "'; exit 0; fi\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(trustDir, "ssh-keyscan"), []byte(shim), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", trustDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	srv.cfg.Discovery = discovery.NewTargetDiscovery(trustPath)
+
 	if _, err := store.DB().Exec("DELETE FROM grants; DELETE FROM projects; DELETE FROM targets; DELETE FROM ai_clients; UPDATE admin_users SET enabled=0"); err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +66,7 @@ func TestAdminBrowserSmoke(t *testing.T) {
 	}
 	cmd := exec.CommandContext(ctx, "node", script, debugger, server.URL)
 	output, err := cmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(output), "ADMIN_BROWSER_PASS 84 ") || !strings.Contains(string(output), "ADMIN_LIVE_VISIBILITY_PASS") || !strings.Contains(string(output), "ADMIN_LIVE_RECOVERY_PASS") || !strings.Contains(string(output), "ADMIN_OPERATOR_JOURNEY_PASS") || !strings.Contains(string(output), "ADMIN_ACTIVITY_PAGINATION_PASS") || !strings.Contains(string(output), "ADMIN_CONNECTION_GUIDE_PASS") || !strings.Contains(string(output), "ADMIN_CLIENT_TASK_REVISION_PASS") || !strings.Contains(string(output), "ADMIN_ADB_REVISION_PASS") || !strings.Contains(string(output), "ADMIN_TARGET_EXPLICIT_DIAGNOSTICS_PASS") {
+	if err != nil || !strings.Contains(string(output), "ADMIN_BROWSER_PASS 84 ") || !strings.Contains(string(output), "ADMIN_LIVE_VISIBILITY_PASS") || !strings.Contains(string(output), "ADMIN_LIVE_RECOVERY_PASS") || !strings.Contains(string(output), "ADMIN_OPERATOR_JOURNEY_PASS") || !strings.Contains(string(output), "ADMIN_ACTIVITY_PAGINATION_PASS") || !strings.Contains(string(output), "ADMIN_CONNECTION_GUIDE_PASS") || !strings.Contains(string(output), "ADMIN_CLIENT_TASK_REVISION_PASS") || !strings.Contains(string(output), "ADMIN_ADB_REVISION_PASS") || !strings.Contains(string(output), "ADMIN_TARGET_EXPLICIT_DIAGNOSTICS_PASS") || !strings.Contains(string(output), "ADMIN_SSH_TRUST_REVISION_PASS") {
 		t.Fatalf("browser acceptance failed: %v\n%s", err, output)
 	}
 	t.Log(strings.TrimSpace(string(output)))
@@ -65,6 +81,18 @@ func TestAdminBrowserSmoke(t *testing.T) {
 	target, err := store.GetTarget(ctx, "journey-target", true)
 	if err != nil || target.Port != 1 || target.PrivilegePolicy != "never" {
 		t.Fatalf("browser Target not persisted: %v", err)
+	}
+	pins, err := os.ReadFile(trustPath)
+	scans, scanErr := os.ReadFile(trustProbe)
+	if err != nil || scanErr != nil || strings.TrimSpace(string(pins)) != "journey-trust ssh-ed25519 "+trustNew || len(scans) != 3 {
+		t.Fatalf("browser trust evidence: pins=%q scans=%q errors=%v/%v", pins, scans, err, scanErr)
+	}
+	var trustConflicts, trustSuccess int
+	if err := store.DB().QueryRowContext(ctx, "SELECT count(*) FROM activity WHERE action='trust_target_ssh_identity' AND success=0 AND error_code='SSH_PIN_CONFLICT'").Scan(&trustConflicts); err != nil || trustConflicts != 1 {
+		t.Fatalf("browser trust conflict audit=%d %v", trustConflicts, err)
+	}
+	if err := store.DB().QueryRowContext(ctx, "SELECT count(*) FROM activity WHERE action='trust_target_ssh_identity' AND success=1").Scan(&trustSuccess); err != nil || trustSuccess != 1 {
+		t.Fatalf("browser trust success audit=%d %v", trustSuccess, err)
 	}
 	adbTarget, err := store.GetTargetRecord(ctx, "journey-adb", true)
 	if err != nil || adbTarget.ADBEnabled || adbTarget.ADBSerial != "adb-BrowserFixture._adb-tls-connect._tcp" {

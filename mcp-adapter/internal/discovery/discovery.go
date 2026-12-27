@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -55,6 +56,7 @@ type TargetIdentityResult struct {
 	Endpoint     string    `json:"endpoint"`
 	TrustedKeys  []KeyInfo `json:"trusted_keys"`
 	PresentedKey *KeyInfo  `json:"presented_key"`
+	PinRevision  string    `json:"pin_revision"`
 }
 
 // DiscoveryResult represents the result of network target discovery.
@@ -73,6 +75,17 @@ type DiscoveryResult struct {
 func ComputeSHA256Fingerprint(rawKey []byte) string {
 	digest := sha256.Sum256(rawKey)
 	return "SHA256:" + base64.RawStdEncoding.EncodeToString(digest[:])
+}
+
+// ValidSHA256Fingerprint accepts only the canonical unpadded OpenSSH form.
+// Malformed confirmations must not dispatch a network scan.
+func ValidSHA256Fingerprint(value string) bool {
+	encoded, ok := strings.CutPrefix(value, "SHA256:")
+	if !ok || len(encoded) != base64.RawStdEncoding.EncodedLen(sha256.Size) {
+		return false
+	}
+	raw, err := base64.RawStdEncoding.Strict().DecodeString(encoded)
+	return err == nil && len(raw) == sha256.Size && base64.RawStdEncoding.EncodeToString(raw) == encoded
 }
 
 // ParseKnownHostsLine parses a known_hosts formatted line.
@@ -172,11 +185,17 @@ var errNoHostKeys = errors.New("the Target returned no host keys")
 
 var errMarkedKnownHostsRule = errors.New("Target has a marked known_hosts rule; direct pin management requires operator review")
 
+// ErrPinRevisionChanged means the exact local pin set reviewed by the operator is stale.
+var ErrPinRevisionChanged = errors.New("Pinned SSH identities changed since inspection. Check the host identity again before retrying.")
+
 // GetCanonicalKeys returns the direct pinned host keys matching targetID or alias from known_hosts.
 func (d *TargetDiscovery) GetCanonicalKeys(targetID, alias string) ([]*HostKeyEntry, error) {
 	d.khMu.Lock()
 	defer d.khMu.Unlock()
+	return d.getCanonicalKeysLocked(targetID, alias)
+}
 
+func (d *TargetDiscovery) getCanonicalKeysLocked(targetID, alias string) ([]*HostKeyEntry, error) {
 	if _, err := os.Stat(d.KnownHostsPath); os.IsNotExist(err) {
 		return nil, nil
 	}
@@ -214,6 +233,36 @@ func (d *TargetDiscovery) GetCanonicalKeys(targetID, alias string) ([]*HostKeyEn
 		return nil, err
 	}
 	return matches, nil
+}
+
+// pinRevision binds only the direct matching rules, including all names
+// on shared lines because a rewrite can remove the Target/alias from them.
+// Record length framing and order make the digest unambiguous.
+func pinRevision(targetID, alias string, trusted []*HostKeyEntry) string {
+	h := sha256.New()
+	field := func(value string) { fmt.Fprintf(h, "%d:%s", len(value), value) }
+	field("mcp-ssh-pins-v1")
+	field(targetID)
+	field(alias)
+	field(strconv.Itoa(len(trusted)))
+	for _, key := range trusted {
+		field(strconv.Itoa(len(key.Patterns)))
+		for _, pattern := range key.Patterns {
+			field(pattern)
+		}
+		field(key.KeyType)
+		field(key.Fingerprint)
+		field(key.Marker)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func validPinRevision(value string) bool {
+	if len(value) != 64 || value != strings.ToLower(value) {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
 }
 
 func preferredKey(keys []*HostKeyEntry) *HostKeyEntry {
@@ -349,7 +398,7 @@ func (d *TargetDiscovery) InspectPinnedIdentity(target TargetConfig) (*TargetIde
 	}
 	return &TargetIdentityResult{
 		Status: "NOT_CHECKED", TargetID: targetID,
-		Endpoint: fmt.Sprintf("%s:%d", host, port), TrustedKeys: trustedPub,
+		Endpoint: fmt.Sprintf("%s:%d", host, port), TrustedKeys: trustedPub, PinRevision: pinRevision(targetID, alias, trusted),
 	}, nil
 }
 
@@ -371,6 +420,14 @@ func (d *TargetDiscovery) InspectTargetIdentityContext(ctx context.Context, targ
 	presentedKeys, err := d.getRemoteHostKeys(ctx, host, port, 2*time.Second)
 	if err != nil && !errors.Is(err, errNoHostKeys) {
 		return nil, err
+	}
+	// Do not display a live comparison against pins changed during the scan.
+	current, err := d.InspectPinnedIdentity(target)
+	if err != nil {
+		return nil, err
+	}
+	if current.PinRevision != result.PinRevision {
+		return nil, ErrPinRevisionChanged
 	}
 
 	trustedFPMap := make(map[string]bool, len(result.TrustedKeys))
@@ -410,7 +467,10 @@ func (d *TargetDiscovery) InspectTargetIdentityContext(ctx context.Context, targ
 func (d *TargetDiscovery) RewriteKnownHosts(targetID, alias, newLine string) error {
 	d.khMu.Lock()
 	defer d.khMu.Unlock()
+	return d.rewriteKnownHostsLocked(targetID, alias, newLine, nil)
+}
 
+func (d *TargetDiscovery) rewriteKnownHostsLocked(targetID, alias, newLine string, beforePublish func() error) error {
 	targetID, err := validateKnownHostsName(targetID)
 	if err != nil {
 		return err
@@ -504,6 +564,11 @@ func (d *TargetDiscovery) RewriteKnownHosts(targetID, alias, newLine string) err
 		return err
 	}
 
+	if beforePublish != nil {
+		if err := beforePublish(); err != nil {
+			return err
+		}
+	}
 	return os.Rename(tmpName, d.KnownHostsPath)
 }
 
@@ -513,34 +578,42 @@ type TrustPinResult struct {
 	Written bool
 }
 
-// TrustPresentedKey pins the reviewed fingerprint after a fresh key scan,
-// then verifies the local pin rather than repeating the network probe.
-func (d *TargetDiscovery) TrustPresentedKey(target TargetConfig, expectedFP string, replace bool) (*TrustPinResult, error) {
-	if expectedFP == "" || !strings.HasPrefix(expectedFP, "SHA256:") {
+// TrustPresentedKey pins a reviewed fingerprint only for the reviewed local
+// pin revision and a still-current Target. The Admin supplies a Target
+// revision check; local compare, publication and readback share khMu.
+// Separate out-of-process writers are not serialized by this mutex.
+func (d *TargetDiscovery) TrustPresentedKey(ctx context.Context, target TargetConfig, expectedFP string, replace bool, expectedPinRevision string, checkTarget func() error) (*TrustPinResult, error) {
+	if !ValidSHA256Fingerprint(expectedFP) {
 		return nil, errors.New("a reviewed SHA256 fingerprint is required")
 	}
-
-	targetID, err := validateKnownHostsName(target.ID)
+	if !validPinRevision(expectedPinRevision) || checkTarget == nil {
+		return nil, errors.New("reviewed SSH pin and Target revisions are required")
+	}
+	check := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return checkTarget()
+	}
+	if err := check(); err != nil {
+		return nil, err
+	}
+	initial, err := d.InspectPinnedIdentity(target)
 	if err != nil {
 		return nil, err
 	}
-	alias := target.SSHAlias
-	if alias != "" {
-		alias, err = validateKnownHostsName(alias)
-		if err != nil {
-			return nil, err
-		}
+	if initial.PinRevision != expectedPinRevision {
+		return nil, ErrPinRevisionChanged
 	}
+
+	targetID := initial.TargetID
+	alias := strings.TrimSpace(target.SSHAlias)
 	host := strings.TrimSpace(target.Host)
 	port := target.Port
 	if port <= 0 {
 		port = 22
 	}
-
-	if host == "" || port > 65535 {
-		return nil, errors.New("target endpoint is incomplete or invalid")
-	}
-	presentedKeys, err := d.GetRemoteHostKeys(host, port, 2*time.Second)
+	presentedKeys, err := d.getRemoteHostKeys(ctx, host, port, 2*time.Second)
 	if err != nil && !errors.Is(err, errNoHostKeys) {
 		return nil, err
 	}
@@ -559,32 +632,55 @@ func (d *TargetDiscovery) TrustPresentedKey(target TargetConfig, expectedFP stri
 		return nil, errors.New("the Target no longer presents the reviewed host fingerprint")
 	}
 
-	trusted, err := d.GetCanonicalKeys(targetID, alias)
+	d.khMu.Lock()
+	defer d.khMu.Unlock()
+	if err := check(); err != nil {
+		return nil, err
+	}
+	trusted, err := d.getCanonicalKeysLocked(targetID, alias)
 	if err != nil {
 		return nil, fmt.Errorf("read pinned SSH identities: %w", err)
 	}
+	if pinRevision(targetID, alias, trusted) != expectedPinRevision {
+		return nil, ErrPinRevisionChanged
+	}
 	for _, k := range trusted {
 		if k.Fingerprint == expectedFP {
+			if err := check(); err != nil {
+				return nil, err
+			}
 			return &TrustPinResult{}, nil
 		}
 	}
-
 	if len(trusted) > 0 && !replace {
 		return nil, errors.New("a different host fingerprint is already pinned; explicit replacement is required")
 	}
 
+	beforePublish := func() error {
+		current, err := d.getCanonicalKeysLocked(targetID, alias)
+		if err != nil {
+			return err
+		}
+		if pinRevision(targetID, alias, current) != expectedPinRevision {
+			return ErrPinRevisionChanged
+		}
+		return check()
+	}
 	newLine := fmt.Sprintf("%s %s %s", targetID, presented.KeyType, presented.KeyB64)
-	if err := d.RewriteKnownHosts(targetID, alias, newLine); err != nil {
+	if err := d.rewriteKnownHostsLocked(targetID, alias, newLine, beforePublish); err != nil {
 		return nil, err
 	}
 
 	result := &TrustPinResult{Written: true}
-	verified, err := d.GetCanonicalKeys(targetID, alias)
+	verified, err := d.getCanonicalKeysLocked(targetID, alias)
 	if err != nil {
 		return result, fmt.Errorf("pin published but local readback failed: %w", err)
 	}
-	if !hasFingerprint(verified, expectedFP) {
+	if len(verified) != 1 || !hasFingerprint(verified, expectedFP) {
 		return result, errors.New("pin published but the reviewed fingerprint could not be verified locally")
+	}
+	if err := check(); err != nil {
+		return result, err
 	}
 	return result, nil
 }

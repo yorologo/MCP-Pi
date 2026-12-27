@@ -82,7 +82,7 @@ func TestKeyscanAggregateOutputLimits(t *testing.T) {
 				if r, e := d.InspectTargetIdentity(target); r != nil || e == nil {
 					t.Errorf("inspection accepted truncated scan: %+v %v", r, e)
 				}
-				if r, e := d.TrustPresentedKey(target, fp, false); r != nil || e == nil {
+				if r, e := trustCurrentPinForTest(d, target, fp, false); r != nil || e == nil {
 					t.Errorf("trust accepted truncated scan: %+v %v", r, e)
 				}
 				if b, e := os.ReadFile(path); e != nil || string(b) != original {

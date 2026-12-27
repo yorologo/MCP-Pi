@@ -338,7 +338,7 @@ func TestTrustPresentedKeyRejectsIncompleteCanonicalRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
-	if _, err := disc.TrustPresentedKey(TargetConfig{ID: "target", Host: "example.test", Port: 22}, fp, false); err == nil {
+	if _, err := trustCurrentPinForTest(disc, TargetConfig{ID: "target", Host: "example.test", Port: 22}, fp, false); err == nil {
 		t.Error("trust proceeded despite unreadable canonical state")
 	}
 	content, err := os.ReadFile(path)
@@ -371,7 +371,7 @@ func TestCanonicalIdentityRefusesMarkedEntries(t *testing.T) {
 			if result, err := disc.InspectTargetIdentity(target); err == nil || result != nil {
 				t.Errorf("identity inspection accepted special rule: %+v err=%v", result, err)
 			}
-			if result, err := disc.TrustPresentedKey(target, fp, true); err == nil || result != nil {
+			if result, err := trustCurrentPinForTest(disc, target, fp, true); err == nil || result != nil {
 				t.Errorf("trust accepted special rule: %+v err=%v", result, err)
 			}
 			probed := false
@@ -463,7 +463,7 @@ func TestTrustPresentedKeyRejectsInvalidEndpointBeforeProbe(t *testing.T) {
 		{ID: "target", Host: "fixture.test", Port: 65536},
 		{ID: "target", Host: "fixture.test", SSHAlias: "invalid alias", Port: 22},
 	} {
-		if result, err := disc.TrustPresentedKey(target, fp, true); err == nil || result != nil {
+		if result, err := trustCurrentPinForTest(disc, target, fp, true); err == nil || result != nil {
 			t.Errorf("invalid target accepted: %+v %v", result, err)
 		}
 	}

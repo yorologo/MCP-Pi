@@ -43,7 +43,7 @@ func TestKeyscanRejectsIncompleteResults(t *testing.T) {
 				if result, err := disc.InspectTargetIdentity(target); err == nil || result != nil {
 					t.Errorf("identity inspection accepted incomplete scan: %+v %v", result, err)
 				}
-				if result, err := disc.TrustPresentedKey(target, fingerprint, false); err == nil || result != nil {
+				if result, err := trustCurrentPinForTest(disc, target, fingerprint, false); err == nil || result != nil {
 					t.Errorf("trust accepted incomplete scan: %+v %v", result, err)
 				}
 				if b, err := os.ReadFile(path); err != nil || string(b) != original {
@@ -53,7 +53,7 @@ func TestKeyscanRejectsIncompleteResults(t *testing.T) {
 				if err != nil || len(keys) != 1 || keys[0].Fingerprint != fingerprint {
 					t.Fatalf("complete keyscan: %v %v", keys, err)
 				}
-				if result, err := disc.TrustPresentedKey(target, fingerprint, false); err != nil || result == nil || !result.Written {
+				if result, err := trustCurrentPinForTest(disc, target, fingerprint, false); err != nil || result == nil || !result.Written {
 					t.Fatalf("complete pin failed: %+v %v", result, err)
 				}
 			}
