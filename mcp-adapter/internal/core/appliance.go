@@ -1613,31 +1613,31 @@ func (r deploymentContextReader) Read(p []byte) (int, error) {
 
 // These are small installer-written metadata files, not runtime payloads.
 // Bound reads even if a file grows after the initial metadata check.
-func readDeploymentMetadata(path string, limit int64) ([]byte, error) {
+func readDeploymentMetadata(path string, limit int64) ([]byte, os.FileInfo, error) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !info.Mode().IsRegular() || info.Size() > limit {
-		return nil, errors.New("invalid deployment metadata file")
+		return nil, nil, errors.New("invalid deployment metadata file")
 	}
 	f, err := openObservedRegularFile(path, info)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	stateErr := verifyObservedRegularFile(path, f, info)
 	closeErr := f.Close()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if int64(len(data)) > limit {
-		return nil, errors.New("deployment metadata exceeds size limit")
+		return nil, nil, errors.New("deployment metadata exceeds size limit")
 	}
 	if int64(len(data)) != info.Size() || stateErr != nil || closeErr != nil {
-		return nil, errors.New("deployment metadata changed during observation")
+		return nil, nil, errors.New("deployment metadata changed during observation")
 	}
-	return data, nil
+	return data, info, nil
 }
 
 // Deployment evidence must have one unambiguous value for every top-level
@@ -1696,7 +1696,7 @@ func loadDeploymentProvenance(ctx context.Context) map[string]any {
 		filepath.Join(home, ".config", "mcp-gateway", "deployment.json"),
 	}
 	for _, provPath := range paths {
-		data, err := readDeploymentMetadata(provPath, 64*1024)
+		data, recordInfo, err := readDeploymentMetadata(provPath, 64*1024)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -1730,7 +1730,8 @@ func loadDeploymentProvenance(ctx context.Context) map[string]any {
 			return out
 		}
 
-		deployedSHA, err := readDeploymentMetadata(filepath.Join(runtimeDir, ".deployed-git-sha"), 4096)
+		markerPath := filepath.Join(runtimeDir, ".deployed-git-sha")
+		deployedSHA, markerInfo, err := readDeploymentMetadata(markerPath, 4096)
 		if err != nil || strings.TrimSpace(string(deployedSHA)) != expectedCommit {
 			out["verification_message"] = "live deployed commit does not match deployment record"
 			return out
@@ -1753,6 +1754,28 @@ func loadDeploymentProvenance(ctx context.Context) map[string]any {
 		}
 		if err != nil {
 			out["verification_message"] = "live adapter is invalid, changed or could not be hashed"
+			return out
+		}
+		// Hashing can take seconds on the appliance. Recheck the complete
+		// evidence set, including the precedence of the runtime record, before
+		// publishing the digest as live. These are metadata checks, not another
+		// full hash or a promise of atomic observation across files.
+		recordNow, recordErr := os.Stat(provPath)
+		markerNow, markerErr := os.Stat(markerPath)
+		adapterNow, adapterErr := os.Stat(adapterPath)
+		primaryUnchanged := true
+		if provPath != paths[0] {
+			_, primaryErr := os.Stat(paths[0])
+			primaryUnchanged = errors.Is(primaryErr, os.ErrNotExist)
+		}
+		if ctx.Err() != nil {
+			out["verification_message"] = "deployment verification budget exhausted; live adapter not verified"
+			return out
+		}
+		if recordErr != nil || markerErr != nil || adapterErr != nil || !primaryUnchanged ||
+			!sameObservedFile(recordInfo, recordNow) || !sameObservedFile(markerInfo, markerNow) ||
+			!sameObservedFile(adapterInfo, adapterNow) {
+			out["verification_message"] = "deployment record, commit marker, or live adapter changed during observation"
 			return out
 		}
 		out["live_adapter_sha256"] = liveAdapter

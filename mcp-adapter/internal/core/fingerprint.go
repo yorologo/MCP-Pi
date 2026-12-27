@@ -11,13 +11,27 @@ import (
 	"syscall"
 )
 
-// An observation must refer to the same regular file, metadata and size
-// from the initial stat through the final path check.
+// Preserve the observed identity and metadata even when a writer restores
+// mtime after changing contents or directory entries. Linux ctime is not a
+// caller-settable file timestamp. This is evidence of an unchanged observation,
+// not an atomic lock against a concurrent privileged writer.
+func sameObservedMetadata(before, after os.FileInfo) bool {
+	if before == nil || after == nil || !os.SameFile(before, after) ||
+		before.Mode() != after.Mode() || before.Size() != after.Size() ||
+		!before.ModTime().Equal(after.ModTime()) {
+		return false
+	}
+	a, aOK := before.Sys().(*syscall.Stat_t)
+	b, bOK := after.Sys().(*syscall.Stat_t)
+	return aOK && bOK && a.Ctim == b.Ctim &&
+		a.Uid == b.Uid && a.Gid == b.Gid && a.Nlink == b.Nlink
+}
+
+// An observation must refer to the same regular file from the initial stat
+// through the final path check.
 func sameObservedFile(before, after os.FileInfo) bool {
 	return before != nil && after != nil && before.Mode().IsRegular() &&
-		after.Mode().IsRegular() && os.SameFile(before, after) &&
-		before.Mode() == after.Mode() && before.Size() == after.Size() &&
-		before.ModTime().Equal(after.ModTime())
+		after.Mode().IsRegular() && sameObservedMetadata(before, after)
 }
 
 func openObservedRegularFile(path string, before os.FileInfo) (*os.File, error) {

@@ -98,7 +98,8 @@ func currentRollbackBackup(ctx context.Context, backupsDir, dataDir string) (str
 
 func unchangedRollbackDirectory(path string, before os.FileInfo) bool {
 	after, err := os.Lstat(path)
-	return err == nil && after.IsDir() && os.SameFile(before, after) && before.ModTime().Equal(after.ModTime())
+	return err == nil && before != nil && before.IsDir() && after.IsDir() &&
+		sameObservedMetadata(before, after)
 }
 
 // Observe regular files once before sorting, and confirm their identity before
