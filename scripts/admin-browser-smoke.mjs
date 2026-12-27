@@ -101,6 +101,27 @@ try {
   assert.equal(await evaluate('document.querySelector("#gateway-public-key").selectionEnd'),await evaluate('document.querySelector("#gateway-public-key").value.length'));
   await evaluate('delete navigator.clipboard');
   await assertLayout(390,"target-setup","en");
+  // Configuration GET is local-only; an explicit diagnostic POST shows the
+  // result once, with edit forms still targeting the canonical edit route.
+  assert.ok(await evaluate('document.body.innerText.includes("Remote identity not checked") && document.body.innerText.includes("Connection and privilege state not checked.")'));
+  const inspectForm='form[action="/targets/journey-target/ssh/inspect"]';
+  const connectionForm='form[action="/targets/journey-target/test"]';
+  const editSelector='form[action="/targets/journey-target/edit"]';
+  assert.match(await evaluate(`document.querySelector(${JSON.stringify(inspectForm+' input[name="target_revision"]')}).value`),/^[a-f0-9]{64}$/);
+  await submitForm(inspectForm,{},"/targets/journey-target/ssh/inspect","#ssh-identity-heading");
+  assert.ok(await evaluate('document.body.innerText.includes("Identity unavailable") || document.body.innerText.includes("SSH identity inspection is unavailable")'));
+  await assertLayout(390,"explicit-host-identity","en");
+  assert.ok(await evaluate(`!!document.querySelector(${JSON.stringify(editSelector)})`));
+  await navigate("/targets/journey-target/edit","#privilege-heading","en");
+  assert.ok(await evaluate('document.body.innerText.includes("Remote identity not checked")'));
+  await submitForm(connectionForm,{},"/targets/journey-target/test","#privilege-heading");
+  assert.ok(await evaluate('document.body.innerText.includes("Connection test failed") && document.body.innerText.includes("Privilege state is unavailable")'));
+  await assertLayout(390,"explicit-connection","en");
+  assert.ok(await evaluate(`!!document.querySelector(${JSON.stringify(editSelector)})`));
+  await navigate("/targets/journey-target/edit","#privilege-heading","en");
+  assert.ok(await evaluate('document.body.innerText.includes("Connection and privilege state not checked.")'));
+  console.log("ADMIN_TARGET_EXPLICIT_DIAGNOSTICS_PASS");
+
   await navigate("/targets/add","#target-id","en");
   await submitForm(targetForm,{id:"journey-adb",display_name:"Journey Android",platform:"android-adb",enabled:true},"/targets/journey-adb/edit","#adb-heading");
   assert.match(await evaluate('document.querySelector("#adb-pair-command").value'),/adb pair PHONE_IP:PAIRING_PORT/);

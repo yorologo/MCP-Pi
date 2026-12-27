@@ -50,7 +50,7 @@ type KeyInfo struct {
 
 // TargetIdentityResult represents the inspection status of a target's SSH identity.
 type TargetIdentityResult struct {
-	Status       string    `json:"status"` // TRUSTED, UNTRUSTED, CHANGED, UNAVAILABLE
+	Status       string    `json:"status"` // NOT_CHECKED, TRUSTED, UNTRUSTED, CHANGED, UNAVAILABLE
 	TargetID     string    `json:"target_id"`
 	Endpoint     string    `json:"endpoint"`
 	TrustedKeys  []KeyInfo `json:"trusted_keys"`
@@ -315,8 +315,9 @@ func (d *TargetDiscovery) scanHostKeys(parent context.Context, host string, port
 	return keys, nil
 }
 
-// InspectTargetIdentity inspects the target's pinned known_hosts entries and presented keys.
-func (d *TargetDiscovery) InspectTargetIdentity(target TargetConfig) (*TargetIdentityResult, error) {
+// InspectPinnedIdentity reads only local pins. NOT_CHECKED never asserts
+// that the configured endpoint currently presents one of those keys.
+func (d *TargetDiscovery) InspectPinnedIdentity(target TargetConfig) (*TargetIdentityResult, error) {
 	targetID, err := validateKnownHostsName(target.ID)
 	if err != nil {
 		return nil, err
@@ -342,14 +343,38 @@ func (d *TargetDiscovery) InspectTargetIdentity(target TargetConfig) (*TargetIde
 	if err != nil {
 		return nil, err
 	}
+	var trustedPub []KeyInfo
+	for _, k := range trusted {
+		trustedPub = append(trustedPub, KeyInfo{KeyType: k.KeyType, Fingerprint: k.Fingerprint})
+	}
+	return &TargetIdentityResult{
+		Status: "NOT_CHECKED", TargetID: targetID,
+		Endpoint: fmt.Sprintf("%s:%d", host, port), TrustedKeys: trustedPub,
+	}, nil
+}
 
-	presentedKeys, err := d.GetRemoteHostKeys(host, port, 2*time.Second)
+// InspectTargetIdentity explicitly inspects local pins and a fresh presented key.
+func (d *TargetDiscovery) InspectTargetIdentity(target TargetConfig) (*TargetIdentityResult, error) {
+	return d.InspectTargetIdentityContext(context.Background(), target)
+}
+
+func (d *TargetDiscovery) InspectTargetIdentityContext(ctx context.Context, target TargetConfig) (*TargetIdentityResult, error) {
+	result, err := d.InspectPinnedIdentity(target)
+	if err != nil {
+		return nil, err
+	}
+	host := strings.TrimSpace(target.Host)
+	port := target.Port
+	if port <= 0 {
+		port = 22
+	}
+	presentedKeys, err := d.getRemoteHostKeys(ctx, host, port, 2*time.Second)
 	if err != nil && !errors.Is(err, errNoHostKeys) {
 		return nil, err
 	}
 
-	trustedFPMap := make(map[string]bool)
-	for _, k := range trusted {
+	trustedFPMap := make(map[string]bool, len(result.TrustedKeys))
+	for _, k := range result.TrustedKeys {
 		trustedFPMap[k.Fingerprint] = true
 	}
 
@@ -360,46 +385,25 @@ func (d *TargetDiscovery) InspectTargetIdentity(target TargetConfig) (*TargetIde
 			break
 		}
 	}
-
 	presented := matched
 	if presented == nil {
 		presented = preferredKey(presentedKeys)
 	}
-
-	var trustedPub []KeyInfo
-	for _, k := range trusted {
-		trustedPub = append(trustedPub, KeyInfo{
-			KeyType:     k.KeyType,
-			Fingerprint: k.Fingerprint,
-		})
-	}
-
-	var presentedPub *KeyInfo
 	if presented != nil {
-		presentedPub = &KeyInfo{
-			KeyType:     presented.KeyType,
-			Fingerprint: presented.Fingerprint,
-		}
+		result.PresentedKey = &KeyInfo{KeyType: presented.KeyType, Fingerprint: presented.Fingerprint}
 	}
 
-	status := "UNAVAILABLE"
-	if len(presentedKeys) == 0 {
-		status = "UNAVAILABLE"
-	} else if len(trusted) == 0 {
-		status = "UNTRUSTED"
-	} else if matched != nil {
-		status = "TRUSTED"
-	} else {
-		status = "CHANGED"
+	switch {
+	case len(presentedKeys) == 0:
+		result.Status = "UNAVAILABLE"
+	case len(result.TrustedKeys) == 0:
+		result.Status = "UNTRUSTED"
+	case matched != nil:
+		result.Status = "TRUSTED"
+	default:
+		result.Status = "CHANGED"
 	}
-
-	return &TargetIdentityResult{
-		Status:       status,
-		TargetID:     targetID,
-		Endpoint:     fmt.Sprintf("%s:%d", host, port),
-		TrustedKeys:  trustedPub,
-		PresentedKey: presentedPub,
-	}, nil
+	return result, nil
 }
 
 // RewriteKnownHosts safely replaces a target's pin in known_hosts atomically.

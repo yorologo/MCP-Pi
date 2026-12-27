@@ -169,8 +169,21 @@ func TestSSHTrustSeparatesLocalPinAndAuditFromReachability(t *testing.T) {
 				req.AddCookie(&http.Cookie{Name: DefaultSessionCookie, Value: cookie.Value})
 				page := httptest.NewRecorder()
 				srv.Handler().ServeHTTP(page, req)
+				if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "Remote identity not checked") {
+					t.Errorf("edit page did not distinguish local pins from live identity: status=%d", page.Code)
+				}
+				if _, err := os.Stat(probe); !os.IsNotExist(err) {
+					t.Fatal("opening edit triggered keyscan")
+				}
+				form := url.Values{"csrf_token": {extractCSRFToken(page.Body.String())}, "target_revision": {formTargetRevision(page.Body.String())}}
+				req = httptest.NewRequest(http.MethodPost, "/targets/test-target/ssh/inspect", strings.NewReader(form.Encode()))
+				req.Host = "127.0.0.1:8080"
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				req.AddCookie(&http.Cookie{Name: DefaultSessionCookie, Value: cookie.Value})
+				page = httptest.NewRecorder()
+				srv.Handler().ServeHTTP(page, req)
 				if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "SSH identity inspection is unavailable") || !strings.Contains(page.Body.String(), reason) || strings.Contains(page.Body.String(), fp) {
-					t.Errorf("edit page did not expose incomplete identity scan correctly: status=%d", page.Code)
+					t.Errorf("explicit inspection did not expose incomplete identity scan correctly: status=%d", page.Code)
 				}
 			}
 		})

@@ -49,7 +49,7 @@ func TestTargetConnectionRejectsRetiredConfigurationInOperatorUI(t *testing.T) {
 			f := &adminHTTPFixture{srv: srv}
 			f.login(t, "testpass")
 			get := f.local(http.MethodGet, "/targets", nil)
-			post := f.local(http.MethodPost, "/targets/test-target/test", url.Values{"csrf_token": {extractCSRFToken(get.Body.String())}})
+			post := f.local(http.MethodPost, "/targets/test-target/test", url.Values{"csrf_token": {extractCSRFToken(get.Body.String())}, "target_revision": {formTargetRevision(get.Body.String())}})
 			if post.Code != http.StatusFound || fake.factsCalls != 0 {
 				t.Fatalf("status=%d stale facts=%d", post.Code, fake.factsCalls)
 			}

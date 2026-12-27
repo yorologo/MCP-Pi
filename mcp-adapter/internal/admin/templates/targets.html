@@ -55,7 +55,8 @@
             <!-- Test reachability via Core -->
             <form method="POST" action="{{ url_for('admin.target_test', t.id) }}" class="inline">
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-              <button type="submit" class="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded border border-slate-700 transition">
+              <input type="hidden" name="target_revision" value="{{ t.target_revision }}">
+              <button type="submit" {% if not t.enabled or not t.target_revision %}disabled{% endif %} class="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded border border-slate-700 transition">
                 {{ tr("Test") }}
               </button>
             </form>

@@ -45,7 +45,7 @@ func TestTargetConnectionReportsIncompleteHostname(t *testing.T) {
 					if csrf == "" {
 						t.Fatal("missing target form")
 					}
-					rec = f.local(http.MethodPost, "/targets/test-target/test", url.Values{"csrf_token": {csrf}})
+					rec = f.local(http.MethodPost, "/targets/test-target/test", url.Values{"csrf_token": {csrf}, "target_revision": {formTargetRevision(rec.Body.String())}})
 					if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/targets" {
 						t.Fatalf("test redirect %d %q", rec.Code, rec.Header().Get("Location"))
 					}

@@ -11,7 +11,7 @@
     </a>
   </div>
 
-  <form method="POST" class="card space-y-5 p-4 sm:p-6">
+  <form method="POST" action="{% if is_edit %}{{ url_for('admin.target_edit', target.id) }}{% else %}{{ url_for('admin.target_add') }}{% endif %}" class="card space-y-5 p-4 sm:p-6">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     {% if is_edit %}<input type="hidden" name="target_revision" value="{{ target_revision }}">{% endif %}
 
@@ -146,6 +146,7 @@
     </form>
     <form method="POST" action="{{ url_for('admin.target_adb_test', target.id) }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="target_revision" value="{{ target_revision }}">
       <button type="submit" class="btn-secondary" {% if not target.adb_enabled or not target.enabled %}disabled{% endif %}>{{ tr("Check ADB Connection") }}</button>
     </form>
     <p class="field-help">{{ tr("Requires an explicit android_status grant for each agent. Disabling access blocks MCP-Pi diagnostics but does not disconnect the underlying paired phone or change SSH. Inventory alone does not prove peer identity, TLS or boot completion.") }}</p>
@@ -237,18 +238,34 @@
           <div class="text-sm text-amber-300">{{ tr("No enabled client/project scope currently passes both Target shell authorization and an explicit") }} <code>target_admin</code> {{ tr("grant for this Target.") }}</div>
           {% endif %}
         {% endif %}
-        {% if priv.approval %}
-          <form method="POST" action="{{ url_for('admin.target_privilege_revoke', target.id) }}">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <button type="submit" class="btn-secondary">{{ tr("Revoke Cached Approval") }}</button>
-          </form>
-        {% endif %}
       </div>
     {% else %}
       <div class="rounded-lg border border-slate-800 bg-slate-950/40 p-4 text-sm text-slate-400">
-        {{ tr("Privilege state is unavailable") }}{% if privilege_status and privilege_status.error %}: {{ tr(privilege_status.error.message) }}{% endif %}{{ tr(". Elevated requests remain fail-closed.") }}
+        {% if privilege_status %}
+        {{ tr("Privilege state is unavailable") }}{% if privilege_status.error %}: {{ tr(privilege_status.error.message) }}{% endif %}{{ tr(". Elevated requests remain fail-closed.") }}
+        {% else %}
+        {{ tr("Connection and privilege state not checked. No remote command was started by opening this form.") }}
+        {% endif %}
       </div>
     {% endif %}
+    {% if cached_approval %}
+      <div class="rounded-lg border border-slate-700 p-3 space-y-2">
+        {% if not privilege_status or not privilege_status.ok %}
+        <p class="text-sm text-slate-300">{{ tr("Cached approval (validity not checked):") }} {{ cached_approval.client_id }} / {{ cached_approval.project_id }}</p>
+        {% endif %}
+        <form method="POST" action="{{ url_for('admin.target_privilege_revoke', target.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit" class="btn-secondary">{{ tr("Revoke Cached Approval") }}</button>
+        </form>
+      </div>
+    {% endif %}
+    <form method="POST" action="{{ url_for('admin.target_test', target.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="target_revision" value="{{ target_revision }}">
+      <input type="hidden" name="return_to" value="edit">
+      <button type="submit" class="btn-secondary" {% if not target.enabled %}disabled{% endif %}>{{ tr("Check Connection") }}</button>
+      <p class="field-help mt-2">{{ tr("Explicitly contact the saved SSH endpoint to check connection and privilege readiness. Disabled Targets cannot run this check.") }}</p>
+    </form>
   </section>
 
   <section class="card space-y-5 p-4 sm:p-6" aria-labelledby="ssh-identity-heading">
@@ -268,6 +285,9 @@
     {% endif %}
     {% if ssh_identity and ssh_identity.ok %}
       {% set ident = ssh_identity.result %}
+      {% if ssh_identity.error %}
+        <p class="text-sm text-amber-300">{{ tr("SSH identity inspection is unavailable") }}: {{ ssh_identity.error.message }}</p>
+      {% endif %}
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
           <div class="text-xs uppercase tracking-wide text-slate-500">{{ tr("Status") }}</div>
@@ -277,6 +297,8 @@
             <div class="mt-1 font-semibold text-amber-300">{{ tr("Not trusted") }}</div>
           {% elif ident.status == 'CHANGED' %}
             <div class="mt-1 font-semibold text-rose-300">{{ tr("Host key changed — blocked") }}</div>
+          {% elif ident.status == 'NOT_CHECKED' %}
+            <div class="mt-1 font-semibold text-slate-300">{{ tr("Remote identity not checked") }}</div>
           {% else %}
             <div class="mt-1 font-semibold text-slate-300">{{ tr("Identity unavailable") }}</div>
           {% endif %}
@@ -297,6 +319,8 @@
           <span role="status" data-copy-status class="text-xs"></span>
         {% endfor %}
       </div>
+      {% else %}
+      <p class="field-help">{{ tr("No local SSH host key is pinned.") }}</p>
       {% endif %}
 
       {% if ident.presented_key %}
@@ -320,6 +344,8 @@
           </form>
         {% endif %}
       </div>
+      {% elif ident.status == 'NOT_CHECKED' %}
+        <p class="field-help">{{ tr("Only locally pinned keys are shown. Check the presented host key before trusting it.") }}</p>
       {% else %}
         <div class="rounded-lg border border-slate-800 bg-slate-950/40 p-4 text-sm text-slate-400">{{ tr("No SSH host key could be retrieved from the configured endpoint. Trust cannot be changed from an unverified state.") }}</div>
       {% endif %}
@@ -336,6 +362,12 @@
       </div>
     {% endif %}
 
+    <form method="POST" action="{{ url_for('admin.target_ssh_inspect', target.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="target_revision" value="{{ target_revision }}">
+      <button type="submit" class="btn-secondary">{{ tr("Check SSH Host Identity") }}</button>
+      <p class="field-help mt-2">{{ tr("Explicitly scan the saved SSH endpoint without logging in, even for a disabled Target. Opening this form does not scan the network.") }}</p>
+    </form>
     <div class="border-t border-slate-800 pt-5">
       <h3 class="text-sm font-semibold text-white">{{ tr("Gateway Authentication") }}</h3>
       {% if gateway_public_key and gateway_public_key.ok %}
@@ -369,11 +401,6 @@
 
     <div class="border-t border-slate-800 pt-5 space-y-3">
       <div class="flex flex-wrap gap-3">
-        <form method="POST" action="{{ url_for('admin.target_test', target.id) }}">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-          <input type="hidden" name="return_to" value="edit">
-          <button type="submit" class="btn-secondary">{{ tr("Check Connection") }}</button>
-        </form>
         <form method="POST" action="{{ url_for('admin.target_rediscover', target.id) }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <button type="submit" class="btn-secondary">{{ tr("Find moved Target") }}</button>

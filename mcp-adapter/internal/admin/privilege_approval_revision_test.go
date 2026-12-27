@@ -4,6 +4,7 @@ import (
 	"context"
 	"html"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"strings"
@@ -58,9 +59,19 @@ func privilegeApprovalFixture(t *testing.T, policyName, lang string) (*adminHTTP
 var approvalScopeOption = regexp.MustCompile(`(?s)<select id="privilege-approval-scope"[^>]*>.*?<option value="([^"]+)"`)
 var approvalBootInput = regexp.MustCompile(`name="approval_boot_id" value="([^"]*)"`)
 
-func privilegeApprovalForm(t *testing.T, f *adminHTTPFixture) url.Values {
+func privilegeDiagnosticPage(t *testing.T, f *adminHTTPFixture) *httptest.ResponseRecorder {
 	t.Helper()
 	page := f.local(http.MethodGet, "/targets/test-target/edit", nil)
+	if page.Code != 200 {
+		t.Fatalf("target form unavailable: %d", page.Code)
+	}
+	body := page.Body.String()
+	return f.local(http.MethodPost, "/targets/test-target/test", url.Values{"csrf_token": {extractCSRFToken(body)}, "target_revision": {formTargetRevision(body)}, "return_to": {"edit"}})
+}
+
+func privilegeApprovalForm(t *testing.T, f *adminHTTPFixture) url.Values {
+	t.Helper()
+	page := privilegeDiagnosticPage(t, f)
 	body := page.Body.String()
 	m := approvalScopeOption.FindStringSubmatch(body)
 	if page.Code != 200 || len(m) != 2 {
@@ -197,7 +208,7 @@ func TestPrivilegeApprovalUnavailableBootDisablesFormAndRejectsPost(t *testing.T
 	f, store, stub := privilegeApprovalFixture(t, "ask_once_per_boot", "en")
 	stub.boot = ""
 	form := privilegeApprovalForm(t, f)
-	rec := f.local(http.MethodGet, "/targets/test-target/edit", nil)
+	rec := privilegeDiagnosticPage(t, f)
 	if !strings.Contains(rec.Body.String(), "class=\"btn-primary\" disabled") {
 		t.Error("approval button was not disabled without boot identity")
 	}

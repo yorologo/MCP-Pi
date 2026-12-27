@@ -672,7 +672,7 @@ func (s *Server) handleTargetSubroutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(parts) >= 2 && parts[1] != "edit" && parts[1] != "toggle" && parts[1] != "test" {
-		target, err := s.cfg.Store.GetTarget(r.Context(), targetID, true)
+		target, err := s.cfg.Store.GetTargetRecord(r.Context(), targetID, true)
 		if err != nil {
 			if registry.ErrorCode(err) == "UNKNOWN_TARGET" {
 				http.NotFound(w, r)
@@ -701,6 +701,10 @@ func (s *Server) handleTargetSubroutes(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(parts) == 2 && parts[1] == "rediscover" {
 		s.handleTargetRediscover(w, r, targetID)
+		return
+	}
+	if len(parts) == 3 && parts[1] == "ssh" && parts[2] == "inspect" {
+		s.handleTargetSSHInspect(w, r, targetID)
 		return
 	}
 	if len(parts) == 3 && parts[1] == "ssh" && parts[2] == "trust" {
@@ -829,7 +833,24 @@ func targetPrivilegeStatusView(target registry.Target, approval *registry.Privil
 	}
 }
 
+type targetEditObservation struct {
+	identityChecked bool
+	identity        *discovery.TargetIdentityResult
+	identityErr     error
+	status          *core.Response
+}
+
+func targetDiscoveryConfig(t registry.Target) discovery.TargetConfig {
+	return discovery.TargetConfig{ID: t.ID, Host: t.Host, Port: t.Port, SSHAlias: t.SSHAlias, User: t.User, Platform: t.Platform, Enabled: t.Enabled}
+}
+
 func (s *Server) renderTargetEdit(w http.ResponseWriter, r *http.Request, formTarget, persistedTarget registry.Target, status int) bool {
+	return s.renderTargetEditObserved(w, r, formTarget, persistedTarget, status, targetEditObservation{})
+}
+
+// Ordinary configuration rendering never contacts a Target. Live observations
+// are produced only by an explicit POST and rendered without a second probe.
+func (s *Server) renderTargetEditObserved(w http.ResponseWriter, r *http.Request, formTarget, persistedTarget registry.Target, status int, observed targetEditObservation) bool {
 	formTarget.ADBSerial = persistedTarget.ADBSerial
 	formTarget.ADBEnabled = persistedTarget.ADBEnabled
 	formTarget.Platform = persistedTarget.Platform
@@ -838,15 +859,17 @@ func (s *Server) renderTargetEdit(w http.ResponseWriter, r *http.Request, formTa
 		s.renderStatus(w, r, "target_form.html", pongo2.Context{"target": formTarget, "target_revision": persistedTarget.ConfigRevision(), "is_edit": true, "section": "targets", "adb_prerequisites": adbPrerequisites(r.Context())}, status)
 		return true
 	}
-	sshIdent, identErr := s.cfg.Discovery.InspectTargetIdentity(discovery.TargetConfig{
-		ID:       persistedTarget.ID,
-		Host:     persistedTarget.Host,
-		Port:     persistedTarget.Port,
-		SSHAlias: persistedTarget.SSHAlias,
-		User:     persistedTarget.User,
-		Platform: persistedTarget.Platform,
-		Enabled:  persistedTarget.Enabled,
-	})
+	sshIdent, identErr := observed.identity, observed.identityErr
+	if !observed.identityChecked {
+		sshIdent, identErr = s.cfg.Discovery.InspectPinnedIdentity(targetDiscoveryConfig(persistedTarget))
+	} else if sshIdent == nil {
+		// A failed live scan must not hide independently readable local
+		// pins or the operator's ability to revoke them.
+		if local, localErr := s.cfg.Discovery.InspectPinnedIdentity(targetDiscoveryConfig(persistedTarget)); localErr == nil {
+			local.Status = "UNAVAILABLE"
+			sshIdent = local
+		}
+	}
 	identityView := map[string]interface{}{"ok": sshIdent != nil, "result": sshIdent}
 	if identErr != nil {
 		identityView["error"] = map[string]string{"message": identErr.Error()}
@@ -855,16 +878,17 @@ func (s *Server) renderTargetEdit(w http.ResponseWriter, r *http.Request, formTa
 	if s.failStoreRead(w, r, "load_target_privilege_approval", err) {
 		return false
 	}
-	privScopes, err := s.targetPrivilegeScopes(r.Context(), persistedTarget.ID)
-	if s.failStoreRead(w, r, "load_target_privilege_scopes", err) {
-		return false
+	var privScopes []map[string]interface{}
+	var privilegeStatus map[string]interface{}
+	if observed.status != nil {
+		if observed.status.OK {
+			privScopes, err = s.targetPrivilegeScopes(r.Context(), persistedTarget.ID)
+			if s.failStoreRead(w, r, "load_target_privilege_scopes", err) {
+				return false
+			}
+		}
+		privilegeStatus = targetPrivilegeStatusView(persistedTarget, approval, privScopes, *observed.status)
 	}
-	privilegeStatus := targetPrivilegeStatusView(
-		persistedTarget,
-		approval,
-		privScopes,
-		s.cfg.Core.TargetStatusForRevision(r.Context(), "", persistedTarget.ID, persistedTarget.ConfigRevision()),
-	)
 	var adbStates []connectionPrerequisite
 	if registry.IsAndroidPlatform(persistedTarget.Platform) {
 		adbStates = adbPrerequisites(r.Context())
@@ -878,6 +902,7 @@ func (s *Server) renderTargetEdit(w http.ResponseWriter, r *http.Request, formTa
 		"gateway_public_key": remote.NewSSHTransport().PublicKeySetup(persistedTarget.Platform),
 		"privilege_status":   privilegeStatus,
 		"privilege_scopes":   privScopes,
+		"cached_approval":    approval,
 		"section":            "targets",
 	}, status)
 	return true
@@ -937,14 +962,18 @@ func (s *Server) saveTargetConfiguration(w http.ResponseWriter, r *http.Request,
 }
 
 func (s *Server) handleTargetEdit(w http.ResponseWriter, r *http.Request, targetID string) {
+	if r.Method == http.MethodGet {
+		target, err := s.cfg.Store.GetTargetRecord(r.Context(), targetID, true)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		s.renderTargetEdit(w, r, target, target, http.StatusOK)
+		return
+	}
 	target, err := s.cfg.Store.GetTarget(r.Context(), targetID, true)
 	if err != nil {
 		http.NotFound(w, r)
-		return
-	}
-
-	if r.Method == http.MethodGet {
-		s.renderTargetEdit(w, r, target, target, http.StatusOK)
 		return
 	}
 
@@ -1226,6 +1255,10 @@ func (s *Server) testTargetConnection(w http.ResponseWriter, r *http.Request, ta
 		return
 	}
 
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Invalid diagnostic request", http.StatusBadRequest)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
@@ -1234,6 +1267,14 @@ func (s *Server) testTargetConnection(w http.ResponseWriter, r *http.Request, ta
 	if err != nil {
 		sess.Flash("Target unavailable or disabled", "danger")
 		http.Redirect(w, r, "/targets", http.StatusFound)
+		return
+	}
+	fromEdit := r.PostForm.Get("return_to") == "edit" && !adb && target.Platform != registry.AndroidADBPlatform
+	reloadURL := "/targets"
+	if fromEdit || adb {
+		reloadURL = fmt.Sprintf("/targets/%s/edit", targetID)
+	}
+	if _, ok := s.requireTargetRevision(w, r, target, "test_target_connection", reloadURL); !ok {
 		return
 	}
 	var res core.Response
@@ -1247,12 +1288,26 @@ func (s *Server) testTargetConnection(w http.ResponseWriter, r *http.Request, ta
 		res = s.cfg.Core.TargetStatusForRevision(ctx, "", targetID, target.ConfigRevision())
 	}
 
-	returnTo := r.FormValue("return_to")
+	returnTo := r.PostForm.Get("return_to")
 	dest := "/targets"
 	if adb || returnTo == "edit" {
 		dest = fmt.Sprintf("/targets/%s/edit", targetID)
 	}
 
+	var current registry.Target
+	if fromEdit {
+		// Revalidate the form's current configuration before presenting live
+		// evidence alongside it.
+		w.Header().Set("Cache-Control", "no-store")
+		current, err = s.cfg.Store.GetTargetRecord(r.Context(), targetID, true)
+		if s.failStoreRead(w, r, "test_target_connection", err) {
+			return
+		}
+		if current.ConfigRevision() != target.ConfigRevision() {
+			s.targetConfigConflict(w, r, targetID, "test_target_connection", reloadURL)
+			return
+		}
+	}
 	if ok, errMsg := coreResponseStatus(res); ok {
 		if adb || target.Platform == registry.AndroidADBPlatform {
 			sess.Flash(fmt.Sprintf("ADB daemon reports Wi-Fi transport for Target '%s'. Peer identity, TLS and boot are not independently verified.", targetID), "success")
@@ -1264,6 +1319,13 @@ func (s *Server) testTargetConnection(w http.ResponseWriter, r *http.Request, ta
 		sess.Flash(fmt.Sprintf(translateAdmin(language, "Connection test failed for Target '%s': %s"), targetID, translateAdmin(language, errMsg)), "danger")
 	}
 
+	if fromEdit {
+		// A successful or failed explicit observation is shown once, not
+		// redirected into a second live probe. Its rendered forms use
+		// explicit canonical action URLs.
+		s.renderTargetEditObserved(w, r, current, current, http.StatusOK, targetEditObservation{status: &res})
+		return
+	}
 	http.Redirect(w, r, dest, http.StatusFound)
 }
 
@@ -1312,6 +1374,37 @@ func (s *Server) handleTargetRediscover(w http.ResponseWriter, r *http.Request, 
 	}
 
 	http.Redirect(w, r, fmt.Sprintf("/targets/%s/edit", targetID), http.StatusFound)
+}
+
+func (s *Server) handleTargetSSHInspect(w http.ResponseWriter, r *http.Request, targetID string) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	target, err := s.cfg.Store.GetTargetRecord(r.Context(), targetID, true)
+	if s.failStoreRead(w, r, "inspect_target_ssh_identity", err) {
+		return
+	}
+	if target.Platform == registry.AndroidADBPlatform {
+		http.Error(w, "ADB Target does not support SSH identity inspection", http.StatusBadRequest)
+		return
+	}
+	reloadURL := fmt.Sprintf("/targets/%s/edit", targetID)
+	expected, ok := s.requireTargetRevision(w, r, target, "inspect_target_ssh_identity", reloadURL)
+	if !ok {
+		return
+	}
+	result, probeErr := s.cfg.Discovery.InspectTargetIdentityContext(r.Context(), targetDiscoveryConfig(target))
+	current, err := s.cfg.Store.GetTargetRecord(r.Context(), targetID, true)
+	if s.failStoreRead(w, r, "inspect_target_ssh_identity", err) {
+		return
+	}
+	if current.ConfigRevision() != expected {
+		s.targetConfigConflict(w, r, targetID, "inspect_target_ssh_identity", reloadURL)
+		return
+	}
+	s.renderTargetEditObserved(w, r, current, current, http.StatusOK, targetEditObservation{identityChecked: true, identity: result, identityErr: probeErr})
 }
 
 func (s *Server) handleTargetSSHTrust(w http.ResponseWriter, r *http.Request, targetID string) {
@@ -1370,7 +1463,7 @@ func (s *Server) handleTargetSSHUntrust(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	target, err := s.cfg.Store.GetTarget(r.Context(), targetID, true)
+	target, err := s.cfg.Store.GetTargetRecord(r.Context(), targetID, true)
 	sess := getSession(r)
 	if err != nil {
 		sess.Flash("Target not found", "danger")
