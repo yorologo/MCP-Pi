@@ -98,7 +98,7 @@ func (c *Core) Invoke(ctx context.Context, invocation Invocation, toolName strin
 		if blocked := c.operationalGate(ctx, toolName, invocation.RequestID, target, ""); blocked != nil {
 			return blocked
 		}
-		return responseMap(c.TargetStatus(ctx, invocation.RequestID, target))
+		return responseMap(c.targetStatus(ctx, invocation.RequestID, target, "", clientID))
 
 	case "list_directory":
 		target, ok := requiredString(args, "target")

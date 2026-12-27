@@ -60,6 +60,9 @@ func errorDetails(code, message string, notStarted bool) map[string]any {
 	case "PATH_NOT_FOUND":
 		action = "check_target"
 		guidance = "Check target reachability and the authorized project path. A connection failure may also prevent path resolution. Verify state before repeating."
+	case "TARGET_CONFIG_CONFLICT", "TARGET_STATUS_UNVERIFIED":
+		action = "check_target"
+		guidance = "Review current Target configuration, effective access and gateway status before submitting a new status check."
 	case "SSH_RECOVERY_CONTEXT_CHANGED":
 		action = "check_access"
 		guidance = "Target configuration changed during SSH recovery. Review current Target and authorization before submitting a new request; no automatic retry was made."

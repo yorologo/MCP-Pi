@@ -18,8 +18,9 @@ import (
 )
 
 const (
-	targetReachabilityTimeout = 10 * time.Second
-	maxHostnameOutputBytes    = 1024
+	targetReachabilityTimeout       = 10 * time.Second
+	maxHostnameOutputBytes          = 1024
+	targetStatusVerificationReserve = 250 * time.Millisecond
 )
 
 // A successful SSH exit proves command completion, not that hostname output
@@ -58,31 +59,121 @@ func observeTargetHostname(ctx context.Context, transport remote.Transport, targ
 }
 
 func (c *Core) TargetStatus(ctx context.Context, requestID, targetID string) Response {
+	return c.targetStatus(ctx, requestID, targetID, "", "")
+}
+
+// TargetStatusForRevision binds an Admin diagnostic to the configuration
+// already rendered or selected by the caller, without changing the MCP API.
+func (c *Core) TargetStatusForRevision(ctx context.Context, requestID, targetID, expectedRevision string) Response {
+	return c.targetStatus(ctx, requestID, targetID, expectedRevision, "")
+}
+
+func (c *Core) targetStatus(ctx context.Context, requestID, targetID, expectedRevision, clientID string) Response {
+	const tool = "target_status"
 	started := time.Now()
 	target, err := c.store.GetTargetRecord(ctx, targetID, false)
 	if err != nil {
-		return corePolicyError("target_status", err, requestID, targetID, "", started)
+		return corePolicyError(tool, err, requestID, targetID, "", started)
 	}
 	if target.Platform == registry.AndroidADBPlatform {
-		return errorResponse("target_status", "TRANSPORT_UNSUPPORTED", "Use android_status with an explicit ADB grant", requestID, targetID, "", started)
+		return errorResponse(tool, "TRANSPORT_UNSUPPORTED", "Use android_status with an explicit ADB grant", requestID, targetID, "", started)
 	}
-
+	revision := target.ConfigRevision()
+	conflict := func() Response {
+		return errorResponse(tool, "TARGET_CONFIG_CONFLICT", "Target configuration changed during status check. Review current values before retrying.", requestID, targetID, "", started)
+	}
+	if expectedRevision != "" && expectedRevision != revision {
+		return conflict()
+	}
+	unverified := func() Response {
+		if ctx.Err() == context.Canceled {
+			return errorResponse(tool, "REQUEST_CANCELLED", "Request cancelled during status check; no diagnostic result disclosed.", requestID, targetID, "", started)
+		}
+		return errorResponse(tool, "TARGET_STATUS_UNVERIFIED", "Current Target configuration or authorization could not be verified. Retry the status check.", requestID, targetID, "", started)
+	}
+	// The trusted direct Admin/CLI path retains local diagnostics. MCP
+	// invocations must still have current delegated authorization and pass
+	// the operational gate before each stage or disclosure.
+	authorized := func() *Response {
+		if ctx.Err() != nil {
+			response := unverified()
+			return &response
+		}
+		if clientID == "" {
+			return nil
+		}
+		if blocked := c.operationalGate(ctx, tool, requestID, targetID, ""); blocked != nil {
+			response := responseFromMap(blocked)
+			return &response
+		}
+		decision, err := c.Authorize(ctx, clientID, targetID, "", tool, false)
+		if err != nil {
+			response := unverified()
+			return &response
+		}
+		if !decision.Allowed {
+			response := errorResponse(tool, "TOOL_NOT_ALLOWED", "Target status authorization no longer verified", requestID, targetID, "", started)
+			return &response
+		}
+		return nil
+	}
+	current := func() *Response {
+		record, err := c.store.GetTargetRecord(ctx, targetID, false)
+		if err != nil {
+			if code := registry.ErrorCode(err); code != "UNKNOWN_TARGET" && code != "TARGET_DISABLED" {
+				response := unverified()
+				return &response
+			}
+			response := conflict()
+			return &response
+		}
+		if record.ConfigRevision() != revision {
+			response := conflict()
+			return &response
+		}
+		return authorized()
+	}
+	if blocked := authorized(); blocked != nil {
+		return *blocked
+	}
 	transport, err := remote.Required(c.remote)
 	if err != nil {
-		return errorResponse("target_status", "INTERNAL_ERROR", err.Error(), requestID, targetID, "", started)
+		return errorResponse(tool, "INTERNAL_ERROR", err.Error(), requestID, targetID, "", started)
 	}
-
-	hostname, latency, err := observeTargetHostname(ctx, transport, target)
+	// Leave a bounded slice of the caller's deadline for local evidence
+	// rechecks. A slow optional backend must not consume verification time.
+	probeCtx := ctx
+	if deadline, bounded := ctx.Deadline(); bounded {
+		reserve := min(targetStatusVerificationReserve, max(0, time.Until(deadline)/5))
+		var cancel context.CancelFunc
+		probeCtx, cancel = context.WithDeadline(ctx, deadline.Add(-reserve))
+		defer cancel()
+	}
+	hostname, latency, err := observeTargetHostname(probeCtx, transport, target)
+	// Do not start optional facts/privilege diagnostics for an observed
+	// changed Target or revoked client, or disclose a stale observation.
+	if blocked := current(); blocked != nil {
+		return *blocked
+	}
 	if err != nil {
-		return errorResponse("target_status", remoteCodeOr(err, "SSH_FAILED"), err.Error(), requestID, targetID, "", started)
+		return errorResponse(tool, remoteCodeOr(err, "SSH_FAILED"), err.Error(), requestID, targetID, "", started)
 	}
 
-	facts, err := transport.ProbeFacts(ctx, target, true, true, 12*time.Second)
+	var facts map[string]any
+	if probeCtx.Err() == nil {
+		facts, err = transport.ProbeFacts(probeCtx, target, true, true, 12*time.Second)
+	} else {
+		facts = map[string]any{"probe_status": "unavailable", "reason": "facts probe budget exhausted"}
+		err = nil
+	}
+	if blocked := current(); blocked != nil {
+		return *blocked
+	}
 	if err != nil {
 		facts = map[string]any{"probe_status": "unavailable", "reason": err.Error()}
 	}
 
-	return successResponse("target_status", map[string]any{
+	return successResponse(tool, map[string]any{
 		"reachable":       true,
 		"remote_hostname": hostname,
 		"latency_ms":      latency,

@@ -863,7 +863,7 @@ func (s *Server) renderTargetEdit(w http.ResponseWriter, r *http.Request, formTa
 		persistedTarget,
 		approval,
 		privScopes,
-		s.cfg.Core.TargetStatus(r.Context(), "", persistedTarget.ID),
+		s.cfg.Core.TargetStatusForRevision(r.Context(), "", persistedTarget.ID, persistedTarget.ConfigRevision()),
 	)
 	var adbStates []connectionPrerequisite
 	if registry.IsAndroidPlatform(persistedTarget.Platform) {
@@ -1244,7 +1244,7 @@ func (s *Server) testTargetConnection(w http.ResponseWriter, r *http.Request, ta
 	if adb || target.Platform == registry.AndroidADBPlatform {
 		res = s.cfg.Core.AndroidStatusForAdmin(ctx, "", sess.Username, targetID)
 	} else {
-		res = s.cfg.Core.TargetStatus(ctx, "", targetID)
+		res = s.cfg.Core.TargetStatusForRevision(ctx, "", targetID, target.ConfigRevision())
 	}
 
 	returnTo := r.FormValue("return_to")
@@ -1483,7 +1483,12 @@ func (s *Server) handleTargetPrivilegeApprove(w http.ResponseWriter, r *http.Req
 			http.Error(w, "Target boot identity required. Refresh Targets before retrying.", http.StatusBadRequest)
 			return
 		}
-		bootID, err = targetApprovalBootID(policyName, s.cfg.Core.TargetStatus(r.Context(), "", targetID))
+		observation := s.cfg.Core.TargetStatusForRevision(r.Context(), "", targetID, expectedTarget)
+		if !observation.OK && observation.Error != nil && observation.Error.Code == "TARGET_CONFIG_CONFLICT" {
+			s.privilegeApprovalConflict(w, r, targetID, projectID)
+			return
+		}
+		bootID, err = targetApprovalBootID(policyName, observation)
 		if err != nil {
 			getSession(r).Flash(fmt.Sprintf("Cannot approve current boot: %v", err), "danger")
 			http.Redirect(w, r, fmt.Sprintf("/targets/%s/edit", targetID), http.StatusFound)

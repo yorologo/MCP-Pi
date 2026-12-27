@@ -149,7 +149,7 @@ Failure-oriented diagnosis, backup restore and rollback are in [recovery.md](rec
 
 ### SSH Target reachability
 
-SSH Target reachability is checked by `target_status`, Doctor and the Admin connection test using a complete, bounded, single-line hostname observation. Empty, malformed or truncated output is a failed observation even when SSH exits successfully; optional facts are not requested after invalid hostname output. The hostname is diagnostic evidence, not a substitute for the pinned SSH host key.
+SSH Target reachability is checked by `target_status`, Doctor and the Admin connection test using a complete, bounded, single-line hostname observation. Empty, malformed or truncated output is a failed observation even when SSH exits successfully; optional facts are not requested after invalid hostname output. The hostname is diagnostic evidence, not a substitute for the pinned SSH host key. For target_status and Admin connection/privilege observations, the Target configuration revision is checked after the hostname and again before disclosure; the delegated tool also rechecks the applicable Client grants and gateway kill switch. Observed changes suppress the result and prevent starting further facts probes. Even a verified automatic endpoint recovery requires a fresh status request rather than presenting diagnostics for a changed configuration. A bounded slice of the caller deadline is reserved for these checks so optional backend timeout can still report verified base facts. These safeguards are point-in-time checks, not atomic remote cancellation.
 
 ### Optional ADB diagnostics
 
