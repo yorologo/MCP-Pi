@@ -1283,7 +1283,7 @@ func (s *Server) testTargetConnection(w http.ResponseWriter, r *http.Request, ta
 		return
 	}
 	if adb || target.Platform == registry.AndroidADBPlatform {
-		res = s.cfg.Core.AndroidStatusForAdmin(ctx, "", sess.Username, targetID)
+		res = s.cfg.Core.AndroidStatusForAdmin(ctx, "", sess.Username, targetID, target.ConfigRevision())
 	} else {
 		res = s.cfg.Core.TargetStatusForRevision(ctx, "", targetID, target.ConfigRevision())
 	}
@@ -1310,13 +1310,17 @@ func (s *Server) testTargetConnection(w http.ResponseWriter, r *http.Request, ta
 	}
 	if ok, errMsg := coreResponseStatus(res); ok {
 		if adb || target.Platform == registry.AndroidADBPlatform {
-			sess.Flash(fmt.Sprintf("ADB daemon reports Wi-Fi transport for Target '%s'. Peer identity, TLS and boot are not independently verified.", targetID), "success")
+			sess.Flash(fmt.Sprintf(translateAdmin(s.displayLanguage(r), "ADB daemon reports Wi-Fi transport for Target '%s'. Peer identity, TLS and boot are not independently verified."), targetID), "success")
 		} else {
 			sess.Flash(fmt.Sprintf(translateAdmin(s.displayLanguage(r), "Connection test passed for Target '%s'."), targetID), "success")
 		}
 	} else {
 		language := s.displayLanguage(r)
-		sess.Flash(fmt.Sprintf(translateAdmin(language, "Connection test failed for Target '%s': %s"), targetID, translateAdmin(language, errMsg)), "danger")
+		message := fmt.Sprintf(translateAdmin(language, "Connection test failed for Target '%s': %s"), targetID, translateAdmin(language, errMsg))
+		if (adb || target.Platform == registry.AndroidADBPlatform) && res.Error != nil && res.Error.NotStarted {
+			message += " " + translateAdmin(language, "No ADB inventory request was started.")
+		}
+		sess.Flash(message, "danger")
 	}
 
 	if fromEdit {

@@ -121,7 +121,7 @@ func TestAndroidStatusAdminAuditIdentity(t *testing.T) {
 	if err := c.store.AddTarget(ctx, registry.Target{ID: "phone", Platform: registry.AndroidADBPlatform, ADBEnabled: true, ADBSerial: "adb-SERIAL1-Abc123._adb-tls-connect._tcp", User: "shell", PrivilegePolicy: "never", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	if r := c.AndroidStatusForAdmin(ctx, "req", "", "phone"); r.OK || r.Error.Code != "TOOL_NOT_ALLOWED" {
+	if r := c.AndroidStatusForAdmin(ctx, "req", "", "phone", ""); r.OK || r.Error.Code != "TOOL_NOT_ALLOWED" {
 		t.Fatalf("empty identity accepted: %+v", r)
 	}
 	r := c.androidStatusAuthorized(ctx, "req", "admin", "operator-alice", "phone", func(context.Context, string) (map[string]any, error) { return map[string]any{"reachable": true}, nil })

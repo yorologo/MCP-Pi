@@ -63,6 +63,9 @@ func errorDetails(code, message string, notStarted bool) map[string]any {
 	case "TARGET_CONFIG_CONFLICT", "TARGET_STATUS_UNVERIFIED":
 		action = "check_target"
 		guidance = "Review current Target configuration, effective access and gateway status before submitting a new status check."
+	case "ADB_CONFIG_CONFLICT":
+		action = "check_access"
+		guidance = "Review current Target configuration, ADB switch and effective access before submitting a new Android diagnostic."
 	case "EXECUTION_CONFIG_CONFLICT", "EXECUTION_AUTHORIZATION_UNVERIFIED":
 		action = "check_access"
 		guidance = "Review current Target, Project, Task and effective access, then submit a new authorized request if still needed."

@@ -194,3 +194,46 @@ func TestADBRevocationWithUnreadableIndependentTask(t *testing.T) {
 		t.Fatalf("expanded invalid inventory: %d %+v %v", rec.Code, after, err)
 	}
 }
+
+func TestADBIntentConflictRenderedInOperatorLanguage(t *testing.T) {
+	for _, lang := range []string{"en", "es", "pt"} {
+		t.Run(lang, func(t *testing.T) {
+			srv, store := setupTestAdminServer(t)
+			ctx := context.Background()
+			target := registry.Target{ID: "phone", Platform: registry.AndroidADBPlatform, User: "shell", PrivilegePolicy: "never", Enabled: true, ADBSerial: "adb-Fixture._adb-tls-connect._tcp", ADBEnabled: true}
+			if err := store.AddTarget(ctx, target); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.SetSetting(ctx, "admin_language", lang); err != nil {
+				t.Fatal(err)
+			}
+			f := adminHTTPFixture{srv: srv}
+			f.login(t, "testpass")
+			page := "/targets/phone/edit"
+			get := f.local(http.MethodGet, page, nil)
+			rev := adbTestTargetRevision(t, store, "phone")
+			// Change the reviewed configuration in the same commit as the diagnostic
+			// intent; the Core must reject before any local ADB daemon inventory.
+			if _, err := store.DB().Exec("CREATE TRIGGER rename_adb_on_intent AFTER INSERT ON activity WHEN NEW.action='ANDROID_STATUS_ATTEMPT' BEGIN UPDATE targets SET display_name='Reviewed configuration changed' WHERE id='phone'; END"); err != nil {
+				t.Fatal(err)
+			}
+			post := f.local(http.MethodPost, "/targets/phone/adb/test", url.Values{"csrf_token": {extractCSRFToken(get.Body.String())}, "target_revision": {rev}})
+			if post.Code != 302 || post.Header().Get("Location") != page {
+				t.Fatalf("redirect %d %q", post.Code, post.Header().Get("Location"))
+			}
+			get = f.local(http.MethodGet, page, nil)
+			message := "Target configuration changed during Android diagnostic. Review current Target and access before retrying."
+			translated := translateAdmin(lang, message)
+			if lang != "en" && translated == message {
+				t.Fatal("missing translation")
+			}
+			if !strings.Contains(get.Body.String(), translated) || !strings.Contains(get.Body.String(), translateAdmin(lang, "No ADB inventory request was started.")) || strings.Contains(get.Body.String(), translateAdmin(lang, "ADB daemon reports Wi-Fi transport for Target '%s'. Peer identity, TLS and boot are not independently verified.")) {
+				t.Fatalf("missing localized conflict %s", lang)
+			}
+			var n int
+			if err := store.DB().QueryRow("SELECT count(*) FROM activity WHERE action='ANDROID_STATUS' AND success=0 AND error_code='ADB_CONFIG_CONFLICT' AND json_extract(detail,'$.not_started')=1").Scan(&n); err != nil || n != 1 {
+				t.Fatalf("missing terminal audit %d %v", n, err)
+			}
+		})
+	}
+}
