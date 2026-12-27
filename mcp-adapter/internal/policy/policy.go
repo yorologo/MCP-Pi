@@ -111,6 +111,27 @@ func AuthorizeClient(
 	clientID, targetID, projectID, toolName string,
 	forCatalog bool,
 ) (Decision, error) {
+	return authorizeClient(ctx, store, clientID, targetID, projectID, toolName, forCatalog, nil)
+}
+
+// AuthorizedScope is the exact scoped configuration read by ordinary policy.
+// It is point-in-time evidence, not a reusable authorization token.
+// Reserved internal Clients bypass ordinary policy and return an empty scope.
+type AuthorizedScope struct {
+	Target  registry.Target
+	Project registry.Project
+}
+
+func AuthorizeClientWithScope(ctx context.Context, store *registry.Store, clientID, targetID, projectID, toolName string) (Decision, AuthorizedScope, error) {
+	var scope AuthorizedScope
+	decision, err := authorizeClient(ctx, store, clientID, targetID, projectID, toolName, false, &scope)
+	if err != nil || !decision.Allowed {
+		return decision, AuthorizedScope{}, err
+	}
+	return decision, scope, err
+}
+
+func authorizeClient(ctx context.Context, store *registry.Store, clientID, targetID, projectID, toolName string, forCatalog bool, scope *AuthorizedScope) (Decision, error) {
 	clientID = strings.TrimSpace(clientID)
 	upperClientID := strings.ToUpper(clientID)
 	if clientID == "" || upperClientID == "NONE" || upperClientID == "ANONYMOUS" {
@@ -194,6 +215,9 @@ func AuthorizeClient(
 				return Decision{}, fmt.Errorf("load target: %w", err)
 			}
 		}
+		if scope != nil {
+			scope.Target = target
+		}
 		if target.Platform == registry.AndroidADBPlatform && toolName != "android_status" {
 			return deny("TRANSPORT_UNSUPPORTED", "ADB target permits only explicit android_status diagnostics"), nil
 		}
@@ -221,6 +245,9 @@ func AuthorizeClient(
 			default:
 				return Decision{}, fmt.Errorf("load project: %w", err)
 			}
+		}
+		if scope != nil {
+			scope.Project = project
 		}
 		projectWriteAllowed = project.Write
 	}

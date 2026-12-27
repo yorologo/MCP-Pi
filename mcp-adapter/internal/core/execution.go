@@ -304,6 +304,103 @@ func (c *Core) admitExecution(ctx context.Context, actor, action, targetID, proj
 	return nil
 }
 
+// recheckExecution verifies current policy and the exact configuration used by
+// preflight. A change requires a fresh request, never substitution of a new
+// endpoint, path or Task under an old privilege probe. This is a local
+// point-in-time check, not a transaction spanning a remote operation.
+func (c *Core) recheckExecution(ctx context.Context, actor, tool string, target registry.Target, project registry.Project, taskName string, guarded bool) *executionPrivilegeError {
+	unavailable := &executionPrivilegeError{Code: "EXECUTION_AUTHORIZATION_UNVERIFIED", Message: "Current execution authorization could not be verified. Check Registry and gateway readiness."}
+	conflict := &executionPrivilegeError{Code: "EXECUTION_CONFIG_CONFLICT", Message: "Target, Project or Task configuration changed during execution preparation. Review current configuration and submit a new request."}
+	if ctx.Err() != nil {
+		return unavailable
+	}
+	// Normal delegated policy already loads exact scoped records and gates.
+	// Reuse that evidence instead of rereading/hydrating the same Project.
+	decision, scope, err := policy.AuthorizeClientWithScope(ctx, c.store, actor, target.ID, project.ID, tool)
+	if err != nil {
+		return unavailable
+	}
+	if !decision.Allowed {
+		return &executionPrivilegeError{Code: "TOOL_NOT_ALLOWED", Message: decision.Reason}
+	}
+	currentTarget, currentProject := scope.Target, scope.Project
+	if policy.IsReservedInternalClientID(actor) {
+		// Reserved internal clients bypass ordinary policy but not operational
+		// switches or the concrete Target/Project/Task identity checks.
+		enabled, err := c.store.GetRequiredBoolSetting(ctx, "gateway_enabled")
+		if err != nil {
+			return unavailable
+		}
+		if !enabled {
+			return &executionPrivilegeError{Code: "GATEWAY_DISABLED", Message: "Gateway operations are disabled by administrator kill switch"}
+		}
+		if tool == "run_command" {
+			enabled, err = c.boolSetting(ctx, "shell_enabled", false)
+			if err != nil {
+				return unavailable
+			}
+			if !enabled {
+				return &executionPrivilegeError{Code: "TARGET_SHELL_DISABLED", Message: "Trusted target shell execution is disabled"}
+			}
+		}
+		currentTarget, err = c.store.GetTargetRecord(ctx, target.ID, false)
+		if err != nil {
+			if registry.ErrorCode(err) != "" {
+				return conflict
+			}
+			return unavailable
+		}
+		if taskName != "" {
+			currentProject, err = c.store.GetProject(ctx, target.ID, project.ID, false)
+		} else {
+			currentProject, err = c.store.GetProjectRecord(ctx, target.ID, project.ID, false)
+		}
+		if err != nil {
+			if registry.ErrorCode(err) != "" {
+				return conflict
+			}
+			return unavailable
+		}
+	}
+	if currentTarget.ConfigRevision() != target.ConfigRevision() {
+		return conflict
+	}
+	if currentProject.ConfigRevision() != project.ConfigRevision() {
+		return conflict
+	}
+	if taskName != "" {
+		currentTask, ok := currentProject.Tasks[taskName]
+		if !ok || !currentTask.Enabled || currentTask.ConfigRevision(target.ID, project.ID, taskName) != project.Tasks[taskName].ConfigRevision(target.ID, project.ID, taskName) {
+			return conflict
+		}
+	}
+	if guarded {
+		privilege, err := policy.AuthorizePrivilegeRequest(ctx, c.store, actor, target.ID, project.ID)
+		if err != nil {
+			return unavailable
+		}
+		if !privilege.Allowed {
+			return &executionPrivilegeError{Code: "PRIVILEGE_GRANT_REQUIRED", Message: privilege.Reason}
+		}
+	}
+	return nil
+}
+
+// A reusable per-boot approval may be revoked while the intent is being
+// committed. A consumed one-use approval is deliberately not re-created.
+func (c *Core) recheckCommittedExecution(ctx context.Context, actor, tool string, target registry.Target, project registry.Project, taskName string, state executionPrivilegeState) *executionPrivilegeError {
+	if state.Guarded && state.PolicyName == "ask_once_per_boot" {
+		approved, err := c.store.CheckPrivilegeApproval(ctx, target.ID, state.PolicyName, actor, project.ID, state.BootID, policy.PrivilegeApprovalTTLSeconds)
+		if err != nil {
+			return approvalUnavailableError()
+		}
+		if !approved {
+			return approvalRequiredError()
+		}
+	}
+	return c.recheckExecution(ctx, actor, tool, target, project, taskName, state.Guarded)
+}
+
 func (c *Core) executionAdmissionFailure(ctx context.Context, failure *executionPrivilegeError, tool, requestID, actor, targetID, projectID string, timeoutSec int, started time.Time) Response {
 	if !executionFitsHTTPBudget(ctx, timeoutSec) {
 		return executionBudgetError(tool, requestID, targetID, projectID, started)
@@ -313,7 +410,7 @@ func (c *Core) executionAdmissionFailure(ctx context.Context, failure *execution
 		response.Error.NotStarted = true
 		return response
 	}
-	if failure.Code == "PRIVILEGE_APPROVAL_REQUIRED" || failure.Code == "PRIVILEGE_STATUS_UNAVAILABLE" {
+	if failure.Code != "AUDIT_UNAVAILABLE" {
 		c.auditExecutionDeny(ctx, actor, requestID, tool, targetID, projectID, failure.Code, started)
 	}
 	response := errorResponse(tool, failure.Code, failure.Message, requestID, targetID, projectID, started)
@@ -334,7 +431,7 @@ func (c *Core) RunCommand(
 			return
 		}
 		if err := c.finishExecutionAudit(ctx, actor, "RUN_COMMAND", targetID, projectID, trace, response, started); err != nil {
-			response = errorResponse(response.Tool, "AUDIT_UNAVAILABLE", "Execution was attempted but its final audit could not be recorded. Verify remote state before retrying.", requestID, targetID, projectID, started)
+			response = executionTerminalAuditFailure(response, requestID, targetID, projectID, started)
 		}
 	}()
 	if strings.TrimSpace(command) == "" {
@@ -395,8 +492,10 @@ func (c *Core) RunCommand(
 		return errorResponse("run_command", "INVALID_EXECUTION_LIMIT", "Execution output limit is invalid; review Settings.", requestID, targetID, projectID, started)
 	}
 	trace.OutputLimitBytes = outputLimit
+	if failure := c.recheckExecution(ctx, actor, "run_command", target, project, "", false); failure != nil {
+		return c.executionAdmissionFailure(ctx, failure, "run_command", requestID, actor, targetID, projectID, timeoutSec, started)
+	}
 	phase := time.Now()
-
 	rootCanonical, err := transport.ResolveCanonicalPath(ctx, target, project.Root, 10*time.Second)
 	trace.ResolveMS = time.Since(phase).Milliseconds()
 	if err != nil {
@@ -418,6 +517,9 @@ func (c *Core) RunCommand(
 		return errorResponse("run_command", "INVALID_ARGUMENTS", err.Error(), requestID, targetID, projectID, started)
 	}
 
+	if failure := c.recheckExecution(ctx, actor, "run_command", target, project, "", false); failure != nil {
+		return c.executionAdmissionFailure(ctx, failure, "run_command", requestID, actor, targetID, projectID, timeoutSec, started)
+	}
 	phase = time.Now()
 	privilegeState, privilegeErr := c.authorizeExecutionPrivilege(ctx, actor, targetID, projectID, privReq, target, transport, true)
 	trace.PrivilegeMS = time.Since(phase).Milliseconds()
@@ -465,8 +567,16 @@ func (c *Core) RunCommand(
 	trace.PrivilegeRequest = privReq
 	trace.PrivilegeGuarded = privilegeGuarded
 	trace.PrivilegeEffective = privilegeEffective
+	if failure := c.recheckExecution(ctx, actor, "run_command", target, project, "", privilegeState.Guarded); failure != nil {
+		return c.executionAdmissionFailure(ctx, failure, "run_command", requestID, actor, targetID, projectID, timeoutSec, started)
+	}
 	if !executionFitsHTTPBudget(ctx, timeoutSec) {
 		return executionBudgetError("run_command", requestID, targetID, projectID, started)
+	}
+	if ctx.Err() != nil {
+		response = errorResponse("run_command", "REQUEST_CANCELLED", "Request cancelled before execution.", requestID, targetID, projectID, started)
+		response.Error.NotStarted = true
+		return response
 	}
 	phase = time.Now()
 	attemptDetail := map[string]any{"request_id": requestID, "privilege_request": privReq, "privilege_guarded": privilegeGuarded, "privilege_effective": privilegeEffective, "timeout_seconds": timeoutSec, "output_limit_bytes_per_stream": outputLimit}
@@ -476,6 +586,9 @@ func (c *Core) RunCommand(
 
 	attempted = true
 	trace.IntentMS = time.Since(phase).Milliseconds()
+	if failure := c.recheckCommittedExecution(ctx, actor, "run_command", target, project, "", privilegeState); failure != nil {
+		return c.executionAdmissionFailure(ctx, failure, "run_command", requestID, actor, targetID, projectID, timeoutSec, started)
+	}
 	if !executionFitsHTTPBudget(ctx, timeoutSec) {
 		return executionBudgetError("run_command", requestID, targetID, projectID, started)
 	}
@@ -583,7 +696,7 @@ func (c *Core) RunTask(
 			return
 		}
 		if err := c.finishExecutionAudit(ctx, actor, "RUN_TASK", targetID, projectID, trace, response, started); err != nil {
-			response = errorResponse(response.Tool, "AUDIT_UNAVAILABLE", "Execution was attempted but its final audit could not be recorded. Verify remote state before retrying.", requestID, targetID, projectID, started)
+			response = executionTerminalAuditFailure(response, requestID, targetID, projectID, started)
 		}
 	}()
 	taskName = strings.TrimSpace(taskName)
@@ -648,8 +761,10 @@ func (c *Core) RunTask(
 		return errorResponse("run_task", "INVALID_EXECUTION_LIMIT", "Execution output limit is invalid; review Settings.", requestID, targetID, projectID, started)
 	}
 	trace.OutputLimitBytes = outputLimit
+	if failure := c.recheckExecution(ctx, actor, "run_task", target, project, taskName, false); failure != nil {
+		return c.executionAdmissionFailure(ctx, failure, "run_task", requestID, actor, targetID, projectID, timeoutSec, started)
+	}
 	phase := time.Now()
-
 	rootCanonical, err := transport.ResolveCanonicalPath(ctx, target, project.Root, 10*time.Second)
 	trace.ResolveMS = time.Since(phase).Milliseconds()
 	if err != nil {
@@ -670,6 +785,9 @@ func (c *Core) RunTask(
 		return response
 	}
 
+	if failure := c.recheckExecution(ctx, actor, "run_task", target, project, taskName, false); failure != nil {
+		return c.executionAdmissionFailure(ctx, failure, "run_task", requestID, actor, targetID, projectID, timeoutSec, started)
+	}
 	phase = time.Now()
 	privilegeState, privilegeErr := c.authorizeExecutionPrivilege(ctx, actor, targetID, projectID, "standard", target, transport, true)
 	trace.PrivilegeMS = time.Since(phase).Milliseconds()
@@ -681,8 +799,16 @@ func (c *Core) RunTask(
 	trace.PrivilegeRequest = "standard"
 	trace.PrivilegeGuarded = privilegeState.Guarded
 	trace.PrivilegeEffective = privilegeState.Effective
+	if failure := c.recheckExecution(ctx, actor, "run_task", target, project, taskName, privilegeState.Guarded); failure != nil {
+		return c.executionAdmissionFailure(ctx, failure, "run_task", requestID, actor, targetID, projectID, timeoutSec, started)
+	}
 	if !executionFitsHTTPBudget(ctx, timeoutSec) {
 		return executionBudgetError("run_task", requestID, targetID, projectID, started)
+	}
+	if ctx.Err() != nil {
+		response = errorResponse("run_task", "REQUEST_CANCELLED", "Request cancelled before execution.", requestID, targetID, projectID, started)
+		response.Error.NotStarted = true
+		return response
 	}
 	phase = time.Now()
 	attemptDetail := map[string]any{"request_id": requestID, "privilege_guarded": trace.PrivilegeGuarded, "privilege_effective": trace.PrivilegeEffective, "timeout_seconds": timeoutSec, "output_limit_bytes_per_stream": outputLimit}
@@ -692,6 +818,9 @@ func (c *Core) RunTask(
 
 	attempted = true
 	trace.IntentMS = time.Since(phase).Milliseconds()
+	if failure := c.recheckCommittedExecution(ctx, actor, "run_task", target, project, taskName, privilegeState); failure != nil {
+		return c.executionAdmissionFailure(ctx, failure, "run_task", requestID, actor, targetID, projectID, timeoutSec, started)
+	}
 	if !executionFitsHTTPBudget(ctx, timeoutSec) {
 		return executionBudgetError("run_task", requestID, targetID, projectID, started)
 	}
@@ -801,6 +930,7 @@ func roundDurationSec(started time.Time) float64 {
 // environment, stderr and raw transport errors remain in the live response.
 type executionAudit struct {
 	RequestID          string `json:"request_id"`
+	NotStarted         bool   `json:"not_started,omitempty"`
 	PrivilegeRequest   string `json:"privilege_request"`
 	PrivilegeGuarded   bool   `json:"privilege_guarded"`
 	PrivilegeEffective bool   `json:"privilege_effective"`
@@ -838,12 +968,24 @@ func (c *Core) executionOutputLimit(ctx context.Context) (int, error) {
 	return min(configured, remote.CommandOutputHardLimit), nil
 }
 
+func executionTerminalAuditFailure(response Response, requestID, targetID, projectID string, started time.Time) Response {
+	notStarted := response.Error != nil && response.Error.NotStarted
+	message := "Execution was attempted but its final audit could not be recorded. Verify remote state before retrying."
+	if notStarted {
+		message = "Execution was not started, but its final audit could not be recorded. Check gateway diagnostics."
+	}
+	result := errorResponse(response.Tool, "AUDIT_UNAVAILABLE", message, requestID, targetID, projectID, started)
+	result.Error.NotStarted = notStarted
+	return result
+}
+
 func (c *Core) finishExecutionAudit(ctx context.Context, actor, action, targetID, projectID string, trace executionAudit, response Response, started time.Time) error {
 	// Cancellation of the caller must not suppress an outcome. This detached
 	// budget is for local audit only, never for a second remote execution.
 	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	duration := time.Since(started).Milliseconds()
+	trace.NotStarted = response.Error != nil && response.Error.NotStarted
 	var code *string
 	if !response.OK {
 		value := "INTERNAL_ERROR"

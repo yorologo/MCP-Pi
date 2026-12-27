@@ -137,7 +137,7 @@ func (f *executionFakeRemote) WriteFileAtomic(_ context.Context, _ registry.Targ
 	return remote.AtomicWriteResult{Created: true}, nil
 }
 
-func seededExecutionCore(t *testing.T) (*Core, *executionFakeRemote, context.Context) {
+func seededExecutionCore(t testing.TB) (*Core, *executionFakeRemote, context.Context) {
 	t.Helper()
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "registry.db")
@@ -166,6 +166,8 @@ func seededExecutionCore(t *testing.T) (*Core, *executionFakeRemote, context.Con
 		 VALUES ('test-client', 'termux-main', 'MCP_Local', 'target_shell', 1)`,
 		`INSERT INTO grants(client_id, target_id, project_id, capability, enabled)
 		 VALUES ('test-client', 'target-elevated', 'MCP_Local', 'target_shell', 1)`,
+		`INSERT INTO grants(client_id, target_id, project_id, capability, enabled)
+        VALUES ('test-client', 'termux-main', 'MCP_Local', 'tasks', 1), ('test-client', 'target-elevated', 'MCP_Local', 'tasks', 1)`,
 	}
 	for _, s := range stmts {
 		if _, err := db.ExecContext(ctx, s); err != nil {
@@ -824,8 +826,10 @@ func TestPrivilegeRegistryFailureIsUnavailableWithoutCommandDispatch(t *testing.
 	for _, stmt := range []string{"ALTER TABLE grants RENAME TO unavailable_grants", "ALTER TABLE ai_clients RENAME TO unavailable_clients"} {
 		t.Run(stmt, func(t *testing.T) {
 			c, f, ctx := seededExecutionCore(t)
-			if _, err := c.store.DB().Exec(stmt); err != nil {
-				t.Fatal(err)
+			f.afterPrivilegeProbe = func() {
+				if _, err := c.store.DB().Exec(stmt); err != nil {
+					t.Fatal(err)
+				}
 			}
 			response := c.RunCommand(ctx, "req-privilege-fixture", "test-client", "target-elevated", "MCP_Local", "id", CommandRequest{Privilege: "required"})
 			if response.OK || response.Error == nil || response.Error.Code != "PRIVILEGE_STATUS_UNAVAILABLE" || f.runCalls != 0 || strings.Contains(response.Error.Message, "unavailable_grants") || strings.Contains(response.Error.Message, "unavailable_clients") {

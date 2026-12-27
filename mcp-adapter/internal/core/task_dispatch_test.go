@@ -15,8 +15,7 @@ import (
 func TestInvokeWindowsTaskUsesNativeArgvCommand(t *testing.T) {
 	c, f, ctx := seededExecutionCore(t)
 	if _, err := c.store.DB().Exec(`UPDATE targets SET platform='windows' WHERE id='termux-main';
- UPDATE projects SET root='C:\fixture root' WHERE target_id='termux-main';
- INSERT INTO grants(client_id,target_id,project_id,capability,enabled) VALUES ('test-client','termux-main','MCP_Local','tasks',1)`); err != nil {
+ UPDATE projects SET root='C:\fixture root' WHERE target_id='termux-main'`); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.store.UpdateTask(ctx, "termux-main", "MCP_Local", "build", registry.Task{Argv: []string{`C:\program files\fixture.exe`, "two words", `literal & %PATH% ! ^ |`, `quote"tail\`}, Timeout: 45, Enabled: true}); err != nil {

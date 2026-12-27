@@ -26,7 +26,7 @@ func TestInvokeRejectsDamagedTaskBeforeTransport(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, f, ctx := seededExecutionCore(t)
-			if _, err := c.store.DB().ExecContext(ctx, `UPDATE project_tasks SET argv_json=?,timeout=? WHERE task_name='build'; INSERT INTO grants(client_id,target_id,project_id,capability,enabled) VALUES ('test-client','termux-main','MCP_Local','tasks',1)`, tc.argv, tc.timeout); err != nil {
+			if _, err := c.store.DB().ExecContext(ctx, `UPDATE project_tasks SET argv_json=?,timeout=? WHERE task_name='build'`, tc.argv, tc.timeout); err != nil {
 				t.Fatal(err)
 			}
 			got := c.Invoke(ctx, Invocation{ClientID: "test-client", RequestID: "task-fixture"}, "run_task", map[string]any{"target": "termux-main", "project": "MCP_Local", "task": "build"})
@@ -56,8 +56,7 @@ func TestInvokeRejectsDamagedTaskBeforeTransport(t *testing.T) {
 
 func TestInvokeDamagedTaskDoesNotBlockIndependentTask(t *testing.T) {
 	c, f, ctx := seededExecutionCore(t)
-	if _, err := c.store.DB().Exec(`INSERT INTO grants(client_id,target_id,project_id,capability,enabled) VALUES ('test-client','termux-main','MCP_Local','tasks',1);
-    INSERT INTO project_tasks(target_id,project_id,task_name,argv_json,timeout,enabled) VALUES ('termux-main','MCP_Local','damaged','["echo",null]',0,1), ('termux-main','MCP_Local','disabled','["echo"]',30,0)`); err != nil {
+	if _, err := c.store.DB().Exec(`INSERT INTO project_tasks(target_id,project_id,task_name,argv_json,timeout,enabled) VALUES ('termux-main','MCP_Local','damaged','["echo",null]',0,1), ('termux-main','MCP_Local','disabled','["echo"]',30,0)`); err != nil {
 		t.Fatal(err)
 	}
 	invoke := func(name string) map[string]any {

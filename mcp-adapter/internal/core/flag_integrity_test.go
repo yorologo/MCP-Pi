@@ -23,7 +23,7 @@ func TestMalformedStoredFlagsBlockActualInvocation(t *testing.T) {
 		})
 	}
 	c, f, ctx := seededExecutionCore(t)
-	if _, err := c.store.DB().Exec("UPDATE project_tasks SET enabled=CAST('1' AS BLOB) WHERE task_name='build'; INSERT INTO grants(client_id,target_id,project_id,capability,enabled) VALUES ('test-client','termux-main','MCP_Local','tasks',1)"); err != nil {
+	if _, err := c.store.DB().Exec("UPDATE project_tasks SET enabled=CAST('1' AS BLOB) WHERE task_name='build'"); err != nil {
 		t.Fatal(err)
 	}
 	got := c.Invoke(ctx, Invocation{ClientID: "test-client", RequestID: "fixture"}, "run_task", map[string]any{"target": "termux-main", "project": "MCP_Local", "task": "build"})
