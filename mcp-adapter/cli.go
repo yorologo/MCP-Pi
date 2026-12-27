@@ -446,7 +446,7 @@ func cmdRestoreWithQuiescence(args []string, requireQuiescence func(context.Cont
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
-	sourceInfo, err := sqliteutil.InspectBackup(ctx, backupFile)
+	sourceInfo, sourceReceipt, err := sqliteutil.InspectBackupWithReceipt(ctx, backupFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[ERROR] Backup inspection failed: %v\n", err)
 		return 1
@@ -462,6 +462,10 @@ func cmdRestoreWithQuiescence(args []string, requireQuiescence func(context.Cont
 	if err := requireQuiescence(ctx); err != nil {
 		fmt.Fprintf(os.Stderr, "[ERROR] Refusing restore: %v\n", err)
 		fmt.Fprintln(os.Stderr, "Stop the listed Registry users/schedulers first, then retry restore.")
+		return 1
+	}
+	if err := sourceReceipt.Recheck(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "[ERROR] Refusing restore: verified source changed: %v\n", err)
 		return 1
 	}
 
@@ -497,13 +501,17 @@ func cmdRestoreWithQuiescence(args []string, requireQuiescence func(context.Cont
 		fmt.Fprintf(os.Stderr, "[ERROR] Could not inspect target database: %v\n", err)
 		return 1
 	}
+	if err := sourceReceipt.Recheck(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "[ERROR] Refusing restore: verified source changed: %v\n", err)
+		return 1
+	}
 
 	target, err := sqliteutil.OpenRaw(ctx, dbPath, true)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[ERROR] Could not open restore destination: %v\n", err)
 		return 1
 	}
-	if err := sqliteutil.Restore(ctx, target, backupFile); err != nil {
+	if err := sqliteutil.RestoreWithReceipt(ctx, target, sourceReceipt); err != nil {
 		_ = target.Close()
 		fmt.Fprintf(os.Stderr, "[ERROR] SQLite restore failed: %v\n", err)
 		return 1

@@ -89,7 +89,12 @@ func finishBackup(ctx context.Context, op backupOperation, pages int32) (err err
 	}
 }
 
-func runBackup(ctx context.Context, db *sql.DB, path string, restore bool) error {
+func runBackup(ctx context.Context, db *sql.DB, path string, restore bool, sourceGuard *BackupReceiptGuard) error {
+	if restore {
+		if err := sourceGuard.Recheck(ctx); err != nil {
+			return err
+		}
+	}
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
@@ -102,6 +107,9 @@ func runBackup(ctx context.Context, db *sql.DB, path string, restore bool) error
 		}
 		var op *msqlite.Backup
 		if restore {
+			if err := sourceGuard.Recheck(ctx); err != nil {
+				return err
+			}
 			op, err = b.NewRestore(path)
 		} else {
 			op, err = b.NewBackup(path)
@@ -111,9 +119,20 @@ func runBackup(ctx context.Context, db *sql.DB, path string, restore bool) error
 		}
 		pages := backupStepPages
 		if restore {
+			// Opening a SQLite connection by path is separate from the
+			// inspection. Reject drift before the first destructive step.
+			if err := sourceGuard.Recheck(ctx); err != nil {
+				return errors.Join(err, op.Finish())
+			}
 			pages = -1
 		}
-		return finishBackup(ctx, op, pages)
+		err = finishBackup(ctx, op, pages)
+		if restore && err == nil {
+			if guardErr := sourceGuard.Recheck(ctx); guardErr != nil {
+				return fmt.Errorf("restore completed but source observation changed; verify destination before retrying: %w", guardErr)
+			}
+		}
+		return err
 	})
 }
 
@@ -175,7 +194,7 @@ func BackupWithReceipt(ctx context.Context, db *sql.DB, destination string) (Fil
 		cleanupTemporary = false
 		return FileInfo{}, nil, fmt.Errorf("temporary backup changed before copy; partial retained")
 	}
-	if err := runBackup(ctx, db, temporary, false); err != nil {
+	if err := runBackup(ctx, db, temporary, false, nil); err != nil {
 		return FileInfo{}, nil, fmt.Errorf("copy backup pages: %w", err)
 	}
 	info, err := inspect(ctx, temporary, true, nil)
@@ -232,6 +251,7 @@ func BackupWithReceipt(ctx context.Context, db *sql.DB, destination string) (Fil
 	if !os.SameFile(info.observation.observed, guard.observed) {
 		return FileInfo{}, nil, fmt.Errorf("published backup inode changed; file retained")
 	}
+	guard.integrityVerified = true
 	info.observation = nil
 	return info, guard, nil
 }
@@ -265,14 +285,38 @@ func Restore(ctx context.Context, db *sql.DB, source string) error {
 	if db == nil {
 		return fmt.Errorf("database is nil")
 	}
-	info, err := InspectBackup(ctx, source)
+	info, guard, err := InspectBackupWithReceipt(ctx, source)
 	if err != nil {
 		return err
 	}
 	if info.Integrity != "ok" {
 		return fmt.Errorf("source integrity check failed: %s", info.Integrity)
 	}
-	return runBackup(ctx, db, source, true)
+	return RestoreWithReceipt(ctx, db, guard)
+}
+
+// RestoreWithReceipt uses the previously integrity-checked standalone
+// snapshot, not a fresh inspection of whatever may now occupy its name.
+// Recheck before opening the source, after opening it and after completing
+// the restore. This is not a transaction with a concurrent privileged writer.
+func RestoreWithReceipt(ctx context.Context, db *sql.DB, guard *BackupReceiptGuard) error {
+	if db == nil {
+		return fmt.Errorf("database is nil")
+	}
+	if guard == nil || !guard.integrityVerified {
+		return fmt.Errorf("integrity-verified restore receipt is required")
+	}
+	if err := guard.Recheck(ctx); err != nil {
+		return err
+	}
+	// A standalone verified snapshot must not acquire journals, be created
+	// if absent or be opened for writes by the restore connection.
+	u := &url.URL{Scheme: "file", Path: filepath.ToSlash(guard.resolved)}
+	q := u.Query()
+	q.Set("mode", "ro")
+	q.Set("immutable", "1")
+	u.RawQuery = q.Encode()
+	return runBackup(ctx, db, u.String(), true, guard)
 }
 
 type contextReader struct {
@@ -297,9 +341,20 @@ func Inspect(ctx context.Context, path string) (FileInfo, error) {
 // A WAL or rollback journal may contain pages not represented by that digest.
 // Never interpret or recover such sidecars as part of a managed backup.
 func InspectBackup(ctx context.Context, path string) (FileInfo, error) {
-	info, err := inspect(ctx, path, true, nil)
-	info.observation = nil
+	info, _, err := InspectBackupWithReceipt(ctx, path)
 	return info, err
+}
+
+// InspectBackupWithReceipt retains the verified file identity for a later
+// restore within the same operation; public FileInfo remains unchanged.
+func InspectBackupWithReceipt(ctx context.Context, path string) (FileInfo, *BackupReceiptGuard, error) {
+	info, err := inspect(ctx, path, true, nil)
+	guard := info.observation
+	info.observation = nil
+	if err != nil || info.Integrity != "ok" {
+		guard = nil
+	}
+	return info, guard, err
 }
 
 func rejectBackupSidecars(path string) error {
@@ -329,6 +384,7 @@ func sameBackupFile(before, after os.FileInfo) bool {
 type BackupReceiptGuard struct {
 	original, resolved string
 	observed           os.FileInfo
+	integrityVerified  bool
 }
 
 func (g *BackupReceiptGuard) Recheck(ctx context.Context) error {
@@ -465,7 +521,7 @@ func inspect(ctx context.Context, path string, standalone bool, receipt *FileInf
 	}
 	var observation *BackupReceiptGuard
 	if standalone {
-		guard := &BackupReceiptGuard{original: original, resolved: abs, observed: opened}
+		guard := &BackupReceiptGuard{original: original, resolved: abs, observed: opened, integrityVerified: receipt == nil && integrity == "ok"}
 		if opened.Size() != size {
 			return FileInfo{}, fmt.Errorf("backup changed during inspection")
 		}
