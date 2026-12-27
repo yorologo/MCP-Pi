@@ -281,12 +281,16 @@ try {
   await evaluate('document.querySelector("#check-tool").value="target_status";document.querySelector("#check-tool").dispatchEvent(new Event("change",{bubbles:true}))');
   assert.deepEqual(await evaluate('[document.querySelector("#check-target").disabled,document.querySelector("#check-project").disabled,document.querySelector("#check-privilege").disabled]'),[false,true,true]);
   await navigate(taskPage,'#read',"en");
-  await submitForm('form:has(#read)',{read:false},taskPage,'#read:not([checked])');
+  await submitForm('form:has(#read)',{read:false},"/projects",'a[href="/projects/journey-target/journey-project/edit"]');
+  await navigate(taskPage,'#read:not([checked])',"en");
+  assert.equal(await evaluate('document.querySelector("#read").checked'),false);
   await navigate("/clients/journey-client/grants","#grant-form","en");
   await checkRead(false);
   assert.ok(await evaluate('document.body.innerText.includes("Read capability is disabled for this project")'));
   await navigate(taskPage,'#read',"en");
-  await submitForm('form:has(#read)',{read:true},taskPage,'#read[checked]');
+  await submitForm('form:has(#read)',{read:true},"/projects",'a[href="/projects/journey-target/journey-project/edit"]');
+  await navigate(taskPage,'#read[checked]',"en");
+  assert.equal(await evaluate('document.querySelector("#read").checked'),true);
   await navigate("/clients/journey-client/grants","#grant-form","en");
   await checkRead(true);
   console.log("ADMIN_EFFECTIVE_ACCESS_PARITY_PASS");
