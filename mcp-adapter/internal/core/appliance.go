@@ -228,16 +228,23 @@ func lifecycleAuditFailure(response Response, message string, started time.Time)
 	return errorResponseWithResult(response.Tool, "AUDIT_UNAVAILABLE", message, result, response.RequestID, "", "", started)
 }
 
-func (c *Core) GatewayBackup(ctx context.Context, requestID, actor, destPath string) (response Response) {
+func (c *Core) GatewayBackup(ctx context.Context, requestID, actor, destPath string) Response {
+	response, _ := c.gatewayBackupWithReceipt(ctx, requestID, actor, destPath)
+	return response
+}
+
+// Keep the verified published-file guard inside this request. It is never
+// serialized into the MCP result or reconstructed from a recorded digest.
+func (c *Core) gatewayBackupWithReceipt(ctx context.Context, requestID, actor, destPath string) (response Response, guard *sqliteutil.BackupReceiptGuard) {
 	started := time.Now()
 	requestID = lifecycleRequestID(requestID)
 	if blocked := c.operationalGate(ctx, "gateway_backup", requestID, "", ""); blocked != nil {
-		return responseFromMap(blocked)
+		return responseFromMap(blocked), nil
 	}
 
 	detail := map[string]any{"request_id": requestID}
 	if err := c.recordAuditRequired(ctx, actor, "REGISTRY_BACKUP_ATTEMPT", "", "", detail, started); err != nil {
-		return errorResponse("gateway_backup", "AUDIT_UNAVAILABLE", "Audit sink is unavailable for a critical operation", requestID, "", "", started)
+		return errorResponse("gateway_backup", "AUDIT_UNAVAILABLE", "Audit sink is unavailable for a critical operation", requestID, "", "", started), nil
 	}
 
 	var size *int64
@@ -249,6 +256,7 @@ func (c *Core) GatewayBackup(ctx context.Context, requestID, actor, destPath str
 				message = "Backup was created and verified, but final audit evidence could not be persisted"
 			}
 			response = lifecycleAuditFailure(response, message, started)
+			guard = nil
 		}
 		response.DurationMS = durationMS(started)
 	}()
@@ -256,7 +264,7 @@ func (c *Core) GatewayBackup(ctx context.Context, requestID, actor, destPath str
 		backupDir := c.backupDir()
 		destPath = filepath.Join(backupDir, fmt.Sprintf("gateway_backup_%s.db", time.Now().UTC().Format("20060102_150405.000000000")))
 	}
-	info, err := sqliteutil.Backup(ctx, c.store.DB(), destPath)
+	info, receipt, err := sqliteutil.BackupWithReceipt(ctx, c.store.DB(), destPath)
 	if err != nil {
 		code := "INTERNAL_ERROR"
 		switch {
@@ -265,7 +273,7 @@ func (c *Core) GatewayBackup(ctx context.Context, requestID, actor, destPath str
 		case strings.Contains(err.Error(), "already exists"):
 			code = "ALREADY_EXISTS"
 		}
-		return errorResponse("gateway_backup", code, "Failed to backup database: "+err.Error(), requestID, "", "", started)
+		return errorResponse("gateway_backup", code, "Failed to backup database: "+err.Error(), requestID, "", "", started), nil
 	}
 	res := map[string]any{
 		"backup_path":    destPath,
@@ -280,7 +288,7 @@ func (c *Core) GatewayBackup(ctx context.Context, requestID, actor, destPath str
 	detail["sha256"] = info.SHA256
 	detail["schema_version"] = info.SchemaVersion
 
-	return successResponse("gateway_backup", res, requestID, "", "", started)
+	return successResponse("gateway_backup", res, requestID, "", "", started), receipt
 }
 
 type ExternalDependencyEvidence struct {
@@ -842,7 +850,7 @@ func (c *Core) gatewayMaintenance(ctx context.Context, requestID, actor string, 
 		return errorResponse("gateway_maintenance", "ACTIVITY_RETENTION_FAILED", err.Error(), requestID, "", "", started)
 	}
 	phaseStarted := time.Now()
-	bakResp := c.GatewayBackup(ctx, requestID, actor, "")
+	bakResp, guard := c.gatewayBackupWithReceipt(ctx, requestID, actor, "")
 	phases["backup"] = durationMS(phaseStarted)
 	if !bakResp.OK {
 		detail["backup_error_code"] = bakResp.Error.Code
@@ -864,8 +872,10 @@ func (c *Core) gatewayMaintenance(ctx context.Context, requestID, actor string, 
 	bakHash, _ := bakResult["sha256"].(string)
 	detail["backup_sha256"] = bakHash
 	phaseStarted = time.Now()
-	guard, err := sqliteutil.VerifyBackupReceipt(ctx, bakPath, bakHash, bakSize)
-	if err != nil {
+	// The publication was already hashed and bound to its exact inode by
+	// BackupWithReceipt. Recheck that same guard, never reconstruct it from
+	// the public result, and retain the same checks before each retention batch.
+	if err := guard.Recheck(ctx); err != nil {
 		detail["backup_receipt_recheck_failed"] = true
 		return errorResponseWithResult("gateway_maintenance", "ACTIVITY_RETENTION_FAILED", "Cannot match verified backup receipt: "+err.Error(), map[string]any{
 			"backup_created": bakPath, "backup_sha256": bakHash, "pruned_activity_count": int64(0), "maintenance_complete": false, "phase_timings_ms": phases, "backup_receipt_recheck_failed": true,

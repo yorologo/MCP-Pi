@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -92,6 +93,39 @@ func TestMaintenanceWithholdsRetentionWhenBackupChangesAfterDoctor(t *testing.T)
 			}
 			if err := c.store.DB().QueryRow("SELECT count(*) FROM activity WHERE action='ACTIVITY_PRUNE'").Scan(&pruned); err != nil || pruned != 0 {
 				t.Errorf("unexpected prune audit: %d %v", pruned, err)
+			}
+		})
+	}
+}
+
+func TestGatewayBackupReceiptIsRequestLocalAndAuditBound(t *testing.T) {
+	for _, audited := range []bool{true, false} {
+		t.Run(fmt.Sprintf("audit=%t", audited), func(t *testing.T) {
+			c, ctx, _, dir := seededApplianceCore(t)
+			if !audited {
+				if _, err := c.store.DB().Exec("CREATE TRIGGER reject_outcome BEFORE INSERT ON activity WHEN NEW.action='REGISTRY_BACKUP' BEGIN SELECT RAISE(ABORT,'fixture error'); END"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path := filepath.Join(dir, "receipt-fixture.db")
+			response, guard := c.gatewayBackupWithReceipt(ctx, "receipt-fixture", "fixture-operator", path)
+			if !audited {
+				if response.OK || guard != nil {
+					t.Fatalf("unaudited backup exposed a usable receipt: %+v", response)
+				}
+				if _, err := os.Stat(path); err != nil {
+					t.Fatalf("published backup evidence lost: %v", err)
+				}
+				return
+			}
+			if !response.OK || guard == nil || guard.Recheck(ctx) != nil {
+				t.Fatalf("successful backup lacks published receipt: %+v", response)
+			}
+			if err := os.Truncate(path, 1); err != nil {
+				t.Fatal(err)
+			}
+			if err := guard.Recheck(ctx); err == nil {
+				t.Fatal("request-local receipt accepted changed published file")
 			}
 		})
 	}

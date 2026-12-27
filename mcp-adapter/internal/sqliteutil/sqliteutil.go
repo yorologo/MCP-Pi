@@ -118,72 +118,143 @@ func runBackup(ctx context.Context, db *sql.DB, path string, restore bool) error
 }
 
 func Backup(ctx context.Context, db *sql.DB, destination string) (FileInfo, error) {
+	info, _, err := BackupWithReceipt(ctx, db, destination)
+	return info, err
+}
+
+// BackupWithReceipt returns evidence bound to the published standalone file.
+// The guard is request-local: maintenance can recheck it without hashing the
+// same verified bytes a third time. It is not a lock or a persistent receipt.
+func BackupWithReceipt(ctx context.Context, db *sql.DB, destination string) (FileInfo, *BackupReceiptGuard, error) {
 	if db == nil {
-		return FileInfo{}, fmt.Errorf("database is nil")
+		return FileInfo{}, nil, fmt.Errorf("database is nil")
 	}
 	destination = filepath.Clean(strings.TrimSpace(destination))
 	if destination == "." || destination == "" {
-		return FileInfo{}, fmt.Errorf("backup destination is required")
+		return FileInfo{}, nil, fmt.Errorf("backup destination is required")
 	}
 	if _, err := os.Lstat(destination); err == nil {
-		return FileInfo{}, fmt.Errorf("backup destination already exists: %s", destination)
+		return FileInfo{}, nil, fmt.Errorf("backup destination already exists: %s", destination)
 	} else if !os.IsNotExist(err) {
-		return FileInfo{}, err
+		return FileInfo{}, nil, err
 	}
 	if err := ctx.Err(); err != nil {
-		return FileInfo{}, err
+		return FileInfo{}, nil, err
 	}
 	if err := os.MkdirAll(filepath.Dir(destination), 0o750); err != nil {
-		return FileInfo{}, err
+		return FileInfo{}, nil, err
 	}
 	// A private temporary file cannot be mistaken for a managed backup after
 	// interruption. Publish the verified inode without replacing any existing
 	// destination, including one created concurrently.
 	file, err := os.CreateTemp(filepath.Dir(destination), ".mcp-backup-*.partial")
 	if err != nil {
-		return FileInfo{}, err
+		return FileInfo{}, nil, err
 	}
 	temporary := file.Name()
-	defer os.Remove(temporary)
+	created, statErr := file.Stat()
+	if statErr != nil {
+		_ = file.Close()
+		return FileInfo{}, nil, statErr
+	}
+	cleanupTemporary := true
+	defer func() {
+		if !cleanupTemporary {
+			return
+		}
+		// Never remove a substituted path while cleaning up our own partial.
+		if current, err := os.Lstat(temporary); err == nil && current.Mode().IsRegular() && os.SameFile(created, current) {
+			_ = os.Remove(temporary)
+		}
+	}()
 	if err := file.Close(); err != nil {
-		return FileInfo{}, err
+		return FileInfo{}, nil, err
+	}
+	current, err := os.Lstat(temporary)
+	if err != nil || !sameBackupFile(created, current) {
+		cleanupTemporary = false
+		return FileInfo{}, nil, fmt.Errorf("temporary backup changed before copy; partial retained")
 	}
 	if err := runBackup(ctx, db, temporary, false); err != nil {
-		return FileInfo{}, fmt.Errorf("copy backup pages: %w", err)
+		return FileInfo{}, nil, fmt.Errorf("copy backup pages: %w", err)
 	}
-	info, err := InspectBackup(ctx, temporary)
+	info, err := inspect(ctx, temporary, true, nil)
 	if err != nil {
-		return FileInfo{}, fmt.Errorf("inspect copied backup: %w", err)
+		return FileInfo{}, nil, fmt.Errorf("inspect copied backup: %w", err)
+	}
+	// SQLite legitimately changes the temporary file's contents and times,
+	// but a different valid database substituted at that path is not a copy
+	// of the source. Preserve it rather than accepting or deleting it.
+	if info.observation == nil || !os.SameFile(created, info.observation.observed) {
+		cleanupTemporary = false
+		return FileInfo{}, nil, fmt.Errorf("temporary backup inode changed during copy; partial retained")
 	}
 	if info.Integrity != "ok" {
-		return FileInfo{}, fmt.Errorf("%w: %s", ErrBackupIntegrity, info.Integrity)
+		return FileInfo{}, nil, fmt.Errorf("%w: %s", ErrBackupIntegrity, info.Integrity)
 	}
 	if err := ctx.Err(); err != nil {
-		return FileInfo{}, err
+		return FileInfo{}, nil, err
 	}
-	if err := syncPath(temporary); err != nil {
-		return FileInfo{}, fmt.Errorf("sync verified backup: %w", err)
+	if err := syncVerifiedBackup(ctx, info.observation); err != nil {
+		cleanupTemporary = false
+		return FileInfo{}, nil, fmt.Errorf("sync verified backup; partial retained: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
-		return FileInfo{}, err
+		return FileInfo{}, nil, err
+	}
+	// Inspection and synchronization took place under a temporary name.
+	// Recheck the exact observed inode and sidecar absence before publishing,
+	// and retain suspicious partial evidence rather than removing it.
+	if err := info.observation.Recheck(ctx); err != nil {
+		cleanupTemporary = false
+		return FileInfo{}, nil, fmt.Errorf("verified temporary backup changed; partial retained: %w", err)
 	}
 	if err := unix.Renameat2(unix.AT_FDCWD, temporary, unix.AT_FDCWD, destination, unix.RENAME_NOREPLACE); err != nil {
 		if os.IsExist(err) {
-			return FileInfo{}, fmt.Errorf("backup destination already exists: %s", destination)
+			return FileInfo{}, nil, fmt.Errorf("backup destination already exists: %s", destination)
 		}
-		return FileInfo{}, fmt.Errorf("publish verified backup: %w", err)
+		return FileInfo{}, nil, fmt.Errorf("publish verified backup: %w", err)
 	}
+	cleanupTemporary = false
 	// fsync of the file alone does not make the renamed directory entry
 	// durable. Fail closed if synchronization fails; preserve the file for
 	// investigation, but do not let callers use it as successful evidence.
-	if err := syncPath(filepath.Dir(destination)); err != nil {
-		return FileInfo{}, fmt.Errorf("verified backup published but directory sync failed: %w", err)
+	if err := syncDirectory(filepath.Dir(destination)); err != nil {
+		return FileInfo{}, nil, fmt.Errorf("verified backup published but directory sync failed: %w", err)
 	}
-	return info, nil
+	// Rename changes ctime. Match the published bytes to the digest of the
+	// previously integrity-checked file and bind the final observation to its
+	// new path. Preserve an uncertain published file for investigation.
+	guard, err := VerifyBackupReceipt(ctx, destination, info.SHA256, info.SizeBytes)
+	if err != nil {
+		return FileInfo{}, nil, fmt.Errorf("published backup could not be verified; file retained: %w", err)
+	}
+	if !os.SameFile(info.observation.observed, guard.observed) {
+		return FileInfo{}, nil, fmt.Errorf("published backup inode changed; file retained")
+	}
+	info.observation = nil
+	return info, guard, nil
 }
 
-func syncPath(path string) error {
-	f, err := os.Open(path)
+func syncVerifiedBackup(ctx context.Context, guard *BackupReceiptGuard) error {
+	if err := guard.Recheck(ctx); err != nil {
+		return err
+	}
+	// A substituted FIFO must not trap the synchronization outside the
+	// request deadline. Sync only the inode that was actually verified.
+	f, err := os.OpenFile(guard.resolved, os.O_RDONLY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	opened, err := f.Stat()
+	if err != nil || !sameBackupFile(guard.observed, opened) {
+		return errors.Join(fmt.Errorf("verified temporary backup changed before sync"), f.Close())
+	}
+	return errors.Join(f.Sync(), f.Close())
+}
+
+func syncDirectory(path string) error {
+	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}
@@ -226,7 +297,9 @@ func Inspect(ctx context.Context, path string) (FileInfo, error) {
 // A WAL or rollback journal may contain pages not represented by that digest.
 // Never interpret or recover such sidecars as part of a managed backup.
 func InspectBackup(ctx context.Context, path string) (FileInfo, error) {
-	return inspect(ctx, path, true, nil)
+	info, err := inspect(ctx, path, true, nil)
+	info.observation = nil
+	return info, err
 }
 
 func rejectBackupSidecars(path string) error {
@@ -399,9 +472,7 @@ func inspect(ctx context.Context, path string, standalone bool, receipt *FileInf
 		if err := guard.Recheck(ctx); err != nil {
 			return FileInfo{}, err
 		}
-		if receipt != nil {
-			observation = guard
-		}
+		observation = guard
 	}
 	if err := ctx.Err(); err != nil {
 		return FileInfo{}, err
