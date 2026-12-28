@@ -53,6 +53,9 @@ func (c *Core) WriteFile(
 	if blocked != nil {
 		return *blocked
 	}
+	check := func() *Response {
+		return c.recheckMutation(ctx, actor, "write_file", requestID, target, project, started)
+	}
 
 	content, err := policy.ValidateContentUTF8(req.Content)
 	if err != nil {
@@ -86,20 +89,32 @@ func (c *Core) WriteFile(
 		}
 	}
 
+	if blocked := check(); blocked != nil {
+		return *blocked
+	}
 	rootCanonical, err := c.canonicalProjectRoot(ctx, transport, target, project)
 	if err != nil {
 		return corePolicyError("write_file", err, requestID, targetID, projectID, started)
 	}
 	candidate := joinRemotePath(rootCanonical, normPath, target.Platform)
+	if blocked := check(); blocked != nil {
+		return *blocked
+	}
 	safe, err := transport.ResolveSafeDestination(
 		ctx, target, rootCanonical, candidate, false, 10*time.Second,
 	)
 	if err != nil {
 		return corePolicyError("write_file", err, requestID, targetID, projectID, started)
 	}
+	if blocked := check(); blocked != nil {
+		return *blocked
+	}
 	probe, err := transport.ProbePath(ctx, target, safe.DestinationPath, 10*time.Second)
 	if err != nil {
 		return corePolicyError("write_file", err, requestID, targetID, projectID, started)
+	}
+	if blocked := check(); blocked != nil {
+		return *blocked
 	}
 	if probe.IsSymlink {
 		return errorResponse(
@@ -186,6 +201,9 @@ func (c *Core) WriteFile(
 		currentSHA = probe.SHA256
 		sizeBefore = probe.Size
 	}
+	if blocked := check(); blocked != nil {
+		return *blocked
+	}
 	if req.DryRun {
 		diff, truncated := boundedUnifiedDiff(req.Path, current, req.Content, maxDiffBytes)
 		response = successResponse("write_file", map[string]any{
@@ -204,9 +222,15 @@ func (c *Core) WriteFile(
 			true, "", int64(len(content)), map[string]any{"path": req.Path, "dry_run": true},
 			response.DurationMS,
 		)
+		if blocked := check(); blocked != nil {
+			return *blocked
+		}
 		return response
 	}
 
+	if blocked := check(); blocked != nil {
+		return *blocked
+	}
 	var backupPath any
 	if !req.Create && probe.Exists {
 		path, err := c.backupExistingMutation(ctx, targetID, projectID, normPath, probe.SHA256, current)
@@ -214,6 +238,9 @@ func (c *Core) WriteFile(
 			return errorResponse("write_file", "BACKUP_FAILED", "Failed to create pre-write backup: "+err.Error(), requestID, targetID, projectID, started)
 		}
 		backupPath = path
+	}
+	if blocked := check(); blocked != nil {
+		return *blocked
 	}
 	auditID := lifecycleRequestID(requestID)
 	if err := c.auditMutationRequired(
@@ -230,6 +257,10 @@ func (c *Core) WriteFile(
 		c.finishPublicationAudit(ctx, actor, auditID, "WRITE", targetID, projectID, recovery, int64(len(content)), &response, started)
 	}()
 
+	if blocked := check(); blocked != nil {
+		blocked.Result = recovery
+		return *blocked
+	}
 	written, err := transport.WriteFileAtomic(
 		ctx, target, safe.DestinationPath, content, req.Create,
 		req.ExpectedSHA256, maxWriteBytes, 20*time.Second,
@@ -267,6 +298,9 @@ func (c *Core) AppendFile(
 	if blocked != nil {
 		return *blocked
 	}
+	check := func() *Response {
+		return c.recheckMutation(ctx, actor, "append_file", requestID, target, project, started)
+	}
 
 	content, err := policy.ValidateContentUTF8(contentText)
 	if err != nil {
@@ -283,9 +317,15 @@ func (c *Core) AppendFile(
 	if err != nil {
 		return corePolicyError("append_file", err, requestID, targetID, projectID, started)
 	}
-	rootCanonical, safe, probe, err := c.prepareMutationDestination(
-		ctx, transport, target, project, normPath, false,
+	if blocked := check(); blocked != nil {
+		return *blocked
+	}
+	rootCanonical, safe, probe, err, stale := c.prepareMutationDestination(
+		ctx, transport, target, project, normPath, false, check,
 	)
+	if stale != nil {
+		return *stale
+	}
 	if err != nil {
 		return corePolicyError("append_file", err, requestID, targetID, projectID, started)
 	}
@@ -303,6 +343,9 @@ func (c *Core) AppendFile(
 		return corePolicyError("append_file", err, requestID, targetID, projectID, started)
 	}
 
+	if blocked := check(); blocked != nil {
+		return *blocked
+	}
 	auditID := lifecycleRequestID(requestID)
 	if err := c.auditMutationRequired(
 		ctx, actor, auditID, "APPEND_FILE_ATTEMPT", targetID, projectID,
@@ -314,6 +357,10 @@ func (c *Core) AppendFile(
 	defer func() {
 		c.finishPublicationAudit(ctx, actor, auditID, "APPEND_FILE", targetID, projectID, recovery, int64(len(content)), &response, started)
 	}()
+	if blocked := check(); blocked != nil {
+		blocked.Result = recovery
+		return *blocked
+	}
 	newSHA, err := transport.AppendFile(ctx, target, destCanonical, content, maxWriteBytes, 15*time.Second)
 	if err == nil && !remote.ValidSHA256Digest(newSHA) {
 		err = remote.NewError("SSH_FAILED", "Remote append returned invalid evidence; verify current state before repeating", 0)
@@ -335,7 +382,7 @@ func (c *Core) AppendFile(
 func (c *Core) DeleteFile(
 	ctx context.Context,
 	requestID, actor, targetID, projectID, relativePath string,
-) Response {
+) (response Response) {
 	started := time.Now()
 	target, project, transport, blocked := c.mutationContext(
 		ctx, "delete_file", requestID, targetID, projectID, false, started,
@@ -343,11 +390,21 @@ func (c *Core) DeleteFile(
 	if blocked != nil {
 		return *blocked
 	}
+	check := func() *Response {
+		return c.recheckMutation(ctx, actor, "delete_file", requestID, target, project, started)
+	}
+
 	normPath, err := policy.ValidateWriteRelativePath(relativePath)
 	if err != nil {
 		return corePolicyError("delete_file", err, requestID, targetID, projectID, started)
 	}
-	rootCanonical, safe, probe, err := c.prepareMutationDestination(ctx, transport, target, project, normPath, false)
+	if blocked := check(); blocked != nil {
+		return *blocked
+	}
+	rootCanonical, safe, probe, err, stale := c.prepareMutationDestination(ctx, transport, target, project, normPath, false, check)
+	if stale != nil {
+		return *stale
+	}
 	if err != nil {
 		return corePolicyError("delete_file", err, requestID, targetID, projectID, started)
 	}
@@ -368,15 +425,26 @@ func (c *Core) DeleteFile(
 		return corePolicyError("delete_file", err, requestID, targetID, projectID, started)
 	}
 
-	if err := c.auditMutationRequired(ctx, actor, requestID, "DELETE_FILE_ATTEMPT", targetID, projectID, map[string]any{"path": normPath}, durationMS(started)); err != nil {
+	if blocked := check(); blocked != nil {
+		return *blocked
+	}
+	auditID := lifecycleRequestID(requestID)
+	if err := c.auditMutationRequired(ctx, actor, auditID, "DELETE_FILE_ATTEMPT", targetID, projectID, map[string]any{"path": normPath}, durationMS(started)); err != nil {
 		return errorResponse("delete_file", "AUDIT_UNAVAILABLE", "Audit sink is unavailable for a critical operation", requestID, targetID, projectID, started)
+	}
+	recovery := map[string]any{"path": normPath}
+	defer func() {
+		c.finishPublicationAudit(ctx, actor, auditID, "DELETE_FILE", targetID, projectID, recovery, 0, &response, started)
+	}()
+	if blocked := check(); blocked != nil {
+		blocked.Result = recovery
+		return *blocked
 	}
 	if err := transport.DeletePath(ctx, target, destCanonical, 15*time.Second); err != nil {
 		return corePolicyError("delete_file", err, requestID, targetID, projectID, started)
 	}
 	result := map[string]any{"path": normPath, "deleted": true}
-	response := successResponse("delete_file", result, requestID, targetID, projectID, started)
-	c.auditMutationBestEffort(ctx, actor, requestID, "DELETE_FILE", targetID, projectID, true, "", 0, result, response.DurationMS)
+	response = successResponse("delete_file", result, requestID, targetID, projectID, started)
 	return response
 }
 
@@ -406,6 +474,10 @@ func (c *Core) copyOrMoveFile(
 	if blocked != nil {
 		return *blocked
 	}
+	check := func() *Response {
+		return c.recheckMutation(ctx, actor, tool, requestID, target, project, started)
+	}
+
 	normSource, err := policy.ValidateWriteRelativePath(sourcePath)
 	if err != nil {
 		return corePolicyError(tool, err, requestID, targetID, projectID, started)
@@ -414,12 +486,18 @@ func (c *Core) copyOrMoveFile(
 	if err != nil {
 		return corePolicyError(tool, err, requestID, targetID, projectID, started)
 	}
+	if blocked := check(); blocked != nil {
+		return *blocked
+	}
 	rootCanonical, err := c.canonicalProjectRoot(ctx, transport, target, project)
 	if err != nil {
 		return corePolicyError(tool, err, requestID, targetID, projectID, started)
 	}
 	sourceFull := joinRemotePath(rootCanonical, normSource, target.Platform)
 	destFull := joinRemotePath(rootCanonical, normDest, target.Platform)
+	if blocked := check(); blocked != nil {
+		return *blocked
+	}
 	sourceProbe, err := transport.ProbePath(ctx, target, sourceFull, 10*time.Second)
 	if err != nil {
 		return corePolicyError(tool, err, requestID, targetID, projectID, started)
@@ -444,6 +522,9 @@ func (c *Core) copyOrMoveFile(
 	if sourceProbe.IsDir || !sourceProbe.IsFile {
 		return errorResponse(tool, "INVALID_PATH", fmt.Sprintf("Source is not a regular file: %s", sourcePath), requestID, targetID, projectID, started)
 	}
+	if blocked := check(); blocked != nil {
+		return *blocked
+	}
 	safe, err := transport.ResolveSafeDestination(ctx, target, rootCanonical, destFull, false, 10*time.Second)
 	if err != nil {
 		return corePolicyError(tool, err, requestID, targetID, projectID, started)
@@ -459,6 +540,9 @@ func (c *Core) copyOrMoveFile(
 		action = "MOVE_FILE"
 	}
 	detail := map[string]any{"source": normSource, "dest": normDest}
+	if blocked := check(); blocked != nil {
+		return *blocked
+	}
 	auditID := lifecycleRequestID(requestID)
 	if err := c.auditMutationRequired(ctx, actor, auditID, attempt, targetID, projectID, detail, durationMS(started)); err != nil {
 		return errorResponse(tool, "AUDIT_UNAVAILABLE", "Audit sink is unavailable for a critical operation", requestID, targetID, projectID, started)
@@ -467,6 +551,10 @@ func (c *Core) copyOrMoveFile(
 	defer func() {
 		c.finishPublicationAudit(ctx, actor, auditID, action, targetID, projectID, detail, 0, &response, started)
 	}()
+	if blocked := check(); blocked != nil {
+		blocked.Result = detail
+		return *blocked
+	}
 	if err := transport.CopyMovePath(ctx, target, sourceCanonical, safe.DestinationPath, move, 15*time.Second); err != nil {
 		response = corePolicyError(tool, err, requestID, targetID, projectID, started)
 		response.Result = detail
@@ -487,7 +575,7 @@ func (c *Core) Mkdir(
 	ctx context.Context,
 	requestID, actor, targetID, projectID, relativePath string,
 	parents bool,
-) Response {
+) (response Response) {
 	started := time.Now()
 	target, project, transport, blocked := c.mutationContext(
 		ctx, "mkdir", requestID, targetID, projectID, false, started,
@@ -495,15 +583,25 @@ func (c *Core) Mkdir(
 	if blocked != nil {
 		return *blocked
 	}
+	check := func() *Response {
+		return c.recheckMutation(ctx, actor, "mkdir", requestID, target, project, started)
+	}
+
 	normPath, err := policy.ValidateWriteRelativePath(relativePath)
 	if err != nil {
 		return corePolicyError("mkdir", err, requestID, targetID, projectID, started)
+	}
+	if blocked := check(); blocked != nil {
+		return *blocked
 	}
 	rootCanonical, err := c.canonicalProjectRoot(ctx, transport, target, project)
 	if err != nil {
 		return corePolicyError("mkdir", err, requestID, targetID, projectID, started)
 	}
 	candidate := joinRemotePath(rootCanonical, normPath, target.Platform)
+	if blocked := check(); blocked != nil {
+		return *blocked
+	}
 	safe, err := transport.ResolveSafeDestination(ctx, target, rootCanonical, candidate, parents, 10*time.Second)
 	if err != nil {
 		return corePolicyError("mkdir", err, requestID, targetID, projectID, started)
@@ -512,17 +610,64 @@ func (c *Core) Mkdir(
 		return corePolicyError("mkdir", err, requestID, targetID, projectID, started)
 	}
 
+	if blocked := check(); blocked != nil {
+		return *blocked
+	}
 	detail := map[string]any{"path": normPath, "parents": parents}
-	if err := c.auditMutationRequired(ctx, actor, requestID, "MKDIR_ATTEMPT", targetID, projectID, detail, durationMS(started)); err != nil {
+	auditID := lifecycleRequestID(requestID)
+	if err := c.auditMutationRequired(ctx, actor, auditID, "MKDIR_ATTEMPT", targetID, projectID, detail, durationMS(started)); err != nil {
 		return errorResponse("mkdir", "AUDIT_UNAVAILABLE", "Audit sink is unavailable for a critical operation", requestID, targetID, projectID, started)
+	}
+	recovery := detail
+	defer func() {
+		c.finishPublicationAudit(ctx, actor, auditID, "MKDIR", targetID, projectID, recovery, 0, &response, started)
+	}()
+	if blocked := check(); blocked != nil {
+		blocked.Result = recovery
+		return *blocked
 	}
 	if err := transport.Mkdir(ctx, target, safe.DestinationPath, parents, 15*time.Second); err != nil {
 		return corePolicyError("mkdir", err, requestID, targetID, projectID, started)
 	}
 	result := map[string]any{"path": normPath, "created": true}
-	response := successResponse("mkdir", result, requestID, targetID, projectID, started)
-	c.auditMutationBestEffort(ctx, actor, requestID, "MKDIR", targetID, projectID, true, "", 0, map[string]any{"path": normPath}, response.DurationMS)
+	response = successResponse("mkdir", result, requestID, targetID, projectID, started)
 	return response
+}
+
+// Recheck the exact scope at local preparation and dispatch boundaries, never
+// substitute a new endpoint or root under previous remote observations.
+func (c *Core) recheckMutation(ctx context.Context, actor, tool, requestID string, target registry.Target, project registry.Project, started time.Time) *Response {
+	fail := func(code, message string) *Response {
+		r := errorResponse(tool, code, message, requestID, target.ID, project.ID, started)
+		r.Error.NotStarted = true
+		return &r
+	}
+	if ctx.Err() != nil {
+		return fail("REQUEST_CANCELLED", "File mutation preparation cancelled; no mutation was started")
+	}
+	decision, scope, err := policy.AuthorizeClientWithScope(ctx, c.store, actor, target.ID, project.ID, tool)
+	if err != nil {
+		return fail("MUTATION_AUTHORIZATION_UNVERIFIED", "Current file mutation authorization could not be verified")
+	}
+	if !decision.Allowed {
+		return fail(decision.Code, decision.Reason)
+	}
+	currentTarget, currentProject := scope.Target, scope.Project
+	if policy.IsReservedInternalClientID(actor) {
+		var blocked *Response
+		currentTarget, currentProject, _, blocked = c.mutationContext(ctx, tool, requestID, target.ID, project.ID, tool == "write_file", started)
+		if blocked != nil {
+			blocked.Error.NotStarted = true
+			return blocked
+		}
+	}
+	if currentTarget.ConfigRevision() != target.ConfigRevision() || currentProject.ConfigRevision() != project.ConfigRevision() {
+		return fail("MUTATION_CONFIG_CONFLICT", "Target or Project configuration changed during file mutation preparation; review and submit a new request")
+	}
+	if ctx.Err() != nil {
+		return fail("REQUEST_CANCELLED", "File mutation preparation cancelled; no mutation was started")
+	}
+	return nil
 }
 
 func (c *Core) mutationContext(
@@ -596,23 +741,33 @@ func (c *Core) prepareMutationDestination(
 	project registry.Project,
 	normPath string,
 	allowMissingParents bool,
-) (string, remote.SafeDestination, remote.PathProbe, error) {
+	check func() *Response,
+) (string, remote.SafeDestination, remote.PathProbe, error, *Response) {
 	rootCanonical, err := c.canonicalProjectRoot(ctx, transport, target, project)
 	if err != nil {
-		return "", remote.SafeDestination{}, remote.PathProbe{}, err
+		return "", remote.SafeDestination{}, remote.PathProbe{}, err, nil
+	}
+	if blocked := check(); blocked != nil {
+		return "", remote.SafeDestination{}, remote.PathProbe{}, nil, blocked
 	}
 	candidate := joinRemotePath(rootCanonical, normPath, target.Platform)
 	safe, err := transport.ResolveSafeDestination(
 		ctx, target, rootCanonical, candidate, allowMissingParents, 10*time.Second,
 	)
 	if err != nil {
-		return "", remote.SafeDestination{}, remote.PathProbe{}, err
+		return "", remote.SafeDestination{}, remote.PathProbe{}, err, nil
+	}
+	if blocked := check(); blocked != nil {
+		return "", remote.SafeDestination{}, remote.PathProbe{}, nil, blocked
 	}
 	probe, err := transport.ProbePath(ctx, target, safe.DestinationPath, 10*time.Second)
 	if err != nil {
-		return "", remote.SafeDestination{}, remote.PathProbe{}, err
+		return "", remote.SafeDestination{}, remote.PathProbe{}, err, nil
 	}
-	return rootCanonical, safe, probe, nil
+	if blocked := check(); blocked != nil {
+		return "", remote.SafeDestination{}, remote.PathProbe{}, nil, blocked
+	}
+	return rootCanonical, safe, probe, nil, nil
 }
 
 func (c *Core) auditMutationRequired(
@@ -645,13 +800,14 @@ func (c *Core) auditMutationRequired(
 	return nil
 }
 
-// After the intent is durable, neither cancellation nor an uncertain receipt
-// may be represented as a pre-dispatch denial. Only local audit is detached.
+// A durable intent is not proof of dispatch. Preserve explicit pre-dispatch
+// denial separately from uncertain remote outcomes. Only local audit is detached.
 func (c *Core) finishPublicationAudit(ctx context.Context, actor, auditID, action, targetID, projectID string, recovery map[string]any, transferred int64, response *Response, started time.Time) {
 	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	detail := cloneDetail(recovery)
 	code := ""
+	notStarted := response.Error != nil && response.Error.NotStarted
 	if response.OK {
 		if result, ok := response.Result.(map[string]any); ok {
 			detail = cloneDetail(result)
@@ -659,6 +815,9 @@ func (c *Core) finishPublicationAudit(ctx context.Context, actor, auditID, actio
 	} else {
 		transferred = 0
 		detail["operation_state"] = "unknown"
+		if notStarted {
+			detail["operation_state"] = "not_started"
+		}
 		code = "INTERNAL_ERROR"
 		if response.Error != nil {
 			code = response.Error.Code
@@ -672,7 +831,13 @@ func (c *Core) finishPublicationAudit(ctx context.Context, actor, auditID, actio
 		if code != "" {
 			result["operation_error_code"] = code
 		}
-		*response = errorResponseWithResult(response.Tool, "AUDIT_UNAVAILABLE", "File mutation outcome audit could not be persisted; verify current state before repeating", result, response.RequestID, targetID, projectID, started)
+		message := "File mutation outcome audit could not be persisted; verify current state before repeating"
+		if notStarted {
+			result["operation_state"] = "not_started"
+			message = "File mutation was not started; terminal audit could not be persisted"
+		}
+		*response = errorResponseWithResult(response.Tool, "AUDIT_UNAVAILABLE", message, result, response.RequestID, targetID, projectID, started)
+		response.Error.NotStarted = notStarted
 	}
 	response.DurationMS = durationMS(started)
 }
