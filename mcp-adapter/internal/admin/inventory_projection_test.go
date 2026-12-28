@@ -85,9 +85,21 @@ func TestInventoryPagesKeepConfiguredScopesIndependentOfTasks(t *testing.T) {
 			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "healthy") {
 				t.Error("healthy sibling unavailable")
 			}
-			got := srv.cfg.Core.Invoke(ctx, core.Invocation{ClientID: "test-client", RequestID: "fixture"}, "read_file", map[string]any{"target": "test-target", "project": "test-proj", "relative_path": "fixture.txt"})
+			// A local effective-access check must use only relevant typed
+			// configuration. Do not dispatch an actual remote read here.
+			check, err := srv.cfg.Core.CheckToolAccess(ctx, "test-client", "test-target", "test-proj", "read_file", "")
+			if err != nil || !check.Allowed {
+				t.Fatalf("independent read configuration unavailable: %+v %v", check, err)
+			}
+			if _, err := store.DB().Exec("INSERT INTO grants(client_id,target_id,project_id,capability,enabled) VALUES ('test-client','test-target','test-proj','tasks',1)"); err != nil {
+				t.Fatal(err)
+			}
+			got := srv.cfg.Core.Invoke(ctx, core.Invocation{ClientID: "test-client", RequestID: "fixture"}, "run_task", map[string]any{"target": "test-target", "project": "test-proj", "task": "broken"})
 			if e, ok := got["error"].(map[string]any); got["ok"] != false || !ok || e["code"] != "CORE_INIT_ERROR" {
-				t.Error("damaged Task weakened existing authorization boundary")
+				t.Error("damaged Task weakened task authorization boundary")
+			}
+			if _, err := store.DB().Exec("DELETE FROM grants WHERE client_id='test-client' AND capability='tasks'"); err != nil {
+				t.Fatal(err)
 			}
 			decision, err := policy.AuthorizeClient(ctx, store, "test-client", "second-target", "test-proj", "read_file", false)
 			if err != nil || decision.Allowed {

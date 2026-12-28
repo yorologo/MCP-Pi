@@ -15,13 +15,14 @@ func TestAuthorizationRegistryFailuresAreNotMissingEntities(t *testing.T) {
 		{"client-catalog-unreadable", "ALTER TABLE ai_clients RENAME TO unavailable_clients", "read_file", false, true},
 		{"target-unreadable", "ALTER TABLE targets RENAME TO unavailable_targets", "read_file", false, false},
 		{"project-unreadable", "ALTER TABLE projects RENAME TO unavailable_projects", "read_file", false, false},
-		{"task-json-corrupt", "INSERT INTO project_tasks(target_id,project_id,task_name,argv_json,timeout,enabled) VALUES ('t','p','bad','{',30,1)", "read_file", false, false},
+		{"task-json-corrupt", "INSERT INTO project_tasks(target_id,project_id,task_name,argv_json,timeout,enabled) VALUES ('t','p','bad','{',30,1)", "run_task", false, false},
 		{"privilege-client-unreadable", "ALTER TABLE ai_clients RENAME TO unavailable_clients", "run_command", true, false},
 		{"privilege-grants-unreadable", "ALTER TABLE grants RENAME TO unavailable_grants", "run_command", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store, db := policyStore(t)
 			addGrant(t, db, "read", "t", "p")
+			addGrant(t, db, "tasks", "t", "p")
 			addGrant(t, db, "target_admin", "t", "p")
 			if _, err := db.Exec(tc.sql); err != nil {
 				t.Fatal(err)

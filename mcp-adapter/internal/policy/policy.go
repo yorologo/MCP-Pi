@@ -117,6 +117,8 @@ func AuthorizeClient(
 // AuthorizedScope is the exact scoped configuration read by ordinary policy.
 // It is point-in-time evidence, not a reusable authorization token.
 // Reserved internal Clients bypass ordinary policy and return an empty scope.
+// AuthorizedScope contains scoped configuration; Task definitions are populated
+// only for run_task, whose authorization requires the complete Task read.
 type AuthorizedScope struct {
 	Target  registry.Target
 	Project registry.Project
@@ -231,7 +233,14 @@ func authorizeClient(ctx context.Context, store *registry.Store, clientID, targe
 
 	projectWriteAllowed := false
 	if targetID != "" && projectID != "" {
-		project, err := store.GetProject(ctx, targetID, projectID, false)
+		// Only task execution depends on Task definitions. Preserve its
+		// complete-read contract; unrelated operations need the typed
+		// Project record, not the entire task inventory.
+		loadProject := store.GetProjectRecord
+		if toolName == "run_task" {
+			loadProject = store.GetProject
+		}
+		project, err := loadProject(ctx, targetID, projectID, false)
 		if err != nil {
 			switch registry.ErrorCode(err) {
 			case "PROJECT_DISABLED":

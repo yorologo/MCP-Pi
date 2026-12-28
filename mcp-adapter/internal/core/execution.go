@@ -466,7 +466,7 @@ func (c *Core) RunCommand(
 		return errorResponse("run_command", "TARGET_SHELL_DISABLED", "Trusted target shell execution is disabled", requestID, targetID, projectID, started)
 	}
 
-	project, err := c.store.GetProject(ctx, targetID, projectID, false)
+	project, err := c.store.GetProjectRecord(ctx, targetID, projectID, false)
 	if err != nil {
 		if registry.ErrorCode(err) == "PROJECT_DISABLED" {
 			return errorResponse("run_command", "PROJECT_DISABLED", fmt.Sprintf("Project '%s' is disabled", projectID), requestID, targetID, projectID, started)

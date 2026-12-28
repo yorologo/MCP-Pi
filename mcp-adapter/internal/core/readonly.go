@@ -566,7 +566,7 @@ func (c *Core) projectContext(ctx context.Context, targetID, projectID string, r
 	if target.Platform == registry.AndroidADBPlatform {
 		return registry.Target{}, registry.Project{}, &registry.LookupError{Code: "TRANSPORT_UNSUPPORTED", Message: "ADB diagnostic targets have no SSH Projects"}
 	}
-	project, err := c.store.GetProject(ctx, targetID, projectID, false)
+	project, err := c.store.GetProjectRecord(ctx, targetID, projectID, false)
 	if err != nil {
 		return registry.Target{}, registry.Project{}, err
 	}

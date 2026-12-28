@@ -223,11 +223,16 @@ func TestInvokeIsolatesUnrelatedProjectTaskCorruption(t *testing.T) {
 		t.Error("healthy project never reached transport")
 	}
 	fake.lastReadLimit = 0
-	for _, project := range []string{"broken", "missing"} {
-		got := c.Invoke(ctx, Invocation{ClientID: "client"}, "read_file", map[string]any{"target": "t", "project": project, "relative_path": "a.txt"})
-		if got["ok"] == true || fake.lastReadLimit != 0 {
-			t.Fatalf("invalid scope reached transport: %#v", got)
-		}
+	// The Project record is valid even when an unrelated Task cannot
+	// be decoded. A scoped file read does not depend on that definition.
+	brokenRead := c.Invoke(ctx, Invocation{ClientID: "client"}, "read_file", map[string]any{"target": "t", "project": "broken", "relative_path": "a.txt"})
+	if brokenRead["ok"] != true || fake.lastReadLimit == 0 {
+		t.Fatalf("independent read blocked: %#v", brokenRead)
+	}
+	fake.lastReadLimit = 0
+	missingRead := c.Invoke(ctx, Invocation{ClientID: "client"}, "read_file", map[string]any{"target": "t", "project": "missing", "relative_path": "a.txt"})
+	if missingRead["ok"] == true || fake.lastReadLimit != 0 {
+		t.Fatalf("invalid scope reached transport: %#v", missingRead)
 	}
 	if _, err := c.store.GetTarget(ctx, "t", false); err == nil {
 		t.Fatal("full inventory concealed corrupt task")
@@ -283,10 +288,21 @@ func TestInvokeAuthorizationDistinguishesRegistryFailureAndCancellation(t *testi
 			if tc.cancel {
 				cancel()
 			}
-			got := c.Invoke(ctx, Invocation{ClientID: "client", RequestID: "req-fixture"}, "read_file", map[string]any{"target": "t", "project": "p", "relative_path": "a.txt"})
+			tool := "read_file"
+			args := map[string]any{"target": "t", "project": "p", "relative_path": "a.txt"}
+			if tc.name == "task-json-corrupt" {
+				// A task-dependent request must still fail closed on corrupt
+				// Task storage; independent file reads have their own test.
+				if _, err := db.Exec("INSERT INTO grants(client_id,target_id,project_id,capability,enabled) VALUES ('client','t','p','tasks',1)"); err != nil {
+					t.Fatal(err)
+				}
+				tool = "run_task"
+				args = map[string]any{"target": "t", "project": "p", "task": "bad"}
+			}
+			got := c.Invoke(ctx, Invocation{ClientID: "client", RequestID: "req-fixture"}, tool, args)
 			code, msg := invokeError(t, got)
 			recovery := got["error"].(map[string]any)["recovery"].(map[string]any)
-			if code != tc.code || recovery["action"] != tc.action || recovery["operation_state"] != "not_started" || got["request_id"] != "req-fixture" || remote.lastReadLimit != 0 || strings.Contains(msg, "unavailable_clients") || strings.Contains(msg, "no such table") {
+			if code != tc.code || recovery["action"] != tc.action || recovery["operation_state"] != "not_started" || got["request_id"] != "req-fixture" || remote.lastReadLimit != 0 || remote.lastCanonicalCandidate != "" || strings.Contains(msg, "unavailable_clients") || strings.Contains(msg, "no such table") {
 				t.Errorf("incorrect error or dispatch: %#v read=%d", got, remote.lastReadLimit)
 			}
 			if len(c.invocationSlots) != 0 {

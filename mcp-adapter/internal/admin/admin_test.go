@@ -1252,6 +1252,13 @@ func TestEffectiveAccessRegistryCorruptionIsUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec = f.local(http.MethodPost, "/clients/test-client/grants/check", url.Values{"target_id": {"test-target"}, "project_id": {"test-proj"}, "tool_name": {"read_file"}, "csrf_token": {csrf}})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), ">ALLOWED</div>") || !strings.Contains(rec.Body.String(), "Reachability and execution are not verified.") {
+		t.Fatalf("independent read configuration status=%d", rec.Code)
+	}
+	if _, err := store.DB().Exec("INSERT INTO grants(client_id,target_id,project_id,capability,enabled) VALUES ('test-client','test-target','test-proj','tasks',1)"); err != nil {
+		t.Fatal(err)
+	}
+	rec = f.local(http.MethodPost, "/clients/test-client/grants/check", url.Values{"target_id": {"test-target"}, "project_id": {"test-proj"}, "tool_name": {"run_task"}, "csrf_token": {csrf}})
 	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "Required administrative data is unavailable") || strings.Contains(rec.Body.String(), "PROJECT_NOT_FOUND") {
 		t.Fatalf("registry failure status=%d body=%s", rec.Code, rec.Body.String())
 	}
