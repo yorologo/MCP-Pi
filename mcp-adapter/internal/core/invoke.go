@@ -121,7 +121,7 @@ func (c *Core) Invoke(ctx context.Context, invocation Invocation, toolName strin
 		if blocked := c.operationalGate(ctx, toolName, invocation.RequestID, target, project); blocked != nil {
 			return blocked
 		}
-		return responseMap(c.ListDirectory(ctx, invocation.RequestID, target, project, relPath))
+		return responseMap(c.listDirectory(ctx, invocation.RequestID, clientID, target, project, relPath))
 
 	case "file_stat", "read_file":
 		target, project, relPath, ok := requiredTargetProjectPath(args)
@@ -132,9 +132,9 @@ func (c *Core) Invoke(ctx context.Context, invocation Invocation, toolName strin
 			return blocked
 		}
 		if toolName == "file_stat" {
-			return responseMap(c.FileStat(ctx, invocation.RequestID, target, project, relPath))
+			return responseMap(c.fileStat(ctx, invocation.RequestID, clientID, target, project, relPath))
 		}
-		return responseMap(c.ReadFile(ctx, invocation.RequestID, target, project, relPath))
+		return responseMap(c.readFile(ctx, invocation.RequestID, clientID, target, project, relPath))
 
 	case "git_status":
 		target, okTarget := requiredString(args, "target")
@@ -145,7 +145,7 @@ func (c *Core) Invoke(ctx context.Context, invocation Invocation, toolName strin
 		if blocked := c.operationalGate(ctx, toolName, invocation.RequestID, target, project); blocked != nil {
 			return blocked
 		}
-		return responseMap(c.GitStatus(ctx, invocation.RequestID, target, project))
+		return responseMap(c.gitStatus(ctx, invocation.RequestID, clientID, target, project))
 
 	case "write_file":
 		target, okTarget := requiredString(args, "target")
@@ -232,9 +232,7 @@ func (c *Core) Invoke(ctx context.Context, invocation Invocation, toolName strin
 		if blocked := c.operationalGate(ctx, toolName, invocation.RequestID, target, project); blocked != nil {
 			return blocked
 		}
-		response := c.Search(ctx, invocation.RequestID, target, project, patternText, relativePath, isRegex)
-		c.auditSearchBestEffort(ctx, clientID, invocation.RequestID, target, project, response)
-		return responseMap(response)
+		return responseMap(c.search(ctx, invocation.RequestID, clientID, target, project, patternText, relativePath, isRegex))
 
 	case "run_command":
 		target, okTarget := requiredString(args, "target")
@@ -351,7 +349,7 @@ func (c *Core) operationalGate(ctx context.Context, tool, requestID, targetID, p
 
 func (c *Core) auditSearchBestEffort(
 	ctx context.Context,
-	clientID, requestID, targetID, projectID string,
+	clientID, requestID, targetID, projectID, action string,
 	response Response,
 ) {
 	result, _ := response.Result.(map[string]any)
@@ -373,7 +371,7 @@ func (c *Core) auditSearchBestEffort(
 	}
 	_ = c.store.RecordActivity(ctx, registry.Activity{
 		Actor:      nonEmpty(clientID, "mcp-local"),
-		Action:     "SEARCH",
+		Action:     action,
 		TargetID:   &target,
 		ProjectID:  &project,
 		DurationMS: &duration,

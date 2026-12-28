@@ -183,12 +183,25 @@ func (c *Core) targetStatus(ctx context.Context, requestID, targetID, expectedRe
 }
 
 func (c *Core) ListDirectory(ctx context.Context, requestID, targetID, projectID, relativePath string) Response {
+	return c.listDirectory(ctx, requestID, "", targetID, projectID, relativePath)
+}
+
+func (c *Core) listDirectory(ctx context.Context, requestID, clientID, targetID, projectID, relativePath string) Response {
 	started := time.Now()
 	target, project, err := c.readContext(ctx, targetID, projectID)
 	if err != nil {
 		return corePolicyError("list_directory", err, requestID, targetID, projectID, started)
 	}
+	check := func(notStarted bool) *Response {
+		return c.recheckReadScope(ctx, clientID, "list_directory", requestID, target, project, started, notStarted)
+	}
+	if blocked := check(true); blocked != nil {
+		return *blocked
+	}
 	canonical, err := c.resolveProjectPath(ctx, target, project, relativePath)
+	if blocked := check(true); blocked != nil {
+		return *blocked
+	}
 	if err != nil {
 		return corePolicyError("list_directory", err, requestID, targetID, projectID, started)
 	}
@@ -197,6 +210,9 @@ func (c *Core) ListDirectory(ctx context.Context, requestID, targetID, projectID
 		return errorResponse("list_directory", "INTERNAL_ERROR", err.Error(), requestID, targetID, projectID, started)
 	}
 	entries, err := transport.ListDirectory(ctx, target, canonical, 200, 15*time.Second)
+	if blocked := check(false); blocked != nil {
+		return *blocked
+	}
 	if err != nil {
 		switch remote.ErrorCode(err) {
 		case "NOT_FOUND":
@@ -233,12 +249,25 @@ func (c *Core) ListDirectory(ctx context.Context, requestID, targetID, projectID
 }
 
 func (c *Core) FileStat(ctx context.Context, requestID, targetID, projectID, relativePath string) Response {
+	return c.fileStat(ctx, requestID, "", targetID, projectID, relativePath)
+}
+
+func (c *Core) fileStat(ctx context.Context, requestID, clientID, targetID, projectID, relativePath string) Response {
 	started := time.Now()
 	target, project, err := c.readContext(ctx, targetID, projectID)
 	if err != nil {
 		return corePolicyError("file_stat", err, requestID, targetID, projectID, started)
 	}
+	check := func(notStarted bool) *Response {
+		return c.recheckReadScope(ctx, clientID, "file_stat", requestID, target, project, started, notStarted)
+	}
+	if blocked := check(true); blocked != nil {
+		return *blocked
+	}
 	canonical, err := c.resolveProjectPath(ctx, target, project, relativePath)
+	if blocked := check(true); blocked != nil {
+		return *blocked
+	}
 	if err != nil {
 		return corePolicyError("file_stat", err, requestID, targetID, projectID, started)
 	}
@@ -247,6 +276,9 @@ func (c *Core) FileStat(ctx context.Context, requestID, targetID, projectID, rel
 		return errorResponse("file_stat", "INTERNAL_ERROR", err.Error(), requestID, targetID, projectID, started)
 	}
 	stat, err := transport.FileStat(ctx, target, canonical, 10*time.Second)
+	if blocked := check(false); blocked != nil {
+		return *blocked
+	}
 	if err != nil {
 		if remote.ErrorCode(err) == "NOT_FOUND" {
 			return errorResponse("file_stat", "NOT_FOUND", fmt.Sprintf("File not found: %s", relativePath), requestID, targetID, projectID, started)
@@ -265,6 +297,10 @@ func (c *Core) FileStat(ctx context.Context, requestID, targetID, projectID, rel
 }
 
 func (c *Core) ReadFile(ctx context.Context, requestID, targetID, projectID, relativePath string) Response {
+	return c.readFile(ctx, requestID, "", targetID, projectID, relativePath)
+}
+
+func (c *Core) readFile(ctx context.Context, requestID, clientID, targetID, projectID, relativePath string) Response {
 	started := time.Now()
 	target, project, err := c.readContext(ctx, targetID, projectID)
 	if err != nil {
@@ -275,7 +311,16 @@ func (c *Core) ReadFile(ctx context.Context, requestID, targetID, projectID, rel
 		return fileLimitError("read_file", err, requestID, targetID, projectID, started)
 	}
 
+	check := func(notStarted bool) *Response {
+		return c.recheckReadScope(ctx, clientID, "read_file", requestID, target, project, started, notStarted)
+	}
+	if blocked := check(true); blocked != nil {
+		return *blocked
+	}
 	canonical, err := c.resolveProjectPath(ctx, target, project, relativePath)
+	if blocked := check(true); blocked != nil {
+		return *blocked
+	}
 	if err != nil {
 		return corePolicyError("read_file", err, requestID, targetID, projectID, started)
 	}
@@ -285,6 +330,9 @@ func (c *Core) ReadFile(ctx context.Context, requestID, targetID, projectID, rel
 	}
 
 	content, err := transport.ReadFile(ctx, target, canonical, int64(limit), 15*time.Second)
+	if blocked := check(false); blocked != nil {
+		return *blocked
+	}
 	if err != nil {
 		code := remote.ErrorCode(err)
 		if code == "" {
@@ -304,6 +352,10 @@ func (c *Core) ReadFile(ctx context.Context, requestID, targetID, projectID, rel
 }
 
 func (c *Core) GitStatus(ctx context.Context, requestID, targetID, projectID string) Response {
+	return c.gitStatus(ctx, requestID, "", targetID, projectID)
+}
+
+func (c *Core) gitStatus(ctx context.Context, requestID, clientID, targetID, projectID string) Response {
 	started := time.Now()
 	target, project, err := c.projectContext(ctx, targetID, projectID, false)
 	if err != nil {
@@ -313,7 +365,16 @@ func (c *Core) GitStatus(ctx context.Context, requestID, targetID, projectID str
 	if err != nil {
 		return errorResponse("git_status", "INTERNAL_ERROR", err.Error(), requestID, targetID, projectID, started)
 	}
+	check := func(notStarted bool) *Response {
+		return c.recheckReadScope(ctx, clientID, "git_status", requestID, target, project, started, notStarted)
+	}
+	if blocked := check(true); blocked != nil {
+		return *blocked
+	}
 	canonical, err := transport.ResolveCanonicalPath(ctx, target, project.Root, 10*time.Second)
+	if blocked := check(true); blocked != nil {
+		return *blocked
+	}
 	if err != nil {
 		return errorResponse("git_status", remoteCodeOr(err, "SSH_FAILED"), err.Error(), requestID, targetID, projectID, started)
 	}
@@ -322,6 +383,9 @@ func (c *Core) GitStatus(ctx context.Context, requestID, targetID, projectID str
 	}
 
 	status, err := transport.GitStatus(ctx, target, canonical, 20*time.Second)
+	if blocked := check(false); blocked != nil {
+		return *blocked
+	}
 	if err != nil {
 		return errorResponse("git_status", "SSH_FAILED", "git status failed: "+strings.TrimSpace(err.Error()), requestID, targetID, projectID, started)
 	}
@@ -332,7 +396,29 @@ func (c *Core) GitStatus(ctx context.Context, requestID, targetID, projectID str
 }
 
 func (c *Core) Search(ctx context.Context, requestID, targetID, projectID, patternText, relativePath string, isRegex bool) Response {
+	return c.search(ctx, requestID, "", targetID, projectID, patternText, relativePath, isRegex)
+}
+
+func (c *Core) search(ctx context.Context, requestID, clientID, targetID, projectID, patternText, relativePath string, isRegex bool) (response Response) {
 	started := time.Now()
+	var check func(bool) *Response
+	if clientID != "" {
+		defer func() {
+			c.auditSearchBestEffort(ctx, clientID, requestID, targetID, projectID, "SEARCH", response)
+			if check != nil {
+				notStarted := response.Error != nil && response.Error.NotStarted
+				if blocked := check(notStarted); blocked != nil {
+					// An audit-triggered revocation must not disclose even a
+					// failed remote response. Record the withheld result
+					// separately from the completed observation.
+					if response.OK || response.Error == nil || response.Error.Code != blocked.Error.Code {
+						c.auditSearchBestEffort(ctx, clientID, requestID, targetID, projectID, "SEARCH_DISCLOSURE_DENIED", *blocked)
+					}
+					response = *blocked
+				}
+			}
+		}()
+	}
 	if patternText == "" {
 		return errorResponse("search", "INVALID_ARGUMENTS", "Pattern must not be empty", requestID, targetID, projectID, started)
 	}
@@ -354,7 +440,16 @@ func (c *Core) Search(ctx context.Context, requestID, targetID, projectID, patte
 	if err != nil {
 		return errorResponse("search", "INTERNAL_ERROR", err.Error(), requestID, targetID, projectID, started)
 	}
+	check = func(notStarted bool) *Response {
+		return c.recheckReadScope(ctx, clientID, "search", requestID, target, project, started, notStarted)
+	}
+	if blocked := check(true); blocked != nil {
+		return *blocked
+	}
 	rootCanonical, err := transport.ResolveCanonicalPath(ctx, target, project.Root, 10*time.Second)
+	if blocked := check(true); blocked != nil {
+		return *blocked
+	}
 	if err != nil {
 		return errorResponse("search", remoteCodeOr(err, "SSH_FAILED"), err.Error(), requestID, targetID, projectID, started)
 	}
@@ -365,6 +460,9 @@ func (c *Core) Search(ctx context.Context, requestID, targetID, projectID, patte
 	searchRoot := rootCanonical
 	if relDir != "." {
 		searchRoot, err = transport.ResolveCanonicalPath(ctx, target, joinRemotePath(rootCanonical, relDir, target.Platform), 10*time.Second)
+		if blocked := check(true); blocked != nil {
+			return *blocked
+		}
 		if err != nil {
 			return errorResponse("search", remoteCodeOr(err, "SSH_FAILED"), err.Error(), requestID, targetID, projectID, started)
 		}
@@ -375,6 +473,9 @@ func (c *Core) Search(ctx context.Context, requestID, targetID, projectID, patte
 		return response
 	}
 	matches, err := transport.Search(ctx, target, rootCanonical, searchRoot, patternText, isRegex, 100, 20*time.Second)
+	if blocked := check(false); blocked != nil {
+		return *blocked
+	}
 	if err != nil {
 		return errorResponse("search", remoteCodeOr(err, "INTERNAL_ERROR"), err.Error(), requestID, targetID, projectID, started)
 	}
@@ -393,6 +494,64 @@ func (c *Core) Search(ctx context.Context, requestID, targetID, projectID, patte
 		"matches": out,
 		"count":   len(out),
 	}, requestID, targetID, projectID, started)
+}
+
+// A local scope observation is not an atomic lease on remote state.
+// Reuse ordinary policy evidence; a trusted direct Core caller has no delegated
+// principal, but still needs the same unchanged Target and Project.
+func (c *Core) recheckReadScope(ctx context.Context, clientID, tool, requestID string, target registry.Target, project registry.Project, started time.Time, notStarted bool) *Response {
+	fail := func(code, message string) *Response {
+		r := errorResponse(tool, code, message, requestID, target.ID, project.ID, started)
+		r.Error.NotStarted = notStarted
+		return &r
+	}
+	if ctx.Err() != nil {
+		return fail("REQUEST_CANCELLED", "Read request cancelled; no result disclosed")
+	}
+	unverified := func() *Response {
+		return fail("READ_AUTHORIZATION_UNVERIFIED", "Current read authorization could not be verified; no result disclosed")
+	}
+	var currentTarget registry.Target
+	var currentProject registry.Project
+	if clientID != "" && !policy.IsReservedInternalClientID(clientID) {
+		decision, scope, err := policy.AuthorizeClientWithScope(ctx, c.store, clientID, target.ID, project.ID, tool)
+		if err != nil {
+			return unverified()
+		}
+		if !decision.Allowed {
+			return fail(decision.Code, "Read authorization changed; no result disclosed")
+		}
+		currentTarget, currentProject = scope.Target, scope.Project
+	} else {
+		if clientID != "" {
+			enabled, err := c.store.GetRequiredBoolSetting(ctx, "gateway_enabled")
+			if err != nil {
+				return unverified()
+			}
+			if !enabled {
+				return fail("GATEWAY_DISABLED", "Gateway disabled; no result disclosed")
+			}
+		}
+		var err error
+		currentTarget, currentProject, err = c.projectContext(ctx, target.ID, project.ID, false)
+		if err != nil {
+			return unverified()
+		}
+	}
+	if tool != "git_status" && !currentProject.Read {
+		return fail("TOOL_NOT_ALLOWED", "Project read access disabled; no result disclosed")
+	}
+	if !sameProjectScope(currentTarget, currentProject, target, project) {
+		return fail("READ_CONFIG_CONFLICT", "Target or Project configuration changed during read; no result disclosed")
+	}
+	if ctx.Err() != nil {
+		return fail("REQUEST_CANCELLED", "Read request cancelled; no result disclosed")
+	}
+	return nil
+}
+
+func sameProjectScope(currentTarget registry.Target, currentProject registry.Project, target registry.Target, project registry.Project) bool {
+	return currentTarget.ConfigRevision() == target.ConfigRevision() && currentProject.ConfigRevision() == project.ConfigRevision()
 }
 
 func (c *Core) readContext(ctx context.Context, targetID, projectID string) (registry.Target, registry.Project, error) {

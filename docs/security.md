@@ -25,6 +25,10 @@ A global appliance tool requires global scope, a Target operation requires Targe
 
 Registry authorization flags require the actual SQLite INTEGER storage class, not a numeric-looking BLOB or text value coerced by the driver. Invalid storage or an out-of-range integer rejects the typed observation and any affected authorization or mutation. Existing representable nonzero INTEGER semantics remain for ordinary Client, Target, Project, Task and Grant flags; Grant detail and inventory use the same interpretation. ADB retains its schema-defined 0/1 contract, and Admin enrollment uses exactly INTEGER 1. A malformed Admin flag cannot authenticate; while any canonical enabled Admin still establishes enrollment, malformed state without such proof fails closed rather than appearing absent for Web bootstrap. Explicit local credential recovery remains available. Migration must not silently normalize an invalid Grant flag into enabled access.
 
+## Scoped read observations
+
+Directory, file metadata, file content, Git status and Search recheck current delegated authorization and the exact Target/Project configuration before remote path preparation, between path observations, and before and after the requested data observation. Revocation or an unverified scope withholds results and remote error detail, even when the transport completed. A prevented data observation reports not_started; a completed observation whose result is withheld does not claim it never started. Search records the observation and separately records a disclosure denial if authorization changes during its Activity write. Trusted direct Core calls retain their existing policy, and Git status retains its existing Project read-flag semantics. These are local point-in-time checks, not atomic remote leases; they cannot detect ABA changes or recall an already dispatched read.
+
 ## Structured writes
 
 Structured mutation tools require all applicable gates simultaneously:

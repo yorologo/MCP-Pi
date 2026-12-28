@@ -661,7 +661,7 @@ func (c *Core) recheckMutation(ctx context.Context, actor, tool, requestID strin
 			return blocked
 		}
 	}
-	if currentTarget.ConfigRevision() != target.ConfigRevision() || currentProject.ConfigRevision() != project.ConfigRevision() {
+	if !sameProjectScope(currentTarget, currentProject, target, project) {
 		return fail("MUTATION_CONFIG_CONFLICT", "Target or Project configuration changed during file mutation preparation; review and submit a new request")
 	}
 	if ctx.Err() != nil {
