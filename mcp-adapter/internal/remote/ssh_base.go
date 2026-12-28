@@ -387,12 +387,14 @@ func (s *SSHTransport) attemptRecovery(
 	if ctx.Err() != nil {
 		return CommandResult{}, nil, false
 	}
+	receipt := &RecoveredEndpoint{Host: found.NewHost, Port: newPort}
 	if options.RecoveryRequiresNewAdmission {
-		return CommandResult{}, NewError("SSH_RECOVERY_REAUTH_REQUIRED", "Verified Target endpoint recovered. No automatic retry was made; submit a fresh authorized request to verify the current boot.", -1), true
+		return CommandResult{RecoveredEndpoint: receipt}, NewError("SSH_RECOVERY_REAUTH_REQUIRED", "Verified Target endpoint recovered. No automatic retry was made; submit a fresh authorized request to verify the current boot.", -1), true
 	}
 	target.Host = found.NewHost
 	target.Port = newPort
 	result, retryErr := s.runCommand(ctx, target, command, options, false)
+	result.RecoveredEndpoint = receipt
 	return result, retryErr, true
 }
 

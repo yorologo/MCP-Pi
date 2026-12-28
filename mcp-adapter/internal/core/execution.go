@@ -426,12 +426,10 @@ func (c *Core) RunCommand(
 	started := time.Now()
 	trace := executionAudit{RequestID: requestID}
 	attempted := false
+	var disclosureCheck func() *executionPrivilegeError
 	defer func() {
-		if !attempted {
-			return
-		}
-		if err := c.finishExecutionAudit(ctx, actor, "RUN_COMMAND", targetID, projectID, trace, response, started); err != nil {
-			response = executionTerminalAuditFailure(response, requestID, targetID, projectID, started)
+		if attempted {
+			response = c.finishExecutionDelivery(ctx, actor, "RUN_COMMAND", targetID, projectID, trace, response, started, disclosureCheck)
 		}
 	}()
 	if strings.TrimSpace(command) == "" {
@@ -613,6 +611,15 @@ func (c *Core) RunCommand(
 		RecoveryTargetRevision:       recoveryContext,
 		RecoveryRequiresNewAdmission: privilegeState.Guarded && policyName == "ask_once_per_boot",
 	})
+	// Trust only the exact endpoint receipt emitted by pinned SSH recovery.
+	// All other Target fields must still match the originally admitted record.
+	disclosureTarget := target
+	if recovered := res.RecoveredEndpoint; recovered != nil {
+		disclosureTarget.Host, disclosureTarget.Port = recovered.Host, recovered.Port
+	}
+	disclosureCheck = func() *executionPrivilegeError {
+		return c.recheckCommittedExecution(ctx, actor, "run_command", disclosureTarget, project, "", privilegeState)
+	}
 	trace.ExecutionMS = time.Since(phase).Milliseconds()
 	if err == nil {
 		trace.ExitCode = &res.ExitCode
@@ -691,12 +698,10 @@ func (c *Core) RunTask(
 	started := time.Now()
 	trace := executionAudit{RequestID: requestID}
 	attempted := false
+	var disclosureCheck func() *executionPrivilegeError
 	defer func() {
-		if !attempted {
-			return
-		}
-		if err := c.finishExecutionAudit(ctx, actor, "RUN_TASK", targetID, projectID, trace, response, started); err != nil {
-			response = executionTerminalAuditFailure(response, requestID, targetID, projectID, started)
+		if attempted {
+			response = c.finishExecutionDelivery(ctx, actor, "RUN_TASK", targetID, projectID, trace, response, started, disclosureCheck)
 		}
 	}()
 	taskName = strings.TrimSpace(taskName)
@@ -836,6 +841,15 @@ func (c *Core) RunTask(
 		MaxOutputBytes:               outputLimit,
 		RecoveryRequiresNewAdmission: privilegeState.Guarded && privilegeState.PolicyName == "ask_once_per_boot",
 	})
+	// Trust only the exact endpoint receipt emitted by pinned SSH recovery.
+	// All other Target fields must still match the originally admitted record.
+	disclosureTarget := target
+	if recovered := res.RecoveredEndpoint; recovered != nil {
+		disclosureTarget.Host, disclosureTarget.Port = recovered.Host, recovered.Port
+	}
+	disclosureCheck = func() *executionPrivilegeError {
+		return c.recheckCommittedExecution(ctx, actor, "run_task", disclosureTarget, project, taskName, privilegeState)
+	}
 	trace.ExecutionMS = time.Since(phase).Milliseconds()
 	if err == nil {
 		trace.ExitCode = &res.ExitCode
@@ -977,6 +991,56 @@ func executionTerminalAuditFailure(response Response, requestID, targetID, proje
 	result := errorResponse(response.Tool, "AUDIT_UNAVAILABLE", message, requestID, targetID, projectID, started)
 	result.Error.NotStarted = notStarted
 	return result
+}
+
+// The actual execution outcome and permission to disclose it are different
+// observations. Run the existing local scope check before and after the
+// terminal audit. Never retry execution, consume another one-use approval,
+// or mark an already dispatched request not_started.
+func (c *Core) finishExecutionDelivery(ctx context.Context, actor, action, targetID, projectID string, trace executionAudit, response Response, started time.Time, check func() *executionPrivilegeError) Response {
+	verify := func() *executionPrivilegeError {
+		if ctx.Err() != nil {
+			return &executionPrivilegeError{Code: "REQUEST_CANCELLED"}
+		}
+		failure := check()
+		if ctx.Err() != nil {
+			return &executionPrivilegeError{Code: "REQUEST_CANCELLED"}
+		}
+		return failure
+	}
+	var denied *executionPrivilegeError
+	if check != nil {
+		denied = verify()
+	}
+	// Persist the real remote outcome, not the later disclosure decision.
+	auditErr := c.finishExecutionAudit(ctx, actor, action, targetID, projectID, trace, response, started)
+	if check != nil && denied == nil {
+		denied = verify()
+	}
+	if denied != nil {
+		code := denied.Code
+		detail := map[string]any{"request_id": trace.RequestID, "tool": response.Tool, "terminal_audit_persisted": auditErr == nil}
+		auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 500*time.Millisecond)
+		defer cancel()
+		duration := durationMS(started)
+		_ = c.store.RecordActivity(auditCtx, registry.Activity{
+			Actor: nonEmpty(actor, "mcp-local"), Action: "EXECUTION_DISCLOSURE_DENIED",
+			TargetID: &targetID, ProjectID: &projectID, DurationMS: &duration,
+			Success: false, ErrorCode: &code, Detail: mustJSON(detail),
+		})
+		message := "Execution was attempted, but current authorization could not be verified. No result disclosed. Verify remote state before retrying."
+		if code == "REQUEST_CANCELLED" {
+			message = "Request cancelled after execution was attempted. No result disclosed. Verify remote state before retrying."
+		}
+		if auditErr != nil {
+			message += " Final execution audit could not be recorded."
+		}
+		return errorResponse(response.Tool, code, message, trace.RequestID, targetID, projectID, started)
+	}
+	if auditErr != nil {
+		return executionTerminalAuditFailure(response, trace.RequestID, targetID, projectID, started)
+	}
+	return response
 }
 
 func (c *Core) finishExecutionAudit(ctx context.Context, actor, action, targetID, projectID string, trace executionAudit, response Response, started time.Time) error {

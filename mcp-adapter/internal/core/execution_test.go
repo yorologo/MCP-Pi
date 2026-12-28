@@ -719,7 +719,7 @@ func TestExecutionAuditSurvivesCallerCancellationWithoutReplay(t *testing.T) {
 	f.afterRun = cancel
 	f.runErr = remote.NewError("SSH_TIMEOUT", "private-fixture-error", -1)
 	response := c.RunCommand(ctx, "req-cancel", "test-client", "termux-main", "MCP_Local", "true", CommandRequest{})
-	if response.OK || response.Error.Code != "SSH_TIMEOUT" || f.runCalls != 1 {
+	if response.OK || response.Error.Code != "REQUEST_CANCELLED" || response.Error.NotStarted || response.Result != nil || strings.Contains(response.Error.Message, "private-fixture-error") || f.runCalls != 1 {
 		t.Fatalf("unexpected outcome %+v", response)
 	}
 	var n int

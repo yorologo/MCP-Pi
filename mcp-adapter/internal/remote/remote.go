@@ -43,13 +43,21 @@ type CommandOptions struct {
 	RecoveryRequiresNewAdmission bool
 }
 
+// RecoveredEndpoint is internal evidence of the exact endpoint selected
+// by pinned-identity SSH recovery; it is not a remote output field.
+type RecoveredEndpoint struct {
+	Host string
+	Port int
+}
+
 type CommandResult struct {
-	ExitCode        int
-	Stdout          string
-	Stderr          string
-	DurationMS      int64
-	StdoutTruncated bool
-	StderrTruncated bool
+	RecoveredEndpoint *RecoveredEndpoint `json:"-"`
+	ExitCode          int
+	Stdout            string
+	Stderr            string
+	DurationMS        int64
+	StdoutTruncated   bool
+	StderrTruncated   bool
 }
 
 func (r CommandResult) OK() bool { return r.ExitCode == 0 }
