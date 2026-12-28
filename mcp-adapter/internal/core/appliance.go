@@ -1005,7 +1005,7 @@ func (c *Core) gatewayMaintenance(ctx context.Context, requestID, actor string, 
 
 	disk := getDiskInfo("/")
 	mem := getMemoryInfo()
-	secStatus := getSecurityUpdatesStatus()
+	secStatus := getSecurityUpdatesStatus(ctx)
 	res := map[string]any{
 		"message":                   "Appliance maintenance executed successfully",
 		"maintenance_complete":      rollbackErr == nil,
@@ -1018,7 +1018,8 @@ func (c *Core) gatewayMaintenance(ctx context.Context, requestID, actor string, 
 		"pruned_activity_count":     activityPruned,
 		"database_integrity":        integrity,
 		"doctor_status":             docStatus,
-		"security_updates":          secStatus,
+		"security_updates":          secStatus.Summary,
+		"security_updates_evidence": secStatus,
 		"resources": map[string]any{
 			"disk_free_gb":        disk["root_free_gb"],
 			"memory_available_mb": mem["available_mb"],
@@ -1553,58 +1554,107 @@ func applianceSystemdAvailable() bool {
 	return true
 }
 
-func getSecurityUpdatesStatus() string {
-	return securityUpdatesStatus("/var/log/unattended-upgrades/unattended-upgrades.log", "/etc/apt/apt.conf.d/50unattended-upgrades")
+// SecurityUpdatesEvidence describes only the observed local files. These
+// fields never imply installation, runtime status or effective apt policy;
+// those would require independent observations of the relevant authorities.
+type SecurityUpdatesEvidence struct {
+	Summary                     string `json:"-"`
+	LogState                    string `json:"log_state"`
+	ConfigurationState          string `json:"configuration_state"`
+	EffectivePolicyVerified     bool   `json:"effective_policy_verified"`
+	AutomaticRebootVerified     bool   `json:"automatic_reboot_verified"`
+	ServiceStateVerified        bool   `json:"service_state_verified"`
+	PackageInstallationVerified bool   `json:"package_installation_verified"`
+}
+
+func getSecurityUpdatesStatus(ctx context.Context) SecurityUpdatesEvidence {
+	return securityUpdatesStatus(ctx, "/var/log/unattended-upgrades/unattended-upgrades.log", "/etc/apt/apt.conf.d/50unattended-upgrades")
 }
 
 // Limit maintenance's optional status observation on the memory-constrained appliance.
 const securityUpdatesLogTailBytes = 64 * 1024
 
-func securityUpdatesStatus(logPath, confPath string) string {
-	if fi, err := os.Stat(logPath); err == nil && fi.Mode().IsRegular() {
-		file, err := os.Open(logPath)
-		if err != nil {
-			return "unavailable (security update log could not be read)"
+func securityUpdateFileState(path string) (string, os.FileInfo) {
+	fi, err := os.Lstat(path)
+	switch {
+	case os.IsNotExist(err):
+		return "absent", nil
+	case err != nil:
+		return "unavailable", nil
+	case !fi.Mode().IsRegular():
+		return "non_regular", nil
+	default:
+		return "present", fi
+	}
+}
+
+func securityUpdatesStatus(ctx context.Context, logPath, confPath string) (evidence SecurityUpdatesEvidence) {
+	evidence.LogState, evidence.ConfigurationState = "unavailable", "unavailable"
+	// A human-readable legacy string is kept; the structured evidence
+	// distinguishes absent, unreadable, nonregular, blank and observed logs.
+	const limit = "; effective update policy, automatic reboot, service state and installation not verified"
+	defer func() { evidence.Summary += limit }()
+	if ctx.Err() != nil {
+		evidence.Summary = "Security update file observation unavailable"
+		return
+	}
+	var fi os.FileInfo
+	evidence.ConfigurationState, _ = securityUpdateFileState(confPath)
+	evidence.LogState, fi = securityUpdateFileState(logPath)
+	if evidence.LogState != "present" {
+		evidence.Summary = "Security update log " + evidence.LogState + "; configuration file " + evidence.ConfigurationState
+		return
+	}
+	unavailable := func() {
+		evidence.LogState = "unavailable"
+		evidence.Summary = "Security update log could not be read consistently"
+	}
+	file, err := openObservedRegularFile(logPath, fi)
+	if err != nil {
+		unavailable()
+		return
+	}
+	// One extra byte permits recognising a line boundary at the window edge.
+	offset := max(int64(0), fi.Size()-securityUpdatesLogTailBytes-1)
+	data := make([]byte, fi.Size()-offset)
+	var readErr error
+	if len(data) > 0 {
+		_, readErr = file.ReadAt(data, offset)
+	}
+	stateErr := verifyObservedRegularFile(logPath, file, fi)
+	closeErr := file.Close()
+	if readErr != nil || stateErr != nil || closeErr != nil || ctx.Err() != nil {
+		unavailable()
+		return
+	}
+	lines := data
+	if offset > 0 {
+		// Do not present a leading fragment or stale entry outside the window.
+		if i := bytes.IndexByte(lines, '\n'); i >= 0 {
+			lines = lines[i+1:]
+		} else {
+			lines = nil
 		}
-		defer file.Close()
-		fi, err = file.Stat()
-		if err != nil || !fi.Mode().IsRegular() {
-			return "unavailable (security update log could not be read)"
-		}
-		// One extra byte permits recognising a line boundary at the window edge.
-		offset := max(int64(0), fi.Size()-securityUpdatesLogTailBytes-1)
-		data := make([]byte, fi.Size()-offset)
-		if len(data) > 0 {
-			if _, err := file.ReadAt(data, offset); err != nil {
-				return "unavailable (security update log could not be read)"
-			}
-		}
-		lines := string(data)
+	}
+	lines = bytes.TrimSpace(lines)
+	if len(lines) == 0 {
 		if offset > 0 {
-			// The beginning may be a fragment of a much larger line. Do not
-			// present that fragment, or a stale entry outside the window, as status.
-			if i := strings.IndexByte(lines, '\n'); i >= 0 {
-				lines = lines[i+1:]
-			} else {
-				lines = ""
-			}
+			evidence.LogState = "no_recent_entry"
+			evidence.Summary = "No complete recent security update log entry in the bounded observation"
+		} else {
+			evidence.LogState = "empty"
+			evidence.Summary = "Security update log is blank"
 		}
-		lines = strings.TrimSpace(lines)
-		if lines == "" {
-			if offset > 0 {
-				return "unavailable (no complete recent security update log entry)"
-			}
-			return "active (idle)"
-		}
-		if i := strings.LastIndexByte(lines, '\n'); i >= 0 {
-			lines = strings.TrimSpace(lines[i+1:])
-		}
-		return lines
+		return
 	}
-	if fi, err := os.Stat(confPath); err == nil && !fi.IsDir() {
-		return "configured (security-only, no reboot)"
+	if i := bytes.LastIndexByte(lines, '\n'); i >= 0 {
+		lines = bytes.TrimSpace(lines[i+1:])
 	}
-	return "unattended-upgrades not installed"
+	evidence.LogState = "observed_text"
+	// A final unterminated record can be partial, so say text, not a completed
+	// upgrade, current status or verification of security-only policy.
+	evidence.Summary = "Last observed security update log text: " + string(lines)
+	return
 }
 
 // Check cancellation between reads of the root-owned runtime binary; never

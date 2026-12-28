@@ -3579,6 +3579,38 @@ func (s *Server) handleMaintenanceBackup(w http.ResponseWriter, r *http.Request)
 	http.Redirect(w, r, "/maintenance", http.StatusFound)
 }
 
+// Only small, localized evidence labels enter the session flash. The bounded
+// update log text is reserved for the explicit Core result, not a cookie.
+func maintenanceSecurityUpdatesEvidenceMessage(language string, result any) string {
+	data, ok := result.(map[string]any)
+	if !ok {
+		return ""
+	}
+	evidence, ok := data["security_updates_evidence"].(core.SecurityUpdatesEvidence)
+	if !ok {
+		return ""
+	}
+	label := func(state string) string {
+		switch state {
+		case "present":
+			return translateAdmin(language, "File present")
+		case "absent":
+			return translateAdmin(language, "File not found")
+		case "non_regular":
+			return translateAdmin(language, "Not a regular file")
+		case "empty":
+			return translateAdmin(language, "Log is blank")
+		case "no_recent_entry":
+			return translateAdmin(language, "No recent complete log entry")
+		case "observed_text":
+			return translateAdmin(language, "Log text observed")
+		default:
+			return translateAdmin(language, "Unknown")
+		}
+	}
+	return fmt.Sprintf(translateAdmin(language, "Update log: %s. Configuration: %s. Effective update policy, automatic reboot, service state and installation were not verified."), label(evidence.LogState), label(evidence.ConfigurationState))
+}
+
 func (s *Server) handleMaintenanceRepair(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
@@ -3613,6 +3645,9 @@ func (s *Server) handleMaintenanceRepair(w http.ResponseWriter, r *http.Request)
 			}
 		}
 		sess.Flash(fmt.Sprintf("Maintenance action failed: %s", errMsg), "danger")
+	}
+	if message := maintenanceSecurityUpdatesEvidenceMessage(s.displayLanguage(r), res.Result); message != "" {
+		sess.Flash(message, "warning")
 	}
 	http.Redirect(w, r, "/maintenance", http.StatusFound)
 }

@@ -443,6 +443,10 @@ func TestGatewayMaintenance(t *testing.T) {
 	if resMap["message"] != "Appliance maintenance executed successfully" {
 		t.Fatalf("unexpected maintenance message: %+v", resMap)
 	}
+	evidence, ok := resMap["security_updates_evidence"].(SecurityUpdatesEvidence)
+	if !ok || evidence.EffectivePolicyVerified || evidence.AutomaticRebootVerified || evidence.ServiceStateVerified || evidence.PackageInstallationVerified || resMap["security_updates"] != evidence.Summary {
+		t.Fatalf("maintenance security evidence not explicit: %+v", resMap)
+	}
 	if resMap["database_integrity"] != "ok" {
 		t.Fatalf("unexpected integrity: %+v", resMap["database_integrity"])
 	}
@@ -747,16 +751,16 @@ func TestSecurityUpdatesStatusBoundedLogTail(t *testing.T) {
 		name, log, want   string
 		hasLog, hasConfig bool
 	}{
-		{"ordinary", "earlier\nlatest entry\n \n", "latest entry", true, false},
-		{"empty", " \n\t", "active (idle)", true, false},
-		{"no-trailing-newline", "earlier\nlatest entry", "latest entry", true, false},
-		{"large", strings.Repeat("old entry\n", 200000) + "latest entry\n", "latest entry", true, false},
-		{"boundary", "old\n" + strings.Repeat("z", 64*1024), strings.Repeat("z", 64*1024), true, false},
-		{"partial-then-complete", strings.Repeat("x", 2*1024*1024) + "\nlatest entry\n", "latest entry", true, false},
-		{"oversized-line", strings.Repeat("x", 2*1024*1024), "unavailable (no complete recent security update log entry)", true, false},
-		{"old-entry-outside-tail", "old entry\n" + strings.Repeat("\n", 2*1024*1024), "unavailable (no complete recent security update log entry)", true, false},
-		{"configured", "", "configured (security-only, no reboot)", false, true},
-		{"absent", "", "unattended-upgrades not installed", false, false},
+		{"ordinary", "earlier\nlatest entry\n \n", "Last observed security update log text: latest entry", true, false},
+		{"empty", " \n\t", "Security update log is blank", true, false},
+		{"no-trailing-newline", "earlier\nlatest entry", "Last observed security update log text: latest entry", true, false},
+		{"large", strings.Repeat("old entry\n", 200000) + "latest entry\n", "Last observed security update log text: latest entry", true, false},
+		{"boundary", "old\n" + strings.Repeat("z", 64*1024), "Last observed security update log text: " + strings.Repeat("z", 64*1024), true, false},
+		{"partial-then-complete", strings.Repeat("x", 2*1024*1024) + "\nlatest entry\n", "Last observed security update log text: latest entry", true, false},
+		{"oversized-line", strings.Repeat("x", 2*1024*1024), "No complete recent security update log entry in the bounded observation", true, false},
+		{"old-entry-outside-tail", "old entry\n" + strings.Repeat("\n", 2*1024*1024), "No complete recent security update log entry in the bounded observation", true, false},
+		{"configured", "", "Security update log absent; configuration file present", false, true},
+		{"absent", "", "Security update log absent; configuration file absent", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -771,7 +775,7 @@ func TestSecurityUpdatesStatusBoundedLogTail(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if got := securityUpdatesStatus(logPath, confPath); got != tc.want {
+			if got := securityUpdatesStatus(context.Background(), logPath, confPath).Summary; got != tc.want+"; effective update policy, automatic reboot, service state and installation not verified" {
 				t.Errorf("unexpected status: got length %d, want length %d", len(got), len(tc.want))
 			}
 		})
@@ -787,7 +791,7 @@ func BenchmarkSecurityUpdatesStatusLargeLog(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if got := securityUpdatesStatus(logPath, filepath.Join(dir, "absent")); got != "latest entry" {
+		if got := securityUpdatesStatus(context.Background(), logPath, filepath.Join(dir, "absent")).Summary; got != "Last observed security update log text: latest entry; effective update policy, automatic reboot, service state and installation not verified" {
 			b.Fatal("unexpected status")
 		}
 	}
