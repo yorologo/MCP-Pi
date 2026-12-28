@@ -116,6 +116,8 @@ Private SSH/host/tunnel credentials are reprovisioned from their authoritative s
 
 Services keep `NoNewPrivileges`. Gateway reboot uses systemd-logind and a narrow polkit action; the service account is not granted general sudo. A durable `REBOOT_ATTEMPT` precedes scheduling, and the correlated `REBOOT_SCHEDULE` records logind acceptance or the scheduling error, not proof that the machine restarted. If final audit evidence is unavailable, verify appliance state before retrying; an accepted reboot may already be scheduled.
 
+Delegated backup, maintenance and reboot recheck the current principal and gateway switch after durable intent, before dispatch. Maintenance uses its own capability for the nested backup, then rechecks before additional backup rotation, Doctor and each retention batch. Revocation stops subsequent work; a previously committed backup or deletion remains recorded. These checks are point-in-time observations, not an atomic authorization lease across SQLite and host effects.
+
 ## Audit
 
 Security-sensitive operations must not report success when required audit persistence fails.

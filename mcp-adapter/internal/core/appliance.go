@@ -197,6 +197,33 @@ func lifecycleRequestID(requestID string) string {
 	return requestID
 }
 
+// Only MCP dispatch supplies a delegated principal. Trusted direct callers
+// retain their audit actor, but must also observe the current kill switch.
+func (c *Core) recheckLifecycle(ctx context.Context, principal, tool, requestID string, started time.Time) *Response {
+	fail := func(code, message string) *Response {
+		r := errorResponse(tool, code, message, requestID, "", "", started)
+		r.Error.NotStarted = true
+		return &r
+	}
+	if ctx.Err() != nil {
+		return fail("REQUEST_CANCELLED", "Lifecycle operation cancelled before dispatch")
+	}
+	enabled, err := c.store.GetRequiredBoolSetting(ctx, "gateway_enabled")
+	if err != nil || !enabled {
+		return fail("GATEWAY_DISABLED", "Gateway unavailable or disabled")
+	}
+	if principal != "" {
+		decision, err := c.Authorize(ctx, principal, "", "", tool, false)
+		if err != nil || !decision.Allowed {
+			return fail("TOOL_NOT_ALLOWED", "Current lifecycle authorization could not be verified")
+		}
+	}
+	if ctx.Err() != nil {
+		return fail("REQUEST_CANCELLED", "Lifecycle operation cancelled before dispatch")
+	}
+	return nil
+}
+
 // Lifecycle operations must retain a terminal record even if the request is
 // cancelled after its durable intent. The detached budget is local audit only.
 func (c *Core) finishLifecycleAudit(ctx context.Context, actor, action string, detail map[string]any, bytes *int64, response Response, started time.Time) error {
@@ -210,6 +237,9 @@ func (c *Core) finishLifecycleAudit(ctx context.Context, actor, action string, d
 			value = nonEmpty(response.Error.Code, value)
 		}
 		code = &value
+		if response.Error != nil && response.Error.NotStarted {
+			detail["operation_state"] = "not_started"
+		}
 	}
 	return c.store.RecordActivity(auditCtx, registry.Activity{
 		Actor: nonEmpty(actor, "mcp-local"), Action: action, DurationMS: &durMS,
@@ -225,7 +255,12 @@ func lifecycleAuditFailure(response Response, message string, started time.Time)
 	if response.Error != nil {
 		result["operation_error_code"] = response.Error.Code
 	}
-	return errorResponseWithResult(response.Tool, "AUDIT_UNAVAILABLE", message, result, response.RequestID, "", "", started)
+	r := errorResponseWithResult(response.Tool, "AUDIT_UNAVAILABLE", message, result, response.RequestID, "", "", started)
+	if response.Error != nil && response.Error.NotStarted {
+		r.Error.NotStarted = true
+		r.Error.Message = "Operation was not started, but final audit evidence could not be persisted"
+	}
+	return r
 }
 
 func (c *Core) GatewayBackup(ctx context.Context, requestID, actor, destPath string) Response {
@@ -235,7 +270,11 @@ func (c *Core) GatewayBackup(ctx context.Context, requestID, actor, destPath str
 
 // Keep the verified published-file guard inside this request. It is never
 // serialized into the MCP result or reconstructed from a recorded digest.
-func (c *Core) gatewayBackupWithReceipt(ctx context.Context, requestID, actor, destPath string) (response Response, guard *sqliteutil.BackupReceiptGuard) {
+func (c *Core) gatewayBackupWithReceipt(ctx context.Context, requestID, actor, destPath string) (Response, *sqliteutil.BackupReceiptGuard) {
+	return c.gatewayBackupAuthorized(ctx, requestID, actor, "", "gateway_backup", destPath)
+}
+
+func (c *Core) gatewayBackupAuthorized(ctx context.Context, requestID, actor, principal, authTool, destPath string) (response Response, guard *sqliteutil.BackupReceiptGuard) {
 	started := time.Now()
 	requestID = lifecycleRequestID(requestID)
 	if blocked := c.operationalGate(ctx, "gateway_backup", requestID, "", ""); blocked != nil {
@@ -244,7 +283,9 @@ func (c *Core) gatewayBackupWithReceipt(ctx context.Context, requestID, actor, d
 
 	detail := map[string]any{"request_id": requestID}
 	if err := c.recordAuditRequired(ctx, actor, "REGISTRY_BACKUP_ATTEMPT", "", "", detail, started); err != nil {
-		return errorResponse("gateway_backup", "AUDIT_UNAVAILABLE", "Audit sink is unavailable for a critical operation", requestID, "", "", started), nil
+		r := errorResponse("gateway_backup", "AUDIT_UNAVAILABLE", "Audit sink is unavailable for a critical operation", requestID, "", "", started)
+		r.Error.NotStarted = true
+		return r, nil
 	}
 
 	var size *int64
@@ -263,6 +304,10 @@ func (c *Core) gatewayBackupWithReceipt(ctx context.Context, requestID, actor, d
 	if strings.TrimSpace(destPath) == "" {
 		backupDir := c.backupDir()
 		destPath = filepath.Join(backupDir, fmt.Sprintf("gateway_backup_%s.db", time.Now().UTC().Format("20060102_150405.000000000")))
+	}
+	if blocked := c.recheckLifecycle(ctx, principal, authTool, requestID, started); blocked != nil {
+		blocked.Tool = "gateway_backup"
+		return *blocked, nil
 	}
 	info, receipt, err := sqliteutil.BackupWithReceipt(ctx, c.store.DB(), destPath)
 	if err != nil {
@@ -814,7 +859,11 @@ func (c *Core) GatewayMaintenance(ctx context.Context, requestID, actor string) 
 	return c.gatewayMaintenance(ctx, requestID, actor, c.GatewayDoctor)
 }
 
-func (c *Core) gatewayMaintenance(ctx context.Context, requestID, actor string, doctor func(context.Context, string, DoctorOptions) Response) (response Response) {
+func (c *Core) gatewayMaintenance(ctx context.Context, requestID, actor string, doctor func(context.Context, string, DoctorOptions) Response) Response {
+	return c.gatewayMaintenanceAuthorized(ctx, requestID, actor, "", doctor)
+}
+
+func (c *Core) gatewayMaintenanceAuthorized(ctx context.Context, requestID, actor, principal string, doctor func(context.Context, string, DoctorOptions) Response) (response Response) {
 	started := time.Now()
 	requestID = lifecycleRequestID(requestID)
 	phases := map[string]int64{}
@@ -827,7 +876,9 @@ func (c *Core) gatewayMaintenance(ctx context.Context, requestID, actor string, 
 	}
 	defer unlock()
 	if err := c.recordAuditRequired(ctx, actor, "MAINTENANCE_ATTEMPT", "", "", map[string]any{"request_id": requestID}, started); err != nil {
-		return errorResponse("gateway_maintenance", "AUDIT_UNAVAILABLE", "Audit sink is unavailable for a critical operation", requestID, "", "", started)
+		r := errorResponse("gateway_maintenance", "AUDIT_UNAVAILABLE", "Audit sink is unavailable for a critical operation", requestID, "", "", started)
+		r.Error.NotStarted = true
+		return r
 	}
 
 	detail := map[string]any{"request_id": requestID, "phase_timings_ms": phases}
@@ -845,12 +896,15 @@ func (c *Core) gatewayMaintenance(ctx context.Context, requestID, actor string, 
 		response.DurationMS = durationMS(started)
 	}()
 
+	if blocked := c.recheckLifecycle(ctx, principal, "gateway_maintenance", requestID, started); blocked != nil {
+		return *blocked
+	}
 	cutoff, err := c.store.ActivityHighWatermark(ctx)
 	if err != nil {
 		return errorResponse("gateway_maintenance", "ACTIVITY_RETENTION_FAILED", err.Error(), requestID, "", "", started)
 	}
 	phaseStarted := time.Now()
-	bakResp, guard := c.gatewayBackupWithReceipt(ctx, requestID, actor, "")
+	bakResp, guard := c.gatewayBackupAuthorized(ctx, requestID, actor, principal, "gateway_maintenance", "")
 	phases["backup"] = durationMS(phaseStarted)
 	if !bakResp.OK {
 		detail["backup_error_code"] = bakResp.Error.Code
@@ -864,13 +918,34 @@ func (c *Core) gatewayMaintenance(ctx context.Context, requestID, actor string, 
 				"backup_size_bytes": result["size_bytes"], "maintenance_complete": false, "phase_timings_ms": phases,
 			}, requestID, "", "", started)
 		}
-		return errorResponse("gateway_maintenance", "BACKUP_FAILED", message, requestID, "", "", started)
+		r := errorResponse("gateway_maintenance", "BACKUP_FAILED", message, requestID, "", "", started)
+		r.Error.NotStarted = bakResp.Error.NotStarted
+		return r
 	}
 	bakResult, _ := bakResp.Result.(map[string]any)
 	bakPath, _ := bakResult["backup_path"].(string)
 	bakSize, _ := bakResult["size_bytes"].(int64)
 	bakHash, _ := bakResult["sha256"].(string)
 	detail["backup_sha256"] = bakHash
+	var denied *Response
+	checkCurrent := func(checkCtx context.Context) error {
+		denied = c.recheckLifecycle(checkCtx, principal, "gateway_maintenance", requestID, started)
+		if denied != nil {
+			detail["authorization_changed"] = true
+			return errors.New(denied.Error.Message)
+		}
+		return nil
+	}
+	partialDenied := func(pruned int, activityPruned int64) Response {
+		return errorResponseWithResult("gateway_maintenance", denied.Error.Code, "Maintenance stopped after backup: "+denied.Error.Message, map[string]any{
+			"backup_created": bakPath, "backup_sha256": bakHash, "backup_size_bytes": bakSize,
+			"pruned_backups_count": pruned, "pruned_activity_count": activityPruned,
+			"maintenance_complete": false, "phase_timings_ms": phases,
+		}, requestID, "", "", started)
+	}
+	if err := checkCurrent(ctx); err != nil {
+		return partialDenied(0, 0)
+	}
 	phaseStarted = time.Now()
 	// The publication was already hashed and bound to its exact inode by
 	// BackupWithReceipt. Recheck that same guard, never reconstruct it from
@@ -946,9 +1021,15 @@ func (c *Core) gatewayMaintenance(ctx context.Context, requestID, actor string, 
 				"backup_created": bakPath, "backup_sha256": bakHash, "pruned_activity_count": int64(0), "pruned_backups_count": prunedCount, "maintenance_complete": false, "phase_timings_ms": phases, "backup_receipt_recheck_failed": true,
 			}, requestID, "", "", started)
 		}
-		pruned, err := pruneManagedBackups(ctx, files, keep, protectedRollbackBackup, bakPath)
+		if err := checkCurrent(ctx); err != nil {
+			return partialDenied(prunedCount, 0)
+		}
+		pruned, err := pruneManagedBackupsChecked(ctx, files, keep, protectedRollbackBackup, checkCurrent, bakPath)
 		prunedCount += pruned
 		detail["pruned"] = prunedCount
+		if denied != nil {
+			return partialDenied(prunedCount, 0)
+		}
 		if err != nil {
 			phases["backup_rotation"] = durationMS(phaseStarted)
 			return errorResponseWithResult("gateway_maintenance", "BACKUP_PRUNE_FAILED", "Failed to prune old backup: "+err.Error(), map[string]any{
@@ -963,6 +1044,9 @@ func (c *Core) gatewayMaintenance(ctx context.Context, requestID, actor string, 
 	// Reuse its explicit evidence instead of scanning the same database twice.
 	phases["backup_rotation"] = durationMS(phaseStarted)
 	phaseStarted = time.Now()
+	if err := checkCurrent(ctx); err != nil {
+		return partialDenied(prunedCount, 0)
+	}
 	docResp := doctor(ctx, requestID, DoctorOptions{})
 	phases["doctor"] = durationMS(phaseStarted)
 	docResult, ok := docResp.Result.(map[string]any)
@@ -991,9 +1075,12 @@ func (c *Core) gatewayMaintenance(ctx context.Context, requestID, actor string, 
 		defer cancel()
 	}
 	phaseStarted = time.Now()
-	activityPruned, err := c.store.PruneBackedUpActivity(pruneCtx, cutoff, nonEmpty(actor, "mcp-local"), bakHash, verifyReceipt)
+	activityPruned, err := c.store.PruneBackedUpActivityChecked(pruneCtx, cutoff, nonEmpty(actor, "mcp-local"), bakHash, verifyReceipt, checkCurrent)
 	phases["retention"] = durationMS(phaseStarted)
 	detail["pruned_activity_count"] = activityPruned
+	if denied != nil {
+		return partialDenied(prunedCount, activityPruned)
+	}
 	if err != nil {
 		// Each committed batch already contains its required audit event.
 		// Preserve its progress and backup identity without claiming completion.
@@ -1003,6 +1090,9 @@ func (c *Core) gatewayMaintenance(ctx context.Context, requestID, actor string, 
 		}, requestID, "", "", started)
 	}
 
+	if err := checkCurrent(ctx); err != nil {
+		return partialDenied(prunedCount, activityPruned)
+	}
 	disk := getDiskInfo("/")
 	mem := getMemoryInfo()
 	secStatus := getSecurityUpdatesStatus(ctx)
@@ -1086,7 +1176,11 @@ func scheduleRebootWithLogind(ctx context.Context, when time.Time) error {
 	return nil
 }
 
-func (c *Core) GatewayReboot(ctx context.Context, requestID, actor string, confirm bool) (response Response) {
+func (c *Core) GatewayReboot(ctx context.Context, requestID, actor string, confirm bool) Response {
+	return c.gatewayRebootAuthorized(ctx, requestID, actor, "", confirm)
+}
+
+func (c *Core) gatewayRebootAuthorized(ctx context.Context, requestID, actor, principal string, confirm bool) (response Response) {
 	started := time.Now()
 	requestID = lifecycleRequestID(requestID)
 	if blocked := c.operationalGate(ctx, "gateway_reboot", requestID, "", ""); blocked != nil {
@@ -1112,6 +1206,9 @@ func (c *Core) GatewayReboot(ctx context.Context, requestID, actor string, confi
 		response.DurationMS = durationMS(started)
 	}()
 
+	if blocked := c.recheckLifecycle(ctx, principal, "gateway_reboot", requestID, started); blocked != nil {
+		return *blocked
+	}
 	when := time.Now().Add(2 * time.Second)
 	if err := scheduleReboot(ctx, when); err != nil {
 		return errorResponse("gateway_reboot", "REBOOT_SCHEDULE_FAILED", err.Error(), requestID, "", "", started)

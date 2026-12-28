@@ -308,20 +308,21 @@ func (c *Core) Invoke(ctx context.Context, invocation Invocation, toolName strin
 		if len(args) != 0 {
 			return directError(toolName, "INVALID_ARGUMENTS", "gateway_backup does not accept a destination over MCP")
 		}
-		return responseMap(c.GatewayBackup(ctx, invocation.RequestID, clientID, ""))
+		response, _ := c.gatewayBackupAuthorized(ctx, invocation.RequestID, clientID, clientID, "gateway_backup", "")
+		return responseMap(response)
 
 	case "gateway_maintenance":
 		if len(args) != 0 {
 			return directError(toolName, "INVALID_ARGUMENTS", "gateway_maintenance does not accept arguments")
 		}
-		return responseMap(c.GatewayMaintenance(ctx, invocation.RequestID, clientID))
+		return responseMap(c.gatewayMaintenanceAuthorized(ctx, invocation.RequestID, clientID, clientID, c.GatewayDoctor))
 
 	case "gateway_reboot":
 		confirm, ok := args["confirm"].(bool)
 		if !ok {
 			return directError(toolName, "INVALID_ARGUMENTS", "confirm must be a boolean")
 		}
-		return responseMap(c.GatewayReboot(ctx, invocation.RequestID, clientID, confirm))
+		return responseMap(c.gatewayRebootAuthorized(ctx, invocation.RequestID, clientID, clientID, confirm))
 
 	default:
 		return directError(toolName, "TOOL_NOT_IMPLEMENTED", fmt.Sprintf("Tool '%s' has not been ported to Go core yet", toolName))

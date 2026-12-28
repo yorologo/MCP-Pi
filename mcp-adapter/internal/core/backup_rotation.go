@@ -105,6 +105,10 @@ func unchangedRollbackDirectory(path string, before os.FileInfo) bool {
 // Observe regular files once before sorting, and confirm their identity before
 // removal. Sorting must not follow symlinks or silently use failed stat data.
 func pruneManagedBackups(ctx context.Context, files []string, keep int, protected string, extraProtected ...string) (int, error) {
+	return pruneManagedBackupsChecked(ctx, files, keep, protected, nil, extraProtected...)
+}
+
+func pruneManagedBackupsChecked(ctx context.Context, files []string, keep int, protected string, checkCurrent func(context.Context) error, extraProtected ...string) (int, error) {
 	if len(files) <= keep {
 		return 0, ctx.Err()
 	}
@@ -157,6 +161,11 @@ func pruneManagedBackups(ctx context.Context, files []string, keep int, protecte
 		}
 		if extra[item.path] {
 			continue
+		}
+		if checkCurrent != nil {
+			if err := checkCurrent(ctx); err != nil {
+				return pruned, err
+			}
 		}
 		current, err := os.Lstat(item.path)
 		if err != nil || !sameObservedFile(item.info, current) {

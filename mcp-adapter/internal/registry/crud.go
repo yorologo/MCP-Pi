@@ -812,6 +812,13 @@ const activityPruneBatchSize = 1000
 // transactions. A non-nil error may accompany committed progress; it never
 // means the earlier successful batches were rolled back.
 func (s *Store) PruneBackedUpActivity(ctx context.Context, cutoff int64, actor, backupHash string, verifyBackup func(context.Context) error) (int64, error) {
+	return s.PruneBackedUpActivityChecked(ctx, cutoff, actor, backupHash, verifyBackup, nil)
+}
+
+// beforeBatch may read the live Registry: run it outside the transaction
+// because the Store owns a single SQLite connection. Receipt checks remain
+// inside the transaction and do not access that connection.
+func (s *Store) PruneBackedUpActivityChecked(ctx context.Context, cutoff int64, actor, backupHash string, verifyBackup, beforeBatch func(context.Context) error) (int64, error) {
 	if _, err := hex.DecodeString(backupHash); cutoff < 0 || len(backupHash) != 64 || err != nil || verifyBackup == nil {
 		return 0, fmt.Errorf("invalid backup evidence")
 	}
@@ -819,6 +826,11 @@ func (s *Store) PruneBackedUpActivity(ctx context.Context, cutoff int64, actor, 
 	for {
 		if err := ctx.Err(); err != nil {
 			return total, err
+		}
+		if beforeBatch != nil {
+			if err := beforeBatch(ctx); err != nil {
+				return total, err
+			}
 		}
 		count, err := s.pruneActivityBatch(ctx, cutoff, actor, backupHash, verifyBackup)
 		if err != nil {
