@@ -118,6 +118,8 @@ Services keep `NoNewPrivileges`. Gateway reboot uses systemd-logind and a narrow
 
 Delegated backup, maintenance and reboot recheck the current principal and gateway switch after durable intent, before dispatch. Maintenance uses its own capability for the nested backup, then rechecks before additional backup rotation, Doctor and each retention batch. Revocation stops subsequent work; a previously committed backup or deletion remains recorded. These checks are point-in-time observations, not an atomic authorization lease across SQLite and host effects.
 
+Delegated gateway status and Doctor recheck current authorization before observation, around each remote Doctor probe, and before disclosure after Activity recording. Revoked or cancelled requests receive no diagnostic payload; an observation that has already begun is not reported as never started. Direct trusted Admin recovery diagnostics remain available when the gateway switch is disabled. Doctor retains its existing global diagnostic capability and does not expand ADB access.
+
 ## Audit
 
 Security-sensitive operations must not report success when required audit persistence fails.

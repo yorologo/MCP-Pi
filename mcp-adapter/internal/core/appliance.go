@@ -99,12 +99,22 @@ func (c *Core) backupDir() string {
 func (c *Core) BackupDirectory() string { return c.backupDir() }
 
 func (c *Core) GatewayStatus(ctx context.Context, requestID string) Response {
-	started := time.Now()
-	if blocked := c.operationalGate(ctx, "gateway_status", requestID, "", ""); blocked != nil {
-		return responseFromMap(blocked)
-	}
+	return c.gatewayStatusAuthorized(ctx, requestID, "")
+}
 
+func (c *Core) gatewayStatusAuthorized(ctx context.Context, requestID, principal string) Response {
+	started := time.Now()
+	if principal == "" {
+		if blocked := c.operationalGate(ctx, "gateway_status", requestID, "", ""); blocked != nil {
+			return responseFromMap(blocked)
+		}
+	} else if blocked := c.recheckApplianceDiagnostic(ctx, principal, "gateway_status", requestID, started, true); blocked != nil {
+		return *blocked
+	}
 	res, err := c.ApplianceSnapshot(ctx)
+	if blocked := c.recheckApplianceDiagnostic(ctx, principal, "gateway_status", requestID, started, false); blocked != nil {
+		return *blocked
+	}
 	if err != nil {
 		return errorResponse("gateway_status", "INTERNAL_ERROR", err.Error(), requestID, "", "", started)
 	}
@@ -113,13 +123,16 @@ func (c *Core) GatewayStatus(ctx context.Context, requestID string) Response {
 	auditCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
 	_ = c.store.RecordActivity(auditCtx, registry.Activity{
-		Actor:      "system",
+		Actor:      nonEmpty(principal, "system"),
 		Action:     "STATUS_CHECK",
 		DurationMS: &durMS,
 		Success:    true,
 		Detail:     mustJSON(map[string]any{"tool": "gateway_status", "request_id": requestID}),
 	})
 
+	if blocked := c.recheckApplianceDiagnostic(ctx, principal, "gateway_status", requestID, started, false); blocked != nil {
+		return *blocked
+	}
 	return successResponse("gateway_status", res, requestID, "", "", started)
 }
 
@@ -197,31 +210,80 @@ func lifecycleRequestID(requestID string) string {
 	return requestID
 }
 
-// Only MCP dispatch supplies a delegated principal. Trusted direct callers
-// retain their audit actor, but must also observe the current kill switch.
-func (c *Core) recheckLifecycle(ctx context.Context, principal, tool, requestID string, started time.Time) *Response {
-	fail := func(code, message string) *Response {
-		r := errorResponse(tool, code, message, requestID, "", "", started)
-		r.Error.NotStarted = true
-		return &r
-	}
+// Point-in-time gateway and canonical principal authorization. Only MCP
+// dispatch supplies a delegated principal; direct lifecycle callers still
+// observe the switch, while trusted recovery diagnostics do not require it.
+func (c *Core) currentApplianceAuthorization(ctx context.Context, principal, tool string) string {
 	if ctx.Err() != nil {
-		return fail("REQUEST_CANCELLED", "Lifecycle operation cancelled before dispatch")
+		return "REQUEST_CANCELLED"
 	}
 	enabled, err := c.store.GetRequiredBoolSetting(ctx, "gateway_enabled")
+	if ctx.Err() != nil {
+		return "REQUEST_CANCELLED"
+	}
 	if err != nil || !enabled {
-		return fail("GATEWAY_DISABLED", "Gateway unavailable or disabled")
+		return "GATEWAY_DISABLED"
 	}
 	if principal != "" {
 		decision, err := c.Authorize(ctx, principal, "", "", tool, false)
+		if ctx.Err() != nil {
+			return "REQUEST_CANCELLED"
+		}
 		if err != nil || !decision.Allowed {
-			return fail("TOOL_NOT_ALLOWED", "Current lifecycle authorization could not be verified")
+			return "TOOL_NOT_ALLOWED"
 		}
 	}
 	if ctx.Err() != nil {
-		return fail("REQUEST_CANCELLED", "Lifecycle operation cancelled before dispatch")
+		return "REQUEST_CANCELLED"
 	}
-	return nil
+	return ""
+}
+
+func (c *Core) recheckLifecycle(ctx context.Context, principal, tool, requestID string, started time.Time) *Response {
+	code := c.currentApplianceAuthorization(ctx, principal, tool)
+	if code == "" {
+		return nil
+	}
+	message := "Current lifecycle authorization could not be verified"
+	switch code {
+	case "REQUEST_CANCELLED":
+		message = "Lifecycle operation cancelled before dispatch"
+	case "GATEWAY_DISABLED":
+		message = "Gateway unavailable or disabled"
+	}
+	r := errorResponse(tool, code, message, requestID, "", "", started)
+	r.Error.NotStarted = true
+	return &r
+}
+
+// Withhold all diagnostic evidence after observed authorization loss, including
+// backend errors. If observation began, record a distinct correlated denial:
+// a completed local observation is not evidence that disclosure was authorized.
+func (c *Core) recheckApplianceDiagnostic(ctx context.Context, principal, tool, requestID string, started time.Time, notStarted bool) *Response {
+	if principal == "" {
+		return nil
+	}
+	code := c.currentApplianceAuthorization(ctx, principal, tool)
+	if code == "" {
+		return nil
+	}
+	message := "Current diagnostic authorization could not be verified; no result disclosed"
+	if code == "REQUEST_CANCELLED" {
+		message = "Diagnostic cancelled; no result disclosed"
+	}
+	r := errorResponse(tool, code, message, requestID, "", "", started)
+	r.Error.NotStarted = notStarted
+	if !notStarted {
+		auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 500*time.Millisecond)
+		defer cancel()
+		durMS := durationMS(started)
+		_ = c.store.RecordActivity(auditCtx, registry.Activity{
+			Actor: principal, Action: "DIAGNOSTIC_DISCLOSURE_DENIED", Success: false,
+			ErrorCode: &code, DurationMS: &durMS,
+			Detail: mustJSON(map[string]any{"tool": tool, "request_id": requestID}),
+		})
+	}
+	return &r
 }
 
 // Lifecycle operations must retain a terminal record even if the request is
@@ -528,7 +590,17 @@ func (c *Core) GatewayDoctor(ctx context.Context, requestID string, opts DoctorO
 }
 
 func (c *Core) gatewayDoctor(ctx context.Context, requestID string, opts DoctorOptions, applianceAvailable func() bool, endpointReady func(context.Context, string) (bool, string)) Response {
+	return c.gatewayDoctorAuthorized(ctx, requestID, "", opts, applianceAvailable, endpointReady)
+}
+
+func (c *Core) gatewayDoctorAuthorized(ctx context.Context, requestID, principal string, opts DoctorOptions, applianceAvailable func() bool, endpointReady func(context.Context, string) (bool, string)) Response {
 	started := time.Now()
+	check := func(notStarted bool) *Response {
+		return c.recheckApplianceDiagnostic(ctx, principal, "gateway_doctor", requestID, started, notStarted)
+	}
+	if blocked := check(true); blocked != nil {
+		return *blocked
+	}
 	checks := []DoctorCheck{{
 		Name:     "Gateway Core Health",
 		Passed:   true,
@@ -602,7 +674,13 @@ func (c *Core) gatewayDoctor(ctx context.Context, requestID string, opts DoctorO
 					})
 					continue
 				}
+				if blocked := check(false); blocked != nil {
+					return *blocked
+				}
 				hostname, _, err := observeTargetHostname(ctx, c.remote, target)
+				if blocked := check(false); blocked != nil {
+					return *blocked
+				}
 				if err != nil {
 					failed++
 					checks = append(checks, DoctorCheck{
@@ -634,6 +712,9 @@ func (c *Core) gatewayDoctor(ctx context.Context, requestID string, opts DoctorO
 		}
 	}
 
+	if blocked := check(false); blocked != nil {
+		return *blocked
+	}
 	applianceStatus := "WARN"
 	applianceMsg := "systemd appliance checks unavailable on this platform"
 	mcpAdapterStatus := "SKIP"
@@ -828,13 +909,16 @@ func (c *Core) gatewayDoctor(ctx context.Context, requestID string, opts DoctorO
 
 	durMS := time.Since(started).Milliseconds()
 	_ = c.store.RecordActivity(ctx, registry.Activity{
-		Actor:      "system",
+		Actor:      nonEmpty(principal, "system"),
 		Action:     "DOCTOR_CHECK",
 		DurationMS: &durMS,
 		Success:    failedCnt == 0,
-		Detail:     mustJSON(map[string]any{"status": overall, "passed": passedCnt, "failed": failedCnt, "warnings": warnCnt}),
+		Detail:     mustJSON(map[string]any{"status": overall, "passed": passedCnt, "failed": failedCnt, "warnings": warnCnt, "request_id": requestID}),
 	})
 
+	if blocked := check(false); blocked != nil {
+		return *blocked
+	}
 	if overall == "ERROR" {
 		return errorResponseWithResult("gateway_doctor", "DOCTOR_FAILED", "Doctor detected required check failures", res, requestID, "", "", started)
 	}

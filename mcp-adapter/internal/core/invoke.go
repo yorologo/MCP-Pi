@@ -291,7 +291,7 @@ func (c *Core) Invoke(ctx context.Context, invocation Invocation, toolName strin
 		return responseMap(c.RunTask(ctx, invocation.RequestID, clientID, target, project, task))
 
 	case "gateway_status":
-		return responseMap(c.GatewayStatus(ctx, invocation.RequestID))
+		return responseMap(c.gatewayStatusAuthorized(ctx, invocation.RequestID, clientID))
 
 	case "gateway_doctor":
 		checkTargets, okTargets := optionalArgument(args, "check_targets", false)
@@ -299,10 +299,10 @@ func (c *Core) Invoke(ctx context.Context, invocation Invocation, toolName strin
 		if !okTargets || !okVerbose {
 			return directError(toolName, "INVALID_ARGUMENTS", "check_targets and verbose must be booleans")
 		}
-		return responseMap(c.GatewayDoctor(ctx, invocation.RequestID, DoctorOptions{
+		return responseMap(c.gatewayDoctorAuthorized(ctx, invocation.RequestID, clientID, DoctorOptions{
 			CheckTargets: checkTargets,
 			Verbose:      verbose,
-		}))
+		}, applianceSystemdAvailable, httpEndpointReady))
 
 	case "gateway_backup":
 		if len(args) != 0 {
