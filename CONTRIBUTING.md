@@ -147,6 +147,8 @@ Once the maintainer has authorized promotion and all evidence is satisfactory, f
 
 The existing workflows invoke the same profiles. Confirm successful CI and Pages runs on the exact SHA before tagging. If a push produces no run, verify the remote SHA and Actions availability; manual dispatch requests the same checks, never a release. Confirm both the resulting `headSha` and successful conclusion. An Actions startup failure is not a code failure or certification. If neither execution path satisfies the required gates, do not tag or deploy. Tag CI validates the source and publishes or verifies the canonical ARMv6 bundle and checksum as GitHub Release assets.
 
+An integration CI run can certify a portable build without retaining its package as a downloadable artifact. Before a physical checkpoint, verify artifact availability and the recorded package and adapter SHA-256; do not treat a digest in a log as retrievable bytes. If the original archive is unavailable, a clean exact-commit rebuild may establish runtime identity only when its adapter digest matches the certified adapter and every packaged source asset matches Git and its manifest. Record the rebuilt archive digest separately, and do not call it the original certified archive or publish it under that checksum. If policy requires the original archive bytes, block the affected promotion until they are available. Keep appliance-specific measurements, credentials and private backups outside Git.
+
 Do not reuse an already published version identifier for changed software.
 
 ## Exact-commit appliance deployment

@@ -16,7 +16,10 @@ func TestDoctorOptionalUnitStateRequiresEvidence(t *testing.T) {
 	dir := localProbeFixture(t, "systemctl", `printf '%s\n' "$*" >> "$FIXTURE_LOG"
 case "$1" in
 show)
-    printf '%s' "$FIXTURE_FRAME"
+    case "$*" in
+    *"--property=UnitFileState"*) printf '%s' "$FIXTURE_FRAME" ;;
+    *) printf '%s' "$FIXTURE_REQUIRED_FRAME" ;;
+    esac
     [ "$FIXTURE_MODE" != command-error ] || exit 1
     if [ "$FIXTURE_MODE" = truncated ]; then printf '%*s' 262144 ''; fi
     ;;
@@ -67,7 +70,28 @@ esac`)
 			log := filepath.Join(t.TempDir(), "calls")
 			t.Setenv("FIXTURE_LOG", log)
 			t.Setenv("FIXTURE_MODE", tc.mode)
-			t.Setenv("FIXTURE_FRAME", tc.frame)
+			var required, optional []string
+			for _, block := range strings.Split(strings.TrimSuffix(tc.frame, "\n"), "\n\n") {
+				switch {
+				case strings.HasPrefix(block, "Id="+gatewayAdminServiceUnit+"\n"),
+					strings.HasPrefix(block, "Id="+gatewayMCPServiceUnit+"\n"),
+					strings.HasPrefix(block, "Id="+gatewayMaintenanceTimerUnit+"\n"),
+					strings.HasPrefix(block, "Id="+gatewayPostbootServiceUnit+"\n"):
+					var runtimeFields []string
+					for _, field := range strings.Split(block, "\n") {
+						if !strings.HasPrefix(field, "UnitFileState=") {
+							runtimeFields = append(runtimeFields, field)
+						}
+					}
+					required = append(required, strings.Join(runtimeFields, "\n"))
+				case strings.HasPrefix(block, "Id="+gatewayMaintenanceServiceUnit+"\n"):
+					// The maintenance worker is not a Doctor acceptance criterion.
+				default:
+					optional = append(optional, block)
+				}
+			}
+			t.Setenv("FIXTURE_REQUIRED_FRAME", strings.Join(required, "\n\n")+"\n")
+			t.Setenv("FIXTURE_FRAME", strings.Join(optional, "\n\n")+"\n")
 			geminiProbes := 0
 			resp := c.gatewayDoctor(ctx, "doctor-unit-fixture", DoctorOptions{}, func() bool { return true }, func(_ context.Context, endpoint string) (bool, string) {
 				if strings.Contains(endpoint, ":8092/") {
@@ -103,8 +127,12 @@ esac`)
 				t.Fatal(err)
 			}
 			t.Logf("systemctl calls=%d", strings.Count(string(calls), "\n"))
-			if strings.Count(string(calls), "\n") != 1 || !strings.HasPrefix(string(calls), "show --all --no-pager --property=Id --property=ActiveState --property=LoadState --property=UnitFileState -- ") {
-				t.Errorf("Doctor must use a single bounded observation: %q", calls)
+			wantCalls := "show --no-pager --property=Id --property=ActiveState --property=LoadState -- " +
+				strings.Join([]string{gatewayAdminServiceUnit, gatewayMCPServiceUnit, gatewayMaintenanceTimerUnit, gatewayPostbootServiceUnit}, " ") + "\n" +
+				"show --all --no-pager --property=Id --property=ActiveState --property=LoadState --property=UnitFileState -- " +
+				strings.Join([]string{gatewayGeminiServiceUnit, gatewayTunnelServiceUnit, gatewayCloudflaredServiceUnit, gatewayNetworkRecoveryServiceUnit, gatewayNetworkRecoveryTimerUnit}, " ") + "\n"
+			if string(calls) != wantCalls {
+				t.Errorf("Doctor must keep bounded required and optional observations independent: %q", calls)
 			}
 			control := result["control_path"].(map[string]any)
 			for _, key := range []string{"gemini_ingress", "cloudflare_tunnel"} {
