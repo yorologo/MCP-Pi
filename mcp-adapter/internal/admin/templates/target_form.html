@@ -117,7 +117,7 @@
         <p id="adb-guide-blocked" role="status" class="rounded-lg border border-amber-500/50 p-3 text-amber-200">{{ tr("Blocked: no executable ADB was observed in the server service PATH. Install and verify a compatible host binary first. On ARMv6 there is no verified installation package for this guide yet. The usual Raspbian package has failed with an illegal instruction and its build omits mDNS. Do not open the phone pairing code yet.") }}</p>
         {% else %}
         <p>{{ tr("Step 2: Only after adb version succeeds on the server, start the approved private daemon as the service account. Never run it as root.") }}</p>
-        <textarea readonly id="adb-start-command" rows="3" class="field font-mono text-xs">sudo -H -u mcp-gateway env ADB_MDNS_AUTO_CONNECT=adb-tls-connect adb -L tcp:127.0.0.1:5037 start-server</textarea>
+        <textarea readonly id="adb-start-command" rows="3" class="field font-mono text-xs">sudo -H -u mcp-gateway env ADB_USB=0 ADB_LOCAL_TRANSPORT_MAX_PORT=0 ADB_MDNS_AUTO_CONNECT=adb-tls-connect adb -L tcp:localhost:5037 start-server</textarea>
         <button type="button" class="btn-secondary" data-copy-field="adb-start-command" data-copied="{{ tr("Copied") }}" data-copy-manual="{{ tr("Selected. Copy manually.") }}">{{ tr("Copy command") }}</button>
         <span role="status" data-copy-status class="text-xs"></span>
         {% if adb_guide_phase == "start" %}

@@ -39,7 +39,7 @@ func TestADBGuidePrerequisiteGates(t *testing.T) {
 				rec := httptest.NewRecorder()
 				srv.render(rec, adminTestRequest(http.MethodGet, "/targets/phone/edit"), "target_form.html", pongo2.Context{"target": target, "is_edit": true, "section": "targets", "adb_prerequisites": rows, "adb_guide_phase": phase})
 				page := rec.Body.String()
-				if rec.Code != http.StatusOK || !strings.Contains(page, translateAdmin(lang, "Server terminal (Raspberry Pi or other appliance), not Termux on your phone")) || strings.Contains(page, `id="adb-start-command"`) != tc.start || strings.Contains(page, `id="adb-pair-command"`) != tc.pair || strings.Contains(page, `id="adb-guide-blocked"`) == tc.pair || strings.Contains(page, `name="pairing_code"`) {
+				if rec.Code != http.StatusOK || !strings.Contains(page, translateAdmin(lang, "Server terminal (Raspberry Pi or other appliance), not Termux on your phone")) || strings.Contains(page, `id="adb-start-command"`) != tc.start || strings.Contains(page, `id="adb-pair-command"`) != tc.pair || strings.Contains(page, `id="adb-guide-blocked"`) == tc.pair || strings.Contains(page, `name="pairing_code"`) || (tc.start && !strings.Contains(page, "adb -L tcp:localhost:5037 start-server")) || strings.Contains(page, "adb -L tcp:127.0.0.1:5037 start-server") {
 					t.Fatalf("unexpected guide: %d %s", rec.Code, page)
 				}
 			})
