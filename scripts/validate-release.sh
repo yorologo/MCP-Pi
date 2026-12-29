@@ -147,6 +147,7 @@ run_profile(){
       grep -Fq "ADMIN_ACTIVITY_PAGINATION_PASS" "$dir/admin-browser.log"
       grep -Fq "ADMIN_ACTIVITY_DETAIL_PASS" "$dir/admin-browser.log"
       grep -Fq "ADMIN_CONNECTION_GUIDE_PASS" "$dir/admin-browser.log"
+      grep -Fq "ADMIN_ADB_CLIPBOARD_PASTE_PASS" "$dir/admin-browser.log"
       grep -Fq -- "--- PASS: TestAdminBrowserSmoke" "$dir/admin-browser.log"
       ;;
   esac

@@ -401,8 +401,8 @@ document.addEventListener('htmx:beforeSwap', event => {
   }
 });
 
-// Copy only explicitly designated read-only fields. On insecure LAN HTTP,
- // select the text for manual copying rather than falsely claiming success.
+// Copy only explicitly designated read-only fields. Try the legacy synchronous
+// clipboard operation for LAN HTTP; fall back to honest manual selection.
 document.addEventListener('click', async event => {
   const button = event.target?.closest?.('[data-copy-field]');
   if (!button) return;
@@ -416,7 +416,11 @@ document.addEventListener('click', async event => {
   } catch {
     field.focus();
     field.select();
-    if (status) status.textContent = button.dataset.copyManual;
+    // A synchronous copy can work in an insecure context during a user
+    // gesture. Not all browsers support it; report failure as selection only.
+    let copied = false;
+    try { copied = document.execCommand('copy') === true; } catch {}
+    if (status) status.textContent = copied ? button.dataset.copied : button.dataset.copyManual;
   }
 });
 

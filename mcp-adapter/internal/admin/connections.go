@@ -85,3 +85,15 @@ func adbPrerequisites(ctx context.Context) []connectionPrerequisite {
 	entries = append(entries, connectionPrerequisite{"ADB local socket", state, "127.0.0.1:5037"})
 	return entries
 }
+
+// Guide steps are gates on local observations only, never proof that a
+// particular daemon, its architecture, or a connected device is trusted.
+func adbGuidePhase(entries []connectionPrerequisite) string {
+	if len(entries) != 2 || entries[0].Name != "ADB host executable" || entries[0].State != "Present; execution not verified" {
+		return "missing"
+	}
+	if entries[1].Name != "ADB local socket" || entries[1].State != "TCP reachable; daemon identity not verified" {
+		return "start"
+	}
+	return "review"
+}

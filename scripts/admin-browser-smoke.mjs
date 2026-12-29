@@ -96,10 +96,11 @@ try {
   assert.match(await evaluate('document.querySelector("#gateway-key-fingerprint").value'),/^SHA256:/);
   assert.match(await evaluate('document.querySelector("#gateway-install-command").value'),/authorized_keys/);
   // Force clipboard unavailable to exercise the manual-selection fallback.
-  await evaluate('Object.defineProperty(navigator,"clipboard",{configurable:true,value:undefined});document.querySelector(\'[data-copy-field="gateway-public-key"]\').click()');
+  await evaluate('Object.defineProperty(navigator,"clipboard",{configurable:true,value:undefined});window.fixtureCopy=document.execCommand;document.execCommand=()=>false;document.querySelector(\'[data-copy-field="gateway-public-key"]\').click()');
   assert.equal(await evaluate('document.activeElement.id'),"gateway-public-key");
   assert.equal(await evaluate('document.querySelector("#gateway-public-key").selectionEnd'),await evaluate('document.querySelector("#gateway-public-key").value.length'));
-  await evaluate('delete navigator.clipboard');
+  assert.equal(await evaluate(`document.querySelector('[data-copy-field="gateway-public-key"]').nextElementSibling.textContent`),"Selected. Copy manually.");
+  await evaluate('delete navigator.clipboard;document.execCommand=window.fixtureCopy;delete window.fixtureCopy');
   await assertLayout(390,"target-setup","en");
   // Configuration GET is local-only; an explicit diagnostic POST shows the
   // result once, with edit forms still targeting the canonical edit route.
@@ -156,9 +157,48 @@ try {
 
   await navigate("/targets/add","#target-id","en");
   await submitForm(targetForm,{id:"journey-adb",display_name:"Journey Android",platform:"android-adb",enabled:true},"/targets/journey-adb/edit","#adb-heading");
-  assert.match(await evaluate('document.querySelector("#adb-pair-command").value'),/adb pair PHONE_IP:PAIRING_PORT/);
   assert.equal(await evaluate('document.querySelector("#adb-version-command").value'),"adb version");
-  assert.match(await evaluate('document.querySelector("#adb-start-command").value'),/tcp:127\.0\.0\.1:5037/);
+  assert.ok(await evaluate('document.querySelector("#adb-heading").parentElement.innerText.includes("not Termux on your phone")'));
+  // The real prerequisite observation may differ on a runner with ADB.
+  // In any blocked state no pairing code may be requested.
+  if(await evaluate('!!document.querySelector("#adb-guide-blocked")')){
+    assert.equal(await evaluate('!!document.querySelector("#adb-pair-command")'),false);
+  }else{
+    assert.match(await evaluate('document.querySelector("#adb-pair-command").value'),/adb pair PHONE_IP:PAIRING_PORT/);
+    assert.equal(await evaluate('document.querySelector("#adb-pair-command").closest("details").open'),false);
+  }
+  // Verify the modern clipboard result and rejection without using any
+  // credential or actual key in these synthetic clipboard calls.
+  await evaluate(`window.fixtureClipboardText="";
+    Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async text=>{window.fixtureClipboardText=text}}});
+    document.querySelector('[data-copy-field="adb-version-command"]').click()`);
+  assert.equal(await evaluate("window.fixtureClipboardText"),"adb version");
+  assert.equal(await evaluate(`document.querySelector('[data-copy-field="adb-version-command"]').nextElementSibling.textContent`),"Copied");
+  await evaluate(`Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async()=>{throw new Error("denied")}}});
+    window.fixtureCopy=document.execCommand;document.execCommand=()=>false;
+    document.querySelector('[data-copy-field="adb-version-command"]').click()`);
+  assert.equal(await evaluate(`document.querySelector('[data-copy-field="adb-version-command"]').nextElementSibling.textContent`),"Selected. Copy manually.");
+  await evaluate('document.execCommand=window.fixtureCopy;delete window.fixtureCopy;delete window.fixtureClipboardText');
+  // Emulate the HTTP Clipboard API absence. Exercise a real trusted click,
+  // then paste into a disposable ordinary text area rather than inferring
+  // clipboard contents from selection or the status string.
+  await evaluate(`Object.defineProperty(navigator,"clipboard",{configurable:true,value:undefined});
+  const paste=document.createElement("textarea");paste.id="fixture-paste";document.querySelector("#adb-version-command").after(paste);
+  document.querySelector('[data-copy-field="adb-version-command"]').scrollIntoView({block:"center"});`);
+  const copyPoint=await evaluate(`(()=>{const r=document.querySelector('[data-copy-field="adb-version-command"]').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+  await call("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
+  await call("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[copyPoint]});
+  await call("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+  await sleep(100);
+  await call("Emulation.setTouchEmulationEnabled",{enabled:false});
+  assert.equal(await evaluate(`document.querySelector('[data-copy-field="adb-version-command"]').nextElementSibling.textContent`),"Copied");
+  await evaluate('document.querySelector("#fixture-paste").focus()');
+  await call("Input.dispatchKeyEvent",{type:"rawKeyDown",key:"v",code:"KeyV",windowsVirtualKeyCode:86,modifiers:2,commands:["Paste"]});
+  await call("Input.dispatchKeyEvent",{type:"keyUp",key:"v",code:"KeyV",windowsVirtualKeyCode:86,modifiers:2});
+  for(let attempt=0;attempt<20;attempt++){if(await evaluate('document.querySelector("#fixture-paste").value==="adb version"'))break;await sleep(50);}
+  assert.equal(await evaluate('document.querySelector("#fixture-paste").value'),"adb version");
+  await evaluate('document.querySelector("#fixture-paste").remove();delete navigator.clipboard');
+  console.log("ADMIN_ADB_CLIPBOARD_PASTE_PASS");
   assert.equal(await evaluate('!!document.querySelector("input[name=pairing_code]")'),false);
   await assertLayout(390,"adb-guide","en");
   console.log("ADMIN_CONNECTION_GUIDE_PASS");

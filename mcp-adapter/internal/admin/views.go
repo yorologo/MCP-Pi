@@ -856,7 +856,8 @@ func (s *Server) renderTargetEditObserved(w http.ResponseWriter, r *http.Request
 	formTarget.Platform = persistedTarget.Platform
 
 	if persistedTarget.Platform == registry.AndroidADBPlatform {
-		s.renderStatus(w, r, "target_form.html", pongo2.Context{"target": formTarget, "target_revision": persistedTarget.ConfigRevision(), "is_edit": true, "section": "targets", "adb_prerequisites": adbPrerequisites(r.Context())}, status)
+		adbStates := adbPrerequisites(r.Context())
+		s.renderStatus(w, r, "target_form.html", pongo2.Context{"target": formTarget, "target_revision": persistedTarget.ConfigRevision(), "is_edit": true, "section": "targets", "adb_prerequisites": adbStates, "adb_guide_phase": adbGuidePhase(adbStates)}, status)
 		return true
 	}
 	sshIdent, identErr := observed.identity, observed.identityErr
@@ -895,6 +896,7 @@ func (s *Server) renderTargetEditObserved(w http.ResponseWriter, r *http.Request
 	}
 	s.renderStatus(w, r, "target_form.html", pongo2.Context{
 		"adb_prerequisites":  adbStates,
+		"adb_guide_phase":    adbGuidePhase(adbStates),
 		"target":             formTarget,
 		"target_revision":    persistedTarget.ConfigRevision(),
 		"is_edit":            true,

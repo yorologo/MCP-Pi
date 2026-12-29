@@ -105,31 +105,49 @@
       {% for item in adb_prerequisites %}
       <div class="text-sm"><strong>{{ tr(item.name) }}:</strong> {{ tr(item.state) }}</div>
       {% endfor %}
-      <ol class="list-decimal pl-5 space-y-2 text-sm">
-        <li>{{ tr("Check that the appliance administrator has installed a compatible ADB host and started the private loopback daemon. Presence alone does not verify compatibility.") }}
-          <textarea readonly id="adb-version-command" rows="2" class="field font-mono text-xs mt-2">adb version</textarea>
-          <button type="button" class="btn-secondary mt-2" data-copy-field="adb-version-command" data-copied="{{ tr("Copied") }}" data-copy-manual="{{ tr("Selected. Copy manually.") }}">{{ tr("Copy command") }}</button>
+      <p class="text-sm font-semibold">{{ tr("Server terminal (Raspberry Pi or other appliance), not Termux on your phone") }}</p>
+      <p class="field-help">{{ tr("This feature only observes Wi-Fi device inventory. It does not run Android commands, install apps, or replace Shizuku.") }}</p>
+      <div class="space-y-2 text-sm">
+        <p>{{ tr("Step 1: Check ADB in the server terminal. Expected: Android Debug Bridge version, without an error.") }}</p>
+        <textarea readonly id="adb-version-command" rows="2" class="field font-mono text-xs">adb version</textarea>
+        <button type="button" class="btn-secondary" data-copy-field="adb-version-command" data-copied="{{ tr("Copied") }}" data-copy-manual="{{ tr("Selected. Copy manually.") }}">{{ tr("Copy command") }}</button>
+        <span role="status" data-copy-status class="text-xs"></span>
+        <p class="field-help">{{ tr("On HTTP, if the browser cannot copy automatically, press and hold the selected text and choose Copy.") }}</p>
+        {% if adb_guide_phase == "missing" %}
+        <p id="adb-guide-blocked" role="status" class="rounded-lg border border-amber-500/50 p-3 text-amber-200">{{ tr("Blocked: no executable ADB was observed in the server service PATH. Install and verify a compatible host binary first. On ARMv6 there is no verified installation package for this guide yet. The usual Raspbian package has failed with an illegal instruction and its build omits mDNS. Do not open the phone pairing code yet.") }}</p>
+        {% else %}
+        <p>{{ tr("Step 2: Only after adb version succeeds on the server, start the approved private daemon as the service account. Never run it as root.") }}</p>
+        <textarea readonly id="adb-start-command" rows="3" class="field font-mono text-xs">sudo -H -u mcp-gateway env ADB_MDNS_AUTO_CONNECT=adb-tls-connect adb -L tcp:127.0.0.1:5037 start-server</textarea>
+        <button type="button" class="btn-secondary" data-copy-field="adb-start-command" data-copied="{{ tr("Copied") }}" data-copy-manual="{{ tr("Selected. Copy manually.") }}">{{ tr("Copy command") }}</button>
+        <span role="status" data-copy-status class="text-xs"></span>
+        {% if adb_guide_phase == "start" %}
+        <p id="adb-guide-blocked" role="status" class="rounded-lg border border-amber-500/50 p-3 text-amber-200">{{ tr("Waiting for the private daemon. If the start command fails, stop. Refresh this page after starting it; do not open the phone pairing code yet.") }}</p>
+        {% else %}
+        <p>{{ tr("Before continuing, verify that only 127.0.0.1:5037 is listening and its UID matches the service account. Then check mDNS in the same account. Stop if mDNS is unsupported. A reachable TCP port does not prove daemon identity.") }}</p>
+        <textarea readonly id="adb-verify-command" rows="4" class="field font-mono text-xs">id -u mcp-gateway
+sudo ss -ltnpe 'sport = :5037'
+sudo -H -u mcp-gateway adb -H 127.0.0.1 -P 5037 mdns check</textarea>
+        <button type="button" class="btn-secondary" data-copy-field="adb-verify-command" data-copied="{{ tr("Copied") }}" data-copy-manual="{{ tr("Selected. Copy manually.") }}">{{ tr("Copy command") }}</button>
+        <span role="status" data-copy-status class="text-xs"></span>
+        <details class="space-y-3">
+          <summary class="cursor-pointer font-semibold">{{ tr("I have verified the server prerequisites — show phone pairing steps") }}</summary>
+          <p>{{ tr("On the phone, open Developer options → Wireless debugging → Pair device with pairing code. Keep that screen open.") }}</p>
+          <p>{{ tr("On the trusted appliance terminal, replace PHONE_IP:PAIRING_PORT with the displayed pairing endpoint. Enter the temporary code only at the terminal prompt.") }}</p>
+          <textarea readonly id="adb-pair-command" rows="2" class="field font-mono text-xs">sudo -H -u mcp-gateway adb pair PHONE_IP:PAIRING_PORT</textarea>
+          <button type="button" class="btn-secondary" data-copy-field="adb-pair-command" data-copied="{{ tr("Copied") }}" data-copy-manual="{{ tr("Selected. Copy manually.") }}">{{ tr("Copy command") }}</button>
           <span role="status" data-copy-status class="text-xs"></span>
-          <p class="field-help mt-2">{{ tr("If adb version fails or reports an illegal instruction, stop. Do not install or start an unverified package. If the administrator has approved the native binary, use the following command on the appliance to start its loopback-only daemon.") }}</p>
-          <textarea readonly id="adb-start-command" rows="3" class="field font-mono text-xs mt-2">sudo -H -u mcp-gateway env ADB_MDNS_AUTO_CONNECT=adb-tls-connect adb -L tcp:127.0.0.1:5037 start-server</textarea>
-          <button type="button" class="btn-secondary mt-2" data-copy-field="adb-start-command" data-copied="{{ tr("Copied") }}" data-copy-manual="{{ tr("Selected. Copy manually.") }}">{{ tr("Copy command") }}</button>
-          <span role="status" data-copy-status class="text-xs"></span>
-        </li>
-        <li>{{ tr("On the phone, open Developer options → Wireless debugging → Pair device with pairing code. Keep that screen open.") }}</li>
-        <li>{{ tr("On the trusted appliance terminal, replace PHONE_IP:PAIRING_PORT with the displayed pairing endpoint. Enter the temporary code only at the terminal prompt.") }}
-          <textarea readonly id="adb-pair-command" rows="2" class="field font-mono text-xs mt-2">sudo -H -u mcp-gateway adb pair PHONE_IP:PAIRING_PORT</textarea>
-          <button type="button" class="btn-secondary mt-2" data-copy-field="adb-pair-command" data-copied="{{ tr("Copied") }}" data-copy-manual="{{ tr("Selected. Copy manually.") }}">{{ tr("Copy command") }}</button>
-          <span role="status" data-copy-status class="text-xs"></span>
-        </li>
-        <li>{{ tr("Confirm the paired host on the phone, then find the connected Wi-Fi device below. Registration and enabling access are separate steps.") }}</li>
-      </ol>
+          <p>{{ tr("Confirm the paired host on the phone, then find the connected Wi-Fi device below. Registration and enabling access are separate steps.") }}</p>
+        </details>
+        {% endif %}
+        {% endif %}
+      </div>
       <p class="field-help">{{ tr("Direct browser pairing is not enabled until confidential transport and the installed daemon's secret handling are verified. Never paste pairing codes into chat or logs.") }}</p>
     </div>
     <p class="text-sm text-slate-300">{{ tr("ADB access:") }} {% if not target.enabled %}{{ tr("Blocked by disabled Target") }}{% elif target.adb_enabled %}{{ tr("Enabled — connection not verified") }}{% else %}{{ tr("Disabled") }}{% endif %}</p>
     {% if target.enabled and not target.adb_serial %}
     <form method="POST" action="{{ url_for('admin.target_adb_inventory', target.id) }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <button type="submit" class="btn-secondary">{{ tr("Find connected Wi-Fi devices") }}</button>
+      <button type="submit" class="btn-secondary" {% if adb_guide_phase != "review" %}disabled{% endif %}>{{ tr("Find connected Wi-Fi devices") }}</button>
     </form>
     {% endif %}
     <form method="POST" action="{{ url_for('admin.target_adb', target.id) }}" class="space-y-3">

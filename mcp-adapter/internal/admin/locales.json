@@ -189,7 +189,6 @@
     "Explicitly scan the saved SSH endpoint without logging in, even for a disabled Target. Opening this form does not scan the network.": "Escanea explícitamente el extremo SSH guardado sin iniciar sesión, incluso para un destino deshabilitado. Abrir este formulario no escanea la red.",
     "Check Connection": "Comprobar conexión",
     "Check Effective Access": "Comprobar acceso efectivo",
-    "Check that the appliance administrator has installed a compatible ADB host and started the private loopback daemon. Presence alone does not verify compatibility.": "Comprueba que el administrador del servidor haya instalado un ADB compatible e iniciado el daemon privado local. Su presencia no demuestra compatibilidad.",
     "Checks the current Policy Engine. For": "Comprueba el motor de políticas actual. Para",
     "Choose presets for convenience or customize the same underlying capability checkboxes below.": "Selecciona preajustes o personaliza las mismas capacidades con las casillas siguientes.",
     "Choose your language before entering credentials. It is saved for the gateway after successful sign-in.": "Elige tu idioma antes de introducir las credenciales. Se guarda en el gateway tras iniciar sesión correctamente.",
@@ -369,7 +368,6 @@
     "I understand that saving with no capabilities selected deletes every Grant in this Target / Project scope.": "Entiendo que guardar sin capacidades seleccionadas elimina todos los permisos de este ámbito de dispositivo y proyecto.",
     "I understand that this selection includes wildcard ordinary access and/or Target administrative privilege.": "Entiendo que esta selección incluye acceso ordinario mediante comodín o privilegios administrativos del dispositivo, o ambos.",
     "Identity unavailable": "Identidad no disponible",
-    "If adb version fails or reports an illegal instruction, stop. Do not install or start an unverified package. If the administrator has approved the native binary, use the following command on the appliance to start its loopback-only daemon.": "Si adb version falla o informa de una instrucción ilegal, detente. No instales ni inicies un paquete sin verificar. Si el administrador ha aprobado el binario nativo, utiliza el siguiente comando en el servidor para iniciar su daemon restringido al acceso local.",
     "Immutable execution and access trail": "Historial inmutable de ejecuciones y accesos",
     "Independent of SSH and its privileges. Pair the phone in Android Wireless debugging using the trusted appliance terminal; do not enter a pairing code here. USB and raw IP:port selectors are not supported.": "Independiente de SSH y sus privilegios. Empareja el teléfono en la depuración inalámbrica de Android usando la terminal confiable del equipo; no introduzcas aquí un código de emparejamiento. No se admiten USB ni selectores IP:puerto directos.",
     "Independent of SSH and its privileges. USB and legacy ADB are not supported.": "Independiente de SSH y sus privilegios. No se admite USB ni ADB heredado.",
@@ -807,7 +805,16 @@
     "✓ Enabled": "✓ Habilitado",
     "💾 Create Backup": "💾 Crear backup",
     "🔄 Run Diagnostics including Targets": "🔄 Diagnosticar incluyendo dispositivos",
-    "🔨 Run Safe Maintenance": "🔨 Ejecutar mantenimiento seguro"
+    "🔨 Run Safe Maintenance": "🔨 Ejecutar mantenimiento seguro",
+    "Server terminal (Raspberry Pi or other appliance), not Termux on your phone": "Terminal del servidor (Raspberry Pi u otro equipo), no Termux en tu teléfono",
+    "This feature only observes Wi-Fi device inventory. It does not run Android commands, install apps, or replace Shizuku.": "Esta función solo consulta el inventario de dispositivos Wi-Fi. No ejecuta comandos de Android, instala apps ni sustituye Shizuku.",
+    "Step 1: Check ADB in the server terminal. Expected: Android Debug Bridge version, without an error.": "Paso 1: Comprueba ADB en la terminal del servidor. Debe aparecer la versión de Android Debug Bridge sin errores.",
+    "On HTTP, if the browser cannot copy automatically, press and hold the selected text and choose Copy.": "En HTTP, si el navegador no puede copiar automáticamente, mantén pulsado el texto seleccionado y elige Copiar.",
+    "Step 2: Only after adb version succeeds on the server, start the approved private daemon as the service account. Never run it as root.": "Paso 2: Solo cuando adb version funcione en el servidor, inicia el daemon privado aprobado como la cuenta de servicio. Nunca lo ejecutes como root.",
+    "Waiting for the private daemon. If the start command fails, stop. Refresh this page after starting it; do not open the phone pairing code yet.": "En espera del daemon privado. Si el comando de inicio falla, detente. Actualiza esta página después de iniciarlo; no abras aún el código del teléfono.",
+    "I have verified the server prerequisites — show phone pairing steps": "Ya verifiqué los requisitos del servidor: mostrar pasos de emparejamiento del teléfono",
+    "Blocked: no executable ADB was observed in the server service PATH. Install and verify a compatible host binary first. On ARMv6 there is no verified installation package for this guide yet. The usual Raspbian package has failed with an illegal instruction and its build omits mDNS. Do not open the phone pairing code yet.": "Bloqueado: no se encontró ADB ejecutable en la ruta del servicio del servidor. Instala y verifica primero un binario compatible. En ARMv6 aún no hay un paquete de instalación verificado para esta guía. El paquete habitual de Raspbian ha fallado con una instrucción ilegal y su compilación omite mDNS. No abras aún el código de emparejamiento del teléfono.",
+    "Before continuing, verify that only 127.0.0.1:5037 is listening and its UID matches the service account. Then check mDNS in the same account. Stop if mDNS is unsupported. A reachable TCP port does not prove daemon identity.": "Antes de continuar, verifica que solo escucha 127.0.0.1:5037 y que su UID coincide con el de la cuenta de servicio. Después comprueba mDNS con esa misma cuenta. Si mDNS no es compatible, detente. Un puerto TCP accesible no demuestra la identidad del daemon."
   },
   "pt": {
     "Gateway": "Gateway",
@@ -999,7 +1006,6 @@
     "Explicitly scan the saved SSH endpoint without logging in, even for a disabled Target. Opening this form does not scan the network.": "Escaneie explicitamente o endereço SSH salvo sem iniciar sessão, mesmo para um destino desabilitado. Abrir este formulário não verifica a rede.",
     "Check Connection": "Verificar conexão",
     "Check Effective Access": "Verificar acesso efetivo",
-    "Check that the appliance administrator has installed a compatible ADB host and started the private loopback daemon. Presence alone does not verify compatibility.": "Verifique se o administrador do servidor instalou um ADB compatível e iniciou o daemon privado local. A presença não comprova compatibilidade.",
     "Checks the current Policy Engine. For": "Verifica o mecanismo de políticas atual. Para",
     "Choose presets for convenience or customize the same underlying capability checkboxes below.": "Escolha predefinições ou personalize as mesmas capacidades nas caixas abaixo.",
     "Choose your language before entering credentials. It is saved for the gateway after successful sign-in.": "Escolha seu idioma antes de inserir as credenciais. Ele é salvo no gateway após o login bem-sucedido.",
@@ -1179,7 +1185,6 @@
     "I understand that saving with no capabilities selected deletes every Grant in this Target / Project scope.": "Entendo que salvar sem capacidades selecionadas exclui todas as permissões deste escopo de dispositivo e projeto.",
     "I understand that this selection includes wildcard ordinary access and/or Target administrative privilege.": "Entendo que esta seleção inclui acesso comum por curinga e/ou privilégios administrativos do dispositivo.",
     "Identity unavailable": "Identidade indisponível",
-    "If adb version fails or reports an illegal instruction, stop. Do not install or start an unverified package. If the administrator has approved the native binary, use the following command on the appliance to start its loopback-only daemon.": "Se adb version falhar ou informar uma instrução ilegal, pare. Não instale nem inicie um pacote não verificado. Se o administrador tiver aprovado o binário nativo, use o comando a seguir no servidor para iniciar seu daemon restrito ao acesso local.",
     "Immutable execution and access trail": "Histórico imutável de execuções e acessos",
     "Independent of SSH and its privileges. Pair the phone in Android Wireless debugging using the trusted appliance terminal; do not enter a pairing code here. USB and raw IP:port selectors are not supported.": "Independente do SSH e seus privilégios. Pareie o telefone na depuração sem fio do Android usando o terminal confiável do equipamento; não insira um código de pareamento aqui. USB e seletores IP:porta diretos não são suportados.",
     "Independent of SSH and its privileges. USB and legacy ADB are not supported.": "Independente de SSH e seus privilégios. USB e ADB legado não são suportados.",
@@ -1617,6 +1622,15 @@
     "✓ Enabled": "✓ Habilitado",
     "💾 Create Backup": "💾 Criar backup",
     "🔄 Run Diagnostics including Targets": "🔄 Diagnosticar incluindo dispositivos",
-    "🔨 Run Safe Maintenance": "🔨 Executar manutenção segura"
+    "🔨 Run Safe Maintenance": "🔨 Executar manutenção segura",
+    "Server terminal (Raspberry Pi or other appliance), not Termux on your phone": "Terminal do servidor (Raspberry Pi ou outro equipamento), não o Termux no celular",
+    "This feature only observes Wi-Fi device inventory. It does not run Android commands, install apps, or replace Shizuku.": "Este recurso apenas consulta o inventário Wi-Fi. Não executa comandos Android, instala apps nem substitui o Shizuku.",
+    "Step 1: Check ADB in the server terminal. Expected: Android Debug Bridge version, without an error.": "Etapa 1: Verifique o ADB no terminal do servidor. Deve aparecer a versão do Android Debug Bridge sem erros.",
+    "On HTTP, if the browser cannot copy automatically, press and hold the selected text and choose Copy.": "Em HTTP, se o navegador não copiar automaticamente, mantenha pressionado o texto selecionado e escolha Copiar.",
+    "Step 2: Only after adb version succeeds on the server, start the approved private daemon as the service account. Never run it as root.": "Etapa 2: Somente após adb version funcionar no servidor, inicie o daemon privado aprovado como a conta de serviço. Nunca execute como root.",
+    "Waiting for the private daemon. If the start command fails, stop. Refresh this page after starting it; do not open the phone pairing code yet.": "Aguardando o daemon privado. Se o comando de início falhar, pare. Atualize esta página após iniciá-lo; não abra ainda o código do celular.",
+    "I have verified the server prerequisites — show phone pairing steps": "Verifiquei os requisitos do servidor: mostrar etapas de pareamento do celular",
+    "Blocked: no executable ADB was observed in the server service PATH. Install and verify a compatible host binary first. On ARMv6 there is no verified installation package for this guide yet. The usual Raspbian package has failed with an illegal instruction and its build omits mDNS. Do not open the phone pairing code yet.": "Bloqueado: nenhum ADB executável foi observado no PATH do serviço do servidor. Instale e verifique primeiro um binário compatível. No ARMv6 ainda não há um pacote de instalação verificado para este guia. O pacote usual do Raspbian falhou com instrução ilegal e sua compilação omite mDNS. Não abra ainda o código de pareamento do celular.",
+    "Before continuing, verify that only 127.0.0.1:5037 is listening and its UID matches the service account. Then check mDNS in the same account. Stop if mDNS is unsupported. A reachable TCP port does not prove daemon identity.": "Antes de continuar, verifique que somente 127.0.0.1:5037 está escutando e que seu UID corresponde à conta de serviço. Depois verifique mDNS com essa mesma conta. Se mDNS não for compatível, pare. Uma porta TCP acessível não comprova a identidade do daemon."
   }
 }
